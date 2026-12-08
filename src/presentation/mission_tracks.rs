@@ -106,6 +106,21 @@ pub struct TrackMeshes {
     baked: BTreeMap<CraftId, (u64, Frame, i64)>,
 }
 
+/// Whether a craft's track (`trajectory`) or its name is shown, by the rule the show/hide
+/// panel gives every body: the row for all bodies, a tag the craft's body is in, or the
+/// row for the selected body.
+pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, craft: CraftId, trajectory: bool) -> bool {
+    let body = em_mission::install::body_name(craft);
+    let selected = focused.is_focused(&body);
+    if trajectory {
+        view.show_trajectories
+            || view.body_in_any_trajectory_tag(&body)
+            || (selected && view.show_selected_trajectories)
+    } else {
+        view.show_labels || view.body_in_any_visible_tag(&body) || (selected && view.show_selected_labels)
+    }
+}
+
 impl TrackMeshes {
     fn materials(&self) -> [&Handle<TrajectoryMaterial>; 5] {
         [&self.in_flight, &self.idle, &self.in_flight_hovered, &self.idle_hovered, &self.would_be]
@@ -230,6 +245,7 @@ pub fn place_track_legs(
     missions: Res<Missions>,
     hover: Res<TrackHover>,
     state: Res<TrackMeshes>,
+    focused: Res<FocusedBodyState>,
     camera: Query<&Freecam, With<PlanetariumCamera>>,
     mut legs: Query<(&TrackLeg, &mut Transform, &mut Visibility, &mut MeshMaterial3d<TrajectoryMaterial>)>,
 ) {
@@ -252,7 +268,9 @@ pub fn place_track_legs(
                 material.0 = wanted.clone();
             }
         }
-        let origin = (!leg.would_be || view.show_would_be)
+        let shown = craft_shown(&view_settings, &focused, leg.craft, true)
+            && (!leg.would_be || view.show_would_be);
+        let origin = shown
             .then(|| leg.origin.now(&system.0))
             .flatten();
         let Some(origin) = origin else {
@@ -320,6 +338,9 @@ pub fn draw_craft_markers(
             ],
             egui::Stroke::new(1.5, color),
         ));
+        if !craft_shown(&view_settings, &focused, track.craft, false) {
+            continue;
+        }
         painter.text(
             center + egui::vec2(0.0, -HALF - 3.0),
             egui::Align2::CENTER_BOTTOM,

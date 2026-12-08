@@ -1,8 +1,14 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 
+use std::collections::HashSet;
+
+use em_sim::universe::TagState;
+
 use crate::body::universe::save::ViewSettings;
+use crate::gui::planetarium::FocusedBodyState;
 use crate::gui::style::vfd;
+use crate::sim::world::SimSystem;
 
 const BUTTON_SIZE: f32 = 24.0;
 const BUTTON_SPACING: f32 = 4.0;
@@ -22,6 +28,51 @@ const TAG_ORDER: &[&str] = &[
     "Barycenter",
 ];
 
+/// The tag every craft's body carries.
+const CRAFT_TAG: &str = em_mission::install::CRAFT_TAG;
+/// A tag this panel keeps: the bodies the selected body orbits, from its primary up.
+pub const PRIMARY_TAG: &str = "Primary";
+
+/// Keeps the members of the two tags that follow the simulation: every craft, and the
+/// selected body's primaries. Their rows are on by default.
+pub fn sync_followed_tags(
+    mut view_settings: ResMut<ViewSettings>,
+    system: Res<SimSystem>,
+    focused: Res<FocusedBodyState>,
+) {
+    let system = &system.0;
+    let craft: HashSet<String> = system
+        .indices()
+        .filter(|&body| em_mission::install::is_craft(system, body))
+        .map(|body| system.info(body).id.clone())
+        .collect();
+    let mut primaries = HashSet::new();
+    let mut body = focused.current_body_id.as_deref().and_then(|id| system.by_name(id));
+    while let Some(primary) = body.and_then(|body| system.parent(body)) {
+        primaries.insert(system.info(primary).id.clone());
+        body = Some(primary);
+    }
+    for (tag, members) in [(CRAFT_TAG, craft), (PRIMARY_TAG, primaries)] {
+        // Compared first: writing would mark the settings changed every frame.
+        if view_settings.tags.get(tag).is_some_and(|state| state.members == members) {
+            continue;
+        }
+        let state = view_settings
+            .tags
+            .entry(tag.to_string())
+            .or_insert(TagState { shown: true, trajectory: true, ..Default::default() });
+        state.members = members;
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Row {
+    Selected,
+    All,
+    /// A tag and the name shown for it.
+    Tag(String, String),
+}
+
 pub fn show_hide_panel_widget(
     mut contexts: EguiContexts,
     mut view_settings: ResMut<ViewSettings>,
@@ -39,14 +90,18 @@ pub fn show_hide_panel_widget(
     let button_bg = to_egui_color(vfd::BUTTON_BG);
     let button_hover = to_egui_color(vfd::BUTTON_HOVER);
 
-    let ordered_tags = build_ordered_tags(&view_settings);
-    let button_count = 2 + ordered_tags.len();
-    let panel_height = button_count as f32 * (BUTTON_SIZE + BUTTON_SPACING) - BUTTON_SPACING;
+    let mut rows = vec![Row::Selected];
+    for (tag, name) in [(CRAFT_TAG, "Craft"), (PRIMARY_TAG, "Primary")] {
+        if view_settings.tags.contains_key(tag) {
+            rows.push(Row::Tag(tag.to_string(), name.to_string()));
+        }
+    }
+    rows.push(Row::All);
+    rows.extend(build_ordered_tags(&view_settings).into_iter().map(|tag| Row::Tag(tag.clone(), tag)));
+    let panel_height = rows.len() as f32 * (BUTTON_SIZE + BUTTON_SPACING) - BUTTON_SPACING;
 
     let mut hovered_label: Option<(egui::Pos2, String)> = None;
-    let mut selected_clicked = false;
-    let mut all_clicked = false;
-    let mut tag_clicks: Vec<String> = Vec::new();
+    let mut clicked: Option<Row> = None;
 
     egui::Area::new("show_hide_panel".into())
         .anchor(egui::Align2::LEFT_CENTER, egui::vec2(PANEL_MARGIN, 0.0))
@@ -55,105 +110,58 @@ pub fn show_hide_panel_widget(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = BUTTON_SPACING;
 
-                let selected_response = draw_show_hide_button(
-                    ui,
-                    view_settings.show_selected_labels,
-                    view_settings.show_selected_trajectories,
-                    text_color,
-                    text_dim,
-                    button_bg,
-                    button_hover,
-                    border,
-                );
-
-                if selected_response.clicked() {
-                    selected_clicked = true;
-                }
-
-                if selected_response.hovered() {
-                    let pos = egui::pos2(
-                        selected_response.rect.right() + HOVER_LABEL_GAP,
-                        selected_response.rect.center().y,
+                for row in &rows {
+                    let (labels, trajectory, name) = match row {
+                        Row::Selected => (
+                            view_settings.show_selected_labels,
+                            view_settings.show_selected_trajectories,
+                            "Selected",
+                        ),
+                        Row::All => (view_settings.show_labels, view_settings.show_trajectories, "All"),
+                        Row::Tag(tag, name) => {
+                            let Some(state) = view_settings.tags.get(tag) else { continue };
+                            (state.shown, state.trajectory, name.as_str())
+                        }
+                    };
+                    let response = draw_show_hide_button(
+                        ui,
+                        labels,
+                        trajectory,
+                        text_color,
+                        text_dim,
+                        button_bg,
+                        button_hover,
+                        border,
                     );
-                    hovered_label = Some((pos, "Selected".to_string()));
-                }
-
-                let all_response = draw_show_hide_button(
-                    ui,
-                    view_settings.show_labels,
-                    view_settings.show_trajectories,
-                    text_color,
-                    text_dim,
-                    button_bg,
-                    button_hover,
-                    border,
-                );
-
-                if all_response.clicked() {
-                    all_clicked = true;
-                }
-
-                if all_response.hovered() {
-                    let pos = egui::pos2(
-                        all_response.rect.right() + HOVER_LABEL_GAP,
-                        all_response.rect.center().y,
-                    );
-                    hovered_label = Some((pos, "All".to_string()));
-                }
-
-                for tag_name in &ordered_tags {
-                    if let Some(tag_state) = view_settings.tags.get(&**tag_name) {
-                        let response = draw_show_hide_button(
-                            ui,
-                            tag_state.shown,
-                            tag_state.trajectory,
-                            text_color,
-                            text_dim,
-                            button_bg,
-                            button_hover,
-                            border,
+                    if response.clicked() {
+                        clicked = Some(row.clone());
+                    }
+                    if response.hovered() {
+                        let pos = egui::pos2(
+                            response.rect.right() + HOVER_LABEL_GAP,
+                            response.rect.center().y,
                         );
-
-                        if response.clicked() {
-                            tag_clicks.push(tag_name.clone());
-                        }
-
-                        if response.hovered() {
-                            let pos = egui::pos2(
-                                response.rect.right() + HOVER_LABEL_GAP,
-                                response.rect.center().y,
-                            );
-                            hovered_label = Some((pos, tag_name.clone()));
-                        }
+                        hovered_label = Some((pos, name.to_string()));
                     }
                 }
             });
         });
 
-    if selected_clicked {
-        let (new_labels, new_traj) = cycle_state(
-            view_settings.show_selected_labels,
-            view_settings.show_selected_trajectories,
-        );
-        view_settings.show_selected_labels = new_labels;
-        view_settings.show_selected_trajectories = new_traj;
-    }
-
-    if all_clicked {
-        let (new_labels, new_traj) = cycle_state(
-            view_settings.show_labels,
-            view_settings.show_trajectories,
-        );
-        view_settings.show_labels = new_labels;
-        view_settings.show_trajectories = new_traj;
-    }
-
-    for tag_name in tag_clicks {
-        if let Some(tag_state) = view_settings.tags.get_mut(&tag_name) {
-            let (new_shown, new_traj) = cycle_state(tag_state.shown, tag_state.trajectory);
-            tag_state.shown = new_shown;
-            tag_state.trajectory = new_traj;
+    match clicked {
+        Some(Row::Selected) => {
+            (view_settings.show_selected_labels, view_settings.show_selected_trajectories) =
+                cycle_state(view_settings.show_selected_labels, view_settings.show_selected_trajectories);
         }
+        Some(Row::All) => {
+            (view_settings.show_labels, view_settings.show_trajectories) =
+                cycle_state(view_settings.show_labels, view_settings.show_trajectories);
+        }
+        Some(Row::Tag(tag, _)) => {
+            if let Some(state) = view_settings.tags.get_mut(&tag) {
+                (state.shown, state.trajectory) = cycle_state(state.shown, state.trajectory);
+            }
+        }
+        None => {}
     }
 
     if let Some((pos, label)) = hovered_label {
@@ -252,7 +260,7 @@ fn build_ordered_tags(view_settings: &ViewSettings) -> Vec<String> {
     let mut extra_tags: Vec<String> = view_settings
         .tags
         .keys()
-        .filter(|k| !TAG_ORDER.contains(&k.as_str()))
+        .filter(|k| !TAG_ORDER.contains(&k.as_str()) && ![CRAFT_TAG, PRIMARY_TAG].contains(&k.as_str()))
         .cloned()
         .collect();
     extra_tags.sort();
@@ -269,4 +277,44 @@ fn to_egui_color(color: Color) -> egui::Color32 {
         (srgb.blue * 255.0) as u8,
         (srgb.alpha * 255.0) as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use em_foundations::time::Instant;
+    use em_sim::presets::soi_test;
+    use em_sim::propagate;
+    use em_sim::system::System;
+
+    use super::*;
+
+    /// The Primary row has to reach the selected body's primary and every body above it,
+    /// and follow the selection.
+    #[test]
+    fn the_primary_tag_holds_every_body_the_selected_one_orbits() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let id = |name: &str| system.info(system.by_name(name).unwrap()).id.clone();
+        let luna = id("Luna");
+        let earth = id("Earth");
+        let star = system.info(system.parent(system.by_name("Earth").unwrap()).unwrap()).id.clone();
+
+        let mut world = World::new();
+        world.insert_resource(SimSystem(system));
+        world.insert_resource(ViewSettings::default());
+        world.insert_resource(FocusedBodyState { current_body_id: Some(luna), ..Default::default() });
+        world.run_system_once(sync_followed_tags).unwrap();
+        let tags = &world.resource::<ViewSettings>().tags;
+        assert_eq!(tags[PRIMARY_TAG].members, HashSet::from([earth.clone(), star.clone()]));
+        assert!(tags[PRIMARY_TAG].shown && tags[PRIMARY_TAG].trajectory);
+        assert!(tags[CRAFT_TAG].members.is_empty());
+
+        world.resource_mut::<ViewSettings>().tags.get_mut(PRIMARY_TAG).unwrap().trajectory = false;
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some(earth);
+        world.run_system_once(sync_followed_tags).unwrap();
+        let primary = &world.resource::<ViewSettings>().tags[PRIMARY_TAG];
+        assert_eq!(primary.members, HashSet::from([star]));
+        assert!(!primary.trajectory, "the row's state outlives a change of selection");
+    }
 }

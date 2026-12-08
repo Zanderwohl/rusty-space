@@ -11,7 +11,7 @@ use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Leg, Motion};
 
-use super::mission_tracks::{CRAFT_COLOR as COLOR, Drawn, Frame, craft_frame, flown, track_turn};
+use super::mission_tracks::{CRAFT_COLOR as COLOR, Drawn, Frame, craft_frame, craft_shown, flown, track_turn};
 use super::render_space::ToRender;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -141,6 +141,9 @@ pub fn hover_tracks(
     // (distance, craft, leg, instant on the leg, where on screen)
     let mut best: Option<(f32, CraftId, Frame, usize, Instant, egui::Pos2)> = None;
     for (craft, ((_, frame, _), legs)) in &sampled.0 {
+        if !craft_shown(&view_settings, &focused, *craft, true) {
+            continue;
+        }
         for (index, drawn) in legs.iter().enumerate() {
             let points = &drawn.points;
             let Some(origin) = drawn.origin.now(&system.0) else { continue };

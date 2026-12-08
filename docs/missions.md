@@ -137,6 +137,14 @@ the stars: +Z along the body's pole and +X at the equator's ascending node on th
 It does not turn with the body. A body with no rotation has the ecliptic as its equator. A
 deploy saved before the plane existed reads as ecliptic.
 
+**Show and hide.** The panel on the left edge (`gui/planetarium/windows/show_hide_panel.rs`)
+decides which names and paths are drawn, for craft as for bodies. Its rows, from the top, are
+Selected, Craft, Primary, All, and one per tag in the universe. A craft's track and name are
+shown when All is on, when a tag holding its body is on, or when it is selected and Selected
+is on. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
+Primary holds the selected body's primary and every body above that one. Both start with
+names and paths on. A track that is hidden cannot be hovered.
+
 **Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
 math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall
 on midnights and, zoomed out, on the first of a month or year. Each craft has a row: a bar

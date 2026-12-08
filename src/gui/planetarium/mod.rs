@@ -89,6 +89,7 @@ impl Plugin for PlanetariumUI {
                     windows::body_panel::editor_window,
                     windows::settings::settings_window,
                     windows::spin::spin_window,
+                    windows::show_hide_panel::sync_followed_tags,
                     windows::show_hide_panel::show_hide_panel_widget,
                     windows::right_panels::right_panels_widget,
                     timeline::claim_pointer_over_strip,
