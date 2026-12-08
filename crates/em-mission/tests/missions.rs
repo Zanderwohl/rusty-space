@@ -952,3 +952,43 @@ fn a_later_impulse_follows_a_change_to_an_earlier_one() {
     let before = track_before(track, rewritten[0].time);
     assert_eq!(before.legs.len(), track.legs.len() - 1);
 }
+
+/// A transfer that keeps its flight time is solved again for the orbit an earlier impulse
+/// leaves, at the same departure and arrival.
+#[test]
+fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
+    use em_mission::Goal;
+    use em_mission::replan::{self, track_before};
+
+    let system = system();
+    let options = Options::default();
+    let raise = |delta_v: f64| prograde(2, SHIP, seconds(10.0), delta_v);
+    let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS), raise(10.0)]);
+    let target = BodyPath::new(&system, system.by_name("Luna").unwrap());
+    let (depart, flight) = (seconds(3_000.0), 4.0 * 86_400.0);
+    let arrive = depart + TimeDelta::from_seconds(flight);
+    let first = {
+        let raised = compile(&system, &log, &options);
+        plan::transfer(&system, &raised.tracks[&SHIP], depart, &target, arrive).expect("a transfer exists")
+    };
+    log.insert(event(3, SHIP, depart, EventKind::Impulse {
+        delta_v: first.departure_delta_v,
+        frame: BurnFrame::Inertial,
+        exhaust_velocity_m_s: None,
+        goal: Some(Goal::Transfer { target: "Luna".into(), flight_seconds: Some(flight) }),
+        name: None,
+    }));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+
+    log.overwrite(raise(60.0));
+    let rewritten = replan::replan(&system, &mut log, &options, SHIP);
+    assert_eq!(rewritten.len(), 1);
+    assert_eq!(rewritten[0].time, depart);
+    let EventKind::Impulse { delta_v, .. } = rewritten[0].kind else { panic!() };
+    assert!((delta_v - first.departure_delta_v).length() > 1.0);
+    let flown = compile(&system, &log, &options);
+    let before = track_before(&flown.tracks[&SHIP], depart);
+    let again = plan::transfer(&system, &before, depart, &target, arrive).unwrap();
+    assert!((delta_v - again.departure_delta_v).length() < 1e-9);
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+}

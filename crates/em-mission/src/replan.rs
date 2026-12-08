@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use em_foundations::time::Instant;
+use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
 use em_sim::propagate;
@@ -101,8 +101,8 @@ pub fn approach_for(system: &System, base: &Base, goal: &Goal) -> Option<Approac
     plan::closest_approach(system, base.track, &target, base.track.legs.last()?.start)
 }
 
-/// The impulse `goal` asks for. `None` when it has no solution, and for a transfer, whose
-/// impulse is a chosen candidate. `approach` is what Match velocity burns at.
+/// The impulse `goal` asks for. `None` when it has no solution, and for a transfer with no
+/// flight time, whose impulse is a chosen candidate. `approach` is what Match velocity burns at.
 pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Approach>) -> Option<Planned> {
     let track = base.track;
     let orbital = |time: Instant, delta_v: DVec3| Planned { time, delta_v, frame: BurnFrame::Orbital };
@@ -112,7 +112,13 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
         Some(orbital(time, maneuver::set_apsis(track, time, apsis, radius)?))
     };
     match goal {
-        Goal::Transfer { .. } => None,
+        Goal::Transfer { target, flight_seconds } => {
+            let target = BodyPath::new(system, system.by_name(target)?);
+            let depart = base.at_time;
+            let arrive = depart + TimeDelta::from_seconds((*flight_seconds)?);
+            let transfer = plan::transfer(system, track, depart, &target, arrive)?;
+            Some(Planned { time: depart, delta_v: transfer.departure_delta_v, frame: BurnFrame::Inertial })
+        }
         Goal::Circularize { at } => {
             let time = base.place_time(*at)?;
             Some(orbital(time, maneuver::circularize(track, time)?))
@@ -170,7 +176,8 @@ const SAME_M_S: f64 = 1e-9;
 /// the track the ones before it leave. An impulse that comes out different is overwritten
 /// in `log` under its own id, so `log` must be a working copy. Returns those impulses.
 ///
-/// A transfer keeps its impulse, and so does a goal that has no solution any more.
+/// A transfer with no flight time keeps its impulse, and so does a goal that has no
+/// solution any more.
 pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: CraftId) -> Vec<Event> {
     let family = log.family(craft);
     let mut rewritten = Vec::new();
@@ -181,7 +188,7 @@ pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: C
             .in_order()
             .into_iter()
             .filter(|event| event.craft == craft && !seen.contains(&event.id))
-            .find(|event| matches!(&event.kind, EventKind::Impulse { goal: Some(goal), .. } if !matches!(goal, Goal::Transfer { .. })))
+            .find(|event| matches!(&event.kind, EventKind::Impulse { goal: Some(_), .. }))
             .cloned();
         let Some(mut event) = next else { break };
         seen.insert(event.id);

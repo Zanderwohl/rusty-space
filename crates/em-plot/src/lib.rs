@@ -14,6 +14,7 @@ pub mod chart;
 pub mod colormap;
 pub mod decimate;
 pub mod font;
+pub mod grid;
 pub mod primitives;
 pub mod scale;
 #[cfg(feature = "raster")]
@@ -23,5 +24,6 @@ pub mod svg;
 pub use chart::{Axis, Chart, Marker, Rect};
 pub use colormap::ColorMap;
 pub use decimate::{Envelope, min_max};
+pub use grid::Grid;
 pub use primitives::{Monospace, Primitives, TextMetrics};
 pub use scale::Scale;

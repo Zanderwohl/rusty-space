@@ -139,8 +139,16 @@ pub enum Goal {
     /// Turn the plane about the craft's position. With `opposite_altitude_m` the burn point
     /// also becomes an apsis with the far side at that altitude.
     Plane { at: PlanePlace, angle_deg: f64, opposite_altitude_m: Option<f64> },
-    /// The targets are body names.
-    Transfer { target: String },
+    /// The targets are body names. With `flight_seconds` the impulse is the [`plan::transfer`]
+    /// that meets the target that long after it burns. Without, it is a candidate that was
+    /// chosen once and is kept.
+    ///
+    /// [`plan::transfer`]: crate::plan::transfer
+    Transfer {
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flight_seconds: Option<f64>,
+    },
     MatchVelocity { target: String },
     MatchPlane { target: String },
 }

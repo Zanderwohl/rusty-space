@@ -3527,6 +3527,7 @@ dependencies = [
  "eframe",
  "em-foundations",
  "em-mission",
+ "em-plot",
  "em-render",
  "em-sim",
  "em-ui",

@@ -1,0 +1,429 @@
+//! The Transfer operation's plot: what every transfer costs, by when it departs and how long
+//! it flies. The candidates are marked on it, and the Draft's transfer can be picked from
+//! them or dragged anywhere.
+
+use bevy::platform::time::Instant as RealInstant;
+use bevy_egui::egui;
+use em_foundations::time::{Instant, TimeDelta};
+use em_mission::{CraftId, Track, install, plan};
+use em_plot::{ColorMap, Grid};
+use em_sim::crossing::BodyPath;
+use em_sim::system::System;
+
+use super::ManeuverPanel;
+use super::candidates::duration_text;
+use crate::missions::Missions;
+
+const COLUMNS: usize = 96;
+const ROWS: usize = 48;
+/// Real time spent on the plot's cells in one frame.
+const FRAME_BUDGET_SECONDS: f64 = 0.004;
+/// The colors run from the cheapest transfer to this many times its cost.
+const COST_SPAN: f64 = 3.0;
+/// The plot is made again when the clock has passed this share of its departures.
+const PASSED_SHARE: f64 = 0.25;
+/// Room past the last candidate's departure, as a share of the span up to it.
+const DEPARTURE_MARGIN: f64 = 0.15;
+const PLOT_HEIGHT: f32 = 150.0;
+/// A press this near the chosen transfer's mark takes hold of it.
+const GRAB_PX: f32 = 12.0;
+
+const NO_TRANSFER: em_plot::primitives::Rgba = em_plot::primitives::Rgba::opaque(0.10, 0.10, 0.11);
+const CANDIDATE_COLOR: egui::Color32 = egui::Color32::from_rgb(250, 215, 60);
+const CHOSEN_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 60, 50);
+
+/// The craft, its target, and a hash of each one's track.
+type PlottedFor = (CraftId, String, Option<u64>, Option<u64>);
+
+/// The cost of the transfers on a grid of departure times and flight times, filled in over
+/// several frames.
+pub(super) struct Field {
+    plotted_for: PlottedFor,
+    departures: (Instant, Instant),
+    /// Seconds.
+    flights: (f64, f64),
+    /// Meters a second for the departure burn and the arrival's relative speed together.
+    /// Column by departure, each from the shortest flight up; as many as are worked out.
+    costs: Vec<Option<f64>>,
+}
+
+impl Field {
+    /// Ranges that hold every candidate: the departures from `from` to past the last one,
+    /// and at least a revolution; the flights from half the shortest to half again the
+    /// longest. `None` with no candidates, which is when the target cannot be reached.
+    fn spanning(plotted_for: PlottedFor, track: &Track, from: Instant, candidates: &[plan::Candidate]) -> Option<Self> {
+        let flight = |candidate: &plan::Candidate| (candidate.arrive - candidate.depart).to_seconds();
+        let shortest = candidates.iter().map(flight).min_by(f64::total_cmp)?;
+        let longest = candidates.iter().map(flight).max_by(f64::total_cmp)?;
+        let last = candidates.iter().map(|candidate| (candidate.depart - from).to_seconds()).max_by(f64::total_cmp)?;
+        let revolution = track.leg_at(from).and_then(|leg| leg.period()).map_or(shortest, |period| period.to_seconds());
+        let span = revolution.max(last * (1.0 + DEPARTURE_MARGIN));
+        (span > 0.0 && shortest > 0.0).then(|| Self {
+            plotted_for,
+            departures: (from, from + TimeDelta::from_seconds(span)),
+            flights: (0.5 * shortest, 1.5 * longest),
+            costs: Vec::with_capacity(COLUMNS * ROWS),
+        })
+    }
+
+    fn span_seconds(&self) -> f64 {
+        (self.departures.1 - self.departures.0).to_seconds()
+    }
+
+    fn holds(&self, candidate: &plan::Candidate) -> bool {
+        let flight = (candidate.arrive - candidate.depart).to_seconds();
+        (self.departures.0..=self.departures.1).contains(&candidate.depart)
+            && (self.flights.0..=self.flights.1).contains(&flight)
+    }
+
+    fn complete(&self) -> bool {
+        self.costs.len() >= COLUMNS * ROWS
+    }
+
+    fn cell(&self, index: usize) -> (Instant, f64) {
+        let fraction = |i: usize, of: usize| i as f64 / (of - 1) as f64;
+        (
+            self.departures.0 + TimeDelta::from_seconds(self.span_seconds() * fraction(index / ROWS, COLUMNS)),
+            self.flights.0 + (self.flights.1 - self.flights.0) * fraction(index % ROWS, ROWS),
+        )
+    }
+
+    /// Work out more cells until `out_of_time` says to stop.
+    fn advance(&mut self, system: &System, track: &Track, mut out_of_time: impl FnMut() -> bool) {
+        let Some(body) = system.by_name(&self.plotted_for.1) else { return };
+        let target = BodyPath::new(system, body);
+        let primary = track.leg_at(self.departures.0).map(|leg| leg.primary);
+        while !self.complete() && !out_of_time() {
+            let (depart, flight) = self.cell(self.costs.len());
+            // A departure after the craft has left this primary is about another body.
+            let here = track.leg_at(depart).map(|leg| leg.primary) == primary;
+            let transfer = here
+                .then(|| plan::transfer(system, track, depart, &target, depart + TimeDelta::from_seconds(flight)))
+                .flatten();
+            self.costs.push(transfer.map(|transfer| transfer.total_delta_v()));
+        }
+    }
+
+    fn grid(&self) -> Grid<'_> {
+        Grid { columns: COLUMNS, rows: ROWS, values: &self.costs }
+    }
+}
+
+/// The plot's field and the image drawn from it.
+pub(super) struct Porkchop {
+    field: Field,
+    /// The image, and how many cells it was made from.
+    texture: Option<(egui::TextureHandle, usize)>,
+    /// The chosen transfer's mark is held and follows the pointer.
+    dragging: bool,
+}
+
+/// Where the plot is on screen and what its sides stand for.
+struct Axes<'a> {
+    rect: egui::Rect,
+    field: &'a Field,
+}
+
+impl Axes<'_> {
+    fn point(&self, depart: Instant, flight: f64) -> egui::Pos2 {
+        let field = self.field;
+        let across = (depart - field.departures.0).to_seconds() / field.span_seconds();
+        let up = (flight - field.flights.0) / (field.flights.1 - field.flights.0);
+        egui::pos2(
+            self.rect.left() + across as f32 * self.rect.width(),
+            self.rect.bottom() - up as f32 * self.rect.height(),
+        )
+    }
+
+    fn of(&self, candidate: &plan::Candidate) -> egui::Pos2 {
+        self.point(candidate.depart, (candidate.arrive - candidate.depart).to_seconds())
+    }
+
+    /// The departure and the flight time under `point`, kept inside the plot.
+    fn value(&self, point: egui::Pos2) -> (Instant, f64) {
+        let field = self.field;
+        let across = f64::from(((point.x - self.rect.left()) / self.rect.width()).clamp(0.0, 1.0));
+        let up = f64::from(((self.rect.bottom() - point.y) / self.rect.height()).clamp(0.0, 1.0));
+        (
+            field.departures.0 + TimeDelta::from_seconds(field.span_seconds() * across),
+            field.flights.0 + (field.flights.1 - field.flights.0) * up,
+        )
+    }
+}
+
+/// The candidate whose mark is nearest `point`.
+fn nearest(axes: &Axes, candidates: &[plan::Candidate], point: egui::Pos2) -> Option<plan::Candidate> {
+    candidates
+        .iter()
+        .copied()
+        .min_by(|a, b| axes.of(a).distance_sq(point).total_cmp(&axes.of(b).distance_sq(point)))
+}
+
+/// The transfer that departs at `depart` and meets the target `flight` seconds on.
+fn exact(system: &System, track: &Track, target: &str, depart: Instant, flight: f64) -> Option<plan::Candidate> {
+    let target = BodyPath::new(system, system.by_name(target)?);
+    let transfer = plan::transfer(system, track, depart, &target, depart + TimeDelta::from_seconds(flight))?;
+    Some(plan::Candidate {
+        depart: transfer.depart,
+        arrive: transfer.arrive,
+        delta_v: transfer.departure_delta_v,
+        approach: 0.0,
+        relative_speed: transfer.arrival_velocity.length(),
+    })
+}
+
+fn cross(painter: &egui::Painter, center: egui::Pos2, arm: f32, color: egui::Color32) {
+    for (width, color) in [(3.5, egui::Color32::BLACK), (1.5, color)] {
+        for along in [egui::vec2(arm, arm), egui::vec2(arm, -arm)] {
+            painter.line_segment([center - along, center + along], egui::Stroke::new(width, color));
+        }
+    }
+}
+
+impl ManeuverPanel {
+    /// Bring the plot's field up to date with the candidates and work out more of it.
+    fn advance_porkchop(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant) {
+        let Some(target) = self.target.clone() else {
+            self.porkchop = None;
+            return;
+        };
+        let target_track = install::craft_of(&target).and_then(|craft| missions.track_print(craft));
+        let wanted: PlottedFor = (track.craft, target, missions.track_print(track.craft), target_track);
+        let ahead: Vec<plan::Candidate> =
+            self.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
+        let kept = self.porkchop.as_ref().is_some_and(|porkchop| {
+            let field = &porkchop.field;
+            field.plotted_for == wanted
+                && (now - field.departures.0).to_seconds() <= PASSED_SHARE * field.span_seconds()
+                && ahead.iter().all(|candidate| field.holds(candidate))
+        });
+        // A held mark keeps the plot under it.
+        if !kept && !self.porkchop.as_ref().is_some_and(|porkchop| porkchop.dragging) {
+            let from = track.start().map_or(now, |start| now.max(start));
+            self.porkchop = Field::spanning(wanted, track, from, &ahead)
+                .map(|field| Porkchop { field, texture: None, dragging: false });
+        }
+        if let Some(porkchop) = &mut self.porkchop {
+            let started = RealInstant::now();
+            porkchop.field.advance(system, track, || started.elapsed().as_secs_f64() > FRAME_BUDGET_SECONDS);
+        }
+    }
+}
+
+/// Draw the plot. Returns the transfer picked or dragged to this frame.
+pub(super) fn porkchop(
+    ui: &mut egui::Ui,
+    panel: &mut ManeuverPanel,
+    missions: &Missions,
+    system: &System,
+    track: &Track,
+    now: Instant,
+) -> Option<plan::Candidate> {
+    panel.advance_porkchop(missions, system, track, now);
+    let chosen = panel.chosen;
+    let ahead: Vec<plan::Candidate> =
+        panel.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
+    let porkchop = panel.porkchop.as_mut()?;
+    let field = &porkchop.field;
+    let cheapest = field.grid().range()?.0;
+
+    if porkchop.texture.as_ref().is_none_or(|(_, cells)| *cells != field.costs.len()) {
+        let pixels = field.grid().rgba8(ColorMap::Viridis, (cheapest, COST_SPAN * cheapest), NO_TRANSFER);
+        let image = egui::ColorImage::from_rgba_unmultiplied([COLUMNS, ROWS], pixels.as_flattened());
+        match &mut porkchop.texture {
+            Some((texture, cells)) => {
+                texture.set(image, egui::TextureOptions::LINEAR);
+                *cells = field.costs.len();
+            }
+            None => {
+                let texture = ui.ctx().load_texture("maneuver_porkchop", image, egui::TextureOptions::LINEAR);
+                porkchop.texture = Some((texture, field.costs.len()));
+            }
+        }
+    }
+
+    let size = egui::vec2(ui.available_width(), PLOT_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let axes = Axes { rect, field };
+    let painter = ui.painter_at(rect);
+    if let Some((texture, _)) = &porkchop.texture {
+        // The first and last cells are centered on the plot's sides.
+        let inset = egui::vec2(0.5 / COLUMNS as f32, 0.5 / ROWS as f32);
+        let uv = egui::Rect::from_min_max(inset.to_pos2(), egui::pos2(1.0, 1.0) - inset);
+        painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+    }
+    let passed = axes.point(now, field.flights.0).x.clamp(rect.left(), rect.right());
+    painter.rect_filled(
+        egui::Rect::from_min_max(rect.min, egui::pos2(passed, rect.bottom())),
+        0.0,
+        egui::Color32::from_black_alpha(170),
+    );
+    for candidate in &ahead {
+        cross(&painter, axes.of(candidate), 3.0, CANDIDATE_COLOR);
+    }
+    if let Some(chosen) = &chosen {
+        cross(&painter, axes.of(chosen), 5.0, CHOSEN_COLOR);
+    }
+
+    let pointer = response.interact_pointer_pos();
+    if response.drag_started() {
+        let pressed = ui.input(|input| input.pointer.press_origin());
+        porkchop.dragging = matches!((pressed, &chosen), (Some(pressed), Some(chosen)) if pressed.distance(axes.of(chosen)) <= GRAB_PX);
+    }
+    let mut picked = None;
+    if let (true, Some(pointer), Some(target)) = (porkchop.dragging && response.dragged(), pointer, &panel.target) {
+        let (depart, flight) = axes.value(pointer);
+        picked = exact(system, track, target, depart.max(now), flight);
+    }
+    // Also when the window was closed with the mark held.
+    if !response.dragged() {
+        porkchop.dragging = false;
+    }
+    if let (true, Some(pointer)) = (response.clicked(), pointer) {
+        picked = nearest(&axes, &ahead, pointer);
+    }
+
+    if let Some(pointer) = response.hover_pos().filter(|_| !porkchop.dragging) {
+        let (depart, flight) = axes.value(pointer);
+        let across = (depart - field.departures.0).to_seconds() / field.span_seconds();
+        let up = (flight - field.flights.0) / (field.flights.1 - field.flights.0);
+        let cost = field
+            .grid()
+            .get((across * (COLUMNS - 1) as f64).round() as usize, (up * (ROWS - 1) as f64).round() as usize);
+        response.on_hover_ui_at_pointer(|ui| {
+            egui::Grid::new("maneuver_porkchop_cell").num_columns(2).show(ui, |ui| {
+                ui.label("Departs in");
+                ui.label(duration_text((depart - now).to_seconds()));
+                ui.end_row();
+                ui.label("Flight");
+                ui.label(duration_text(flight));
+                ui.end_row();
+                ui.label("Total ΔV");
+                ui.label(cost.map_or("None".to_string(), |cost| format!("{cost:.1} m/s")));
+                ui.end_row();
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.weak(format!(
+            "Departs in {} to {}",
+            duration_text((field.departures.0 - now).to_seconds()),
+            duration_text((field.departures.1 - now).to_seconds()),
+        ));
+    });
+    ui.weak(format!("Flight {} to {}", duration_text(field.flights.0), duration_text(field.flights.1)));
+    picked
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::math::DVec3;
+    use em_mission::{EventKind, OrbitElements};
+    use em_sim::presets::soi_test;
+
+    use super::*;
+    use crate::missions::recompile;
+
+    fn parked() -> (System, Missions, CraftId) {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut missions = Missions::default();
+        let ship = CraftId::new();
+        missions.insert_event(ship, Instant::J2000, EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(7.0e6, 0.0),
+        });
+        recompile(&mut system, &mut missions);
+        (system, missions, ship)
+    }
+
+    fn field_for(system: &System, missions: &Missions, ship: CraftId) -> (Field, Vec<plan::Candidate>) {
+        let track = &missions.tracks()[&ship];
+        let luna = BodyPath::new(system, system.by_name("Luna").unwrap());
+        let found = plan::candidates(system, track, &luna, Instant::J2000, plan::Limits::default());
+        let field = Field::spanning((ship, "Luna".into(), None, None), track, Instant::J2000, &found).unwrap();
+        (field, found)
+    }
+
+    #[test]
+    fn the_field_holds_every_candidate_and_fills_over_several_frames() {
+        let (system, missions, ship) = parked();
+        let track = &missions.tracks()[&ship];
+        let (mut field, found) = field_for(&system, &missions, ship);
+        assert!(!found.is_empty() && found.iter().all(|candidate| field.holds(candidate)), "{found:?}");
+
+        let mut frames = 0;
+        while !field.complete() {
+            let mut left = 1_000;
+            field.advance(&system, track, || {
+                left -= 1;
+                left < 0
+            });
+            frames += 1;
+        }
+        assert_eq!(frames, (COLUMNS * ROWS).div_ceil(1_000));
+        assert_eq!(field.costs.len(), COLUMNS * ROWS);
+
+        // The same numbers as the planner's own grid.
+        let luna = BodyPath::new(&system, system.by_name("Luna").unwrap());
+        let whole = plan::grid(
+            &system,
+            track,
+            &luna,
+            field.departures,
+            (TimeDelta::from_seconds(field.flights.0), TimeDelta::from_seconds(field.flights.1)),
+            (COLUMNS, ROWS),
+        );
+        let costs: Vec<Option<f64>> = whole.iter().map(|cell| cell.map(|transfer| transfer.total_delta_v())).collect();
+        let differing = field
+            .costs
+            .iter()
+            .zip(&costs)
+            .filter(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => (a - b).abs() > 1e-6 * b,
+                (None, None) => false,
+                _ => true,
+            })
+            .count();
+        assert_eq!(differing, 0);
+        assert!(field.grid().range().is_some());
+    }
+
+    #[test]
+    fn a_point_on_the_plot_reads_back_as_its_departure_and_flight() {
+        let (system, missions, ship) = parked();
+        let (field, found) = field_for(&system, &missions, ship);
+        let rect = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(300.0, 150.0));
+        let axes = Axes { rect, field: &field };
+        for candidate in &found {
+            let (depart, flight) = axes.value(axes.of(candidate));
+            let scale = field.span_seconds().max(field.flights.1);
+            assert!((depart - candidate.depart).to_seconds().abs() < 1e-4 * scale);
+            assert!((flight - (candidate.arrive - candidate.depart).to_seconds()).abs() < 1e-4 * scale);
+            assert_eq!(nearest(&axes, &found, axes.of(candidate)), Some(*candidate));
+        }
+        // Outside the plot reads as its nearest side.
+        assert_eq!(axes.value(egui::pos2(0.0, 1_000.0)), (field.departures.0, field.flights.0));
+    }
+
+    #[test]
+    fn a_dragged_transfer_meets_the_target_and_keeps_its_flight_time() {
+        let (system, missions, ship) = parked();
+        let track = &missions.tracks()[&ship];
+        let depart = Instant::from_seconds_since_j2000(1_500.0);
+        let found = exact(&system, track, "Luna", depart, 3.0 * 86_400.0).expect("a transfer exists");
+        assert_eq!((found.depart, found.approach), (depart, 0.0));
+        assert!(found.delta_v != DVec3::ZERO);
+        let panel = ManeuverPanel {
+            operation: super::super::planner::Operation::Transfer,
+            target: Some("Luna".into()),
+            chosen: Some(found),
+            ..Default::default()
+        };
+        assert_eq!(
+            panel.goal(),
+            Some(em_mission::Goal::Transfer { target: "Luna".into(), flight_seconds: Some(3.0 * 86_400.0) })
+        );
+    }
+}

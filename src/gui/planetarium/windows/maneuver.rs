@@ -25,6 +25,7 @@ use crate::sim::world::SimSystem;
 
 mod candidates;
 mod planner;
+mod porkchop;
 mod preview;
 
 pub use preview::compile_draft_preview;
@@ -94,6 +95,8 @@ pub struct ManeuverPanel {
     loaded: Option<EventId>,
     /// The last change to the selected impulse's settings had no solution.
     no_solution: bool,
+    /// The Transfer operation's plot.
+    porkchop: Option<porkchop::Porkchop>,
     /// The craft the settings are for.
     craft: Option<CraftId>,
     /// The Drafts of the other craft, each as it was left.
@@ -123,6 +126,7 @@ impl Default for ManeuverPanel {
             draft_node: None,
             loaded: None,
             no_solution: false,
+            porkchop: None,
             craft: None,
             set_aside: HashMap::new(),
         }

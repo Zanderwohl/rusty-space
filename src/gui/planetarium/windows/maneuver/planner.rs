@@ -18,6 +18,7 @@ use em_sim::system::System;
 pub(super) use em_mission::replan::Planned;
 
 use super::candidates::{self, duration_text};
+use super::porkchop;
 use super::{AXIS_COLORS, AXIS_NAMES, Action, ManeuverPanel, REFUSED_COLOR, can_add_node, transfer_targets_from};
 use crate::gui::planetarium::{MissionClockMode, format_sim_time_for_mode};
 use crate::missions::Missions;
@@ -118,7 +119,7 @@ fn plane_place_label(place: PlanePlace) -> &'static str {
 impl ManeuverPanel {
     /// The settings as the record kept on the impulse they make. `None` for Custom, and
     /// for an operation still missing its target.
-    fn goal(&self) -> Option<Goal> {
+    pub(super) fn goal(&self) -> Option<Goal> {
         let target = || self.target.clone();
         Some(match self.operation {
             Operation::Custom => return None,
@@ -130,7 +131,14 @@ impl ManeuverPanel {
                 angle_deg: self.plane_angle_deg,
                 opposite_altitude_m: self.opposite_altitude_km.0.then_some(self.opposite_altitude_km.1 * 1_000.0),
             },
-            Operation::Transfer => Goal::Transfer { target: target()? },
+            Operation::Transfer => Goal::Transfer {
+                target: target()?,
+                // Only a transfer that meets the target can be worked out again.
+                flight_seconds: self
+                    .chosen
+                    .filter(|chosen| chosen.approach == 0.0)
+                    .map(|chosen| (chosen.arrive - chosen.depart).to_seconds()),
+            },
             Operation::MatchVelocity => Goal::MatchVelocity { target: target()? },
             Operation::MatchPlane => Goal::MatchPlane { target: target()? },
         })
@@ -164,7 +172,7 @@ impl ManeuverPanel {
                 }
                 Operation::ChangePlane
             }
-            Some(Goal::Transfer { target }) => {
+            Some(Goal::Transfer { target, .. }) => {
                 self.target = Some(target.clone());
                 Operation::Transfer
             }
@@ -478,6 +486,9 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
                 let real = ui.input(|input| input.time);
                 panel.find_candidates(view.missions, system, track, view.now, real);
                 if let Some(candidate) = candidates::candidate_list(ui, panel, view.now) {
+                    panel.chosen = Some(candidate);
+                }
+                if let Some(candidate) = porkchop::porkchop(ui, panel, view.missions, system, track, view.now) {
                     panel.chosen = Some(candidate);
                 }
             }

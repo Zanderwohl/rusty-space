@@ -57,6 +57,7 @@ strip = true
 em-foundations = { path = "crates/em-foundations" }
 em-sim = { path = "crates/em-sim", features = ["bevy"] }
 em-mission = { path = "crates/em-mission" }
+em-plot = { path = "crates/em-plot" }
 em-render = { path = "crates/em-render" }
 em-ui = { path = "crates/em-ui" }
 

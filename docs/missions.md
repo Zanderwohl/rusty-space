@@ -252,8 +252,9 @@ adding one of each per frame.
   apoapsis moves a later "circularize at apoapsis" to the new apoapsis. While an impulse is
   being edited only its craft is done, and the later ones change in the tracks and stay as
   they were in the log, which takes them when the edit is finished: a drag would otherwise
-  replace them every frame. A transfer keeps its candidate, and an impulse whose settings
-  have no solution any more is left as it is. Match velocity looks for its closest approach
+  replace them every frame. A transfer that meets its target exactly keeps its flight time
+  and is solved again for the same departure and arrival; a half-ellipse candidate is kept
+  as it was chosen. An impulse whose settings have no solution any more is left as it is. Match velocity looks for its closest approach
   from the start of the leg it is on. A change to one craft does not replan another craft
   that targets it until the whole log is compiled again.
 - **The Draft in the view.** The Draft's node is drawn on the craft's track in blue with
@@ -321,6 +322,16 @@ adding one of each per frame.
   planner reads the state after any event already at the instant it picks, and looks for an
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface.
+- **Transfer plot.** Under the candidates, the Draft has a plot of every exact transfer:
+  departure time across, flight time up, colored by the departure burn plus the relative
+  speed at arrival, from the cheapest (dark) to three times it (yellow). Gray has no
+  transfer. It spans every candidate, and at least one revolution of departures and half
+  to one and a half times the candidates' flight times. The candidates are yellow crosses
+  and the Draft's transfer a red one. A click takes the nearest candidate. Dragging the red
+  cross solves the transfer under the pointer (`plan::transfer`) each frame. The part the
+  clock has passed is darkened, and the plot is made again when a quarter of it has
+  passed. Its 96 by 48 cells are worked out 4 ms a frame. The image comes from
+  `em_plot::Grid`; the code is `windows/maneuver/porkchop.rs`.
 - **Closest approach.** While an operation with a target is chosen, a cross on the craft's
   track marks where it comes nearest the target, with the distance and the relative speed
   under it. A target that is a craft has a second cross on its own track at the same time.
