@@ -135,10 +135,15 @@ fn solve_chain(system: &System, i: BodyIndex, time: Instant) -> Option<(DVec3, D
 }
 
 /// State relative to the primary at `time`. `(ZERO, ZERO)` for a root. `None` for a
-/// Newtonian body.
+/// Newtonian body, and outside the body's lifetime.
 pub fn local_state_at(system: &System, i: BodyIndex, time: Instant) -> Option<(DVec3, DVec3)> {
-    let (_, selection) = system.motive(i).motive_at(time);
+    let motive = system.motive(i);
+    if !motive.exists_at(time) {
+        return None;
+    }
+    let (_, selection) = motive.motive_at(time);
     match selection {
+        MotiveSelection::Sampled { table, .. } => Some(table.state_at(time)),
         MotiveSelection::Fixed { position, .. } => Some((*position, DVec3::ZERO)),
         MotiveSelection::Newtonian { .. } => None,
         MotiveSelection::Keplerian(kepler) => {
@@ -219,8 +224,13 @@ fn evaluate_hierarchical(system: &mut System, time: Instant) {
         let parent_velocity = parent.map(|p| system.velocity(p)).unwrap_or(DVec3::ZERO);
 
         let (local_position, local_velocity) = {
-            let (_, selection) = system.motive(i).motive_at(time);
+            let motive = system.motive(i);
+            if !motive.exists_at(time) {
+                continue;
+            }
+            let (_, selection) = motive.motive_at(time);
             match selection {
+                MotiveSelection::Sampled { table, .. } => table.state_at(time),
                 MotiveSelection::Fixed { position, .. } => (*position, DVec3::ZERO),
                 MotiveSelection::Keplerian(kepler) => {
                     match kepler.state_vectors(time, system.mu(i)) {

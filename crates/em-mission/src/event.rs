@@ -5,6 +5,8 @@ use em_foundations::time::{Instant, TimeDelta};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
+pub use em_sim::burn::BurnFrame;
+
 use crate::id::{AuthorId, CraftId, EventId};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -15,17 +17,6 @@ pub struct Event {
     pub craft: CraftId,
     pub time: Instant,
     pub kind: EventKind,
-}
-
-/// The axes a burn direction is given in.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BurnFrame {
-    /// `x` prograde, `y` orbit normal, `z` in the orbit plane, perpendicular to prograde and
-    /// pointing away from the primary. `z` is radial only on a circular orbit. About the
-    /// current primary. During a finite burn the axes follow the craft.
-    Orbital,
-    /// Simulation axes.
-    Inertial,
 }
 
 /// A two-body orbit about a named body. Angles in degrees.

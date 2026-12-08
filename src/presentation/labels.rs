@@ -39,6 +39,9 @@ pub fn label_bodies(
 
         for (body, transform) in bodies.iter() {
             let Some(index) = system.0.index_of(body.0) else { continue };
+            if !system.0.exists(index) {
+                continue;
+            }
             let body_info = system.0.info(index);
             let selected_match = focused_body_state.is_focused(&body_info.id);
             let should_show = view_settings.show_labels

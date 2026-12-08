@@ -7,6 +7,7 @@
 
 pub mod appearance;
 pub mod body;
+pub mod burn;
 pub mod motive;
 pub mod patch;
 pub mod presets;

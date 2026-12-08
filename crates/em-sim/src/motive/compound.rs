@@ -13,6 +13,25 @@ pub struct Motive {
     /// authored data, so it is rebuilt on load rather than stored.
     #[serde(skip)]
     frontier: Frontier,
+    #[serde(default)]
+    lifetime: Lifetime,
+}
+
+/// The span over which a body exists. Outside it the body has no state.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+pub struct Lifetime {
+    /// `None` for a body that has always existed.
+    pub from: Option<Instant>,
+    /// Inclusive. `None` for a body that never ends.
+    pub until: Option<Instant>,
+}
+
+impl Lifetime {
+    pub const ALWAYS: Self = Self { from: None, until: None };
+
+    pub fn contains(&self, time: Instant) -> bool {
+        self.from.is_none_or(|from| time >= from) && self.until.is_none_or(|until| time <= until)
+    }
 }
 
 /// How far into the future a timeline has been solved for sphere-of-influence changes.
@@ -70,6 +89,12 @@ pub enum MotiveSelection {
         velocity: DVec3,
     },
     Keplerian(KeplerMotive),
+    /// Tabulated state relative to a primary, for motion with no closed form: a finite burn.
+    /// Evaluated like Keplerian, clamped to the table's ends.
+    Sampled {
+        primary_id: String,
+        table: crate::burn::BurnTable,
+    },
 }
 
 impl MotiveSelection {
@@ -78,6 +103,7 @@ impl MotiveSelection {
             (MotiveSelection::Fixed { .. }, MotiveSelection::Fixed { .. }) => true,
             (MotiveSelection::Newtonian { .. }, MotiveSelection::Newtonian { .. }) => true,
             (MotiveSelection::Keplerian(_), MotiveSelection::Keplerian(_)) => true,
+            (MotiveSelection::Sampled { .. }, MotiveSelection::Sampled { .. }) => true,
             _ => false
         }
     }
@@ -87,6 +113,7 @@ impl MotiveSelection {
         match self {
             MotiveSelection::Fixed { primary_id, .. } => primary_id.as_deref(),
             MotiveSelection::Keplerian(k) => Some(&k.primary_id),
+            MotiveSelection::Sampled { primary_id, .. } => Some(primary_id),
             MotiveSelection::Newtonian { .. } => None,
         }
     }
@@ -98,7 +125,20 @@ impl Motive {
             times: SortedTimes::new(),
             motives: HashMap::new(),
             frontier: Frontier::Unsolved,
+            lifetime: Lifetime::ALWAYS,
         }
+    }
+
+    pub fn lifetime(&self) -> Lifetime {
+        self.lifetime
+    }
+
+    pub fn set_lifetime(&mut self, lifetime: Lifetime) {
+        self.lifetime = lifetime;
+    }
+
+    pub fn exists_at(&self, time: Instant) -> bool {
+        self.lifetime.contains(time)
     }
 
     /// No events. Add one before use: [`Motive::motive_at`] panics on an empty motive.

@@ -8,7 +8,7 @@ use em_sim::propagate;
 use em_sim::system::System;
 use glam::DVec3;
 
-use crate::burn::BurnTable;
+use em_sim::burn::BurnTable;
 use crate::id::{CraftId, EventId};
 
 #[derive(Clone)]

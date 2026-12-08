@@ -1,13 +1,22 @@
 //! A finite burn, integrated once and stored as samples.
 //!
-//! Thrust has no closed-form orbit, so the burn is integrated when the log is compiled and
-//! kept as a table. Interpolating the table answers for any instant inside the burn, which
+//! Thrust has no closed-form orbit, so the burn is integrated once and kept as a table. Interpolating the table answers for any instant inside the burn, which
 //! is what lets a burn sit on a timeline that is scrubbed in both directions.
 
 use em_foundations::time::{Instant, TimeDelta};
 use glam::{DMat3, DVec3};
+use serde::{Deserialize, Serialize};
 
-use crate::event::BurnFrame;
+/// The axes a burn direction is given in.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BurnFrame {
+    /// `x` prograde, `y` orbit normal, `z` in the orbit plane, perpendicular to prograde and
+    /// pointing away from the primary. `z` is radial only on a circular orbit. About the
+    /// current primary. During a finite burn the axes follow the craft.
+    Orbital,
+    /// Simulation axes.
+    Inertial,
+}
 
 /// Samples are at most this far apart, until the table would exceed [`MAX_STEPS`].
 const TARGET_STEP_SECONDS: f64 = 1.0;
@@ -17,7 +26,7 @@ const MAX_STEP_OF_TIMESCALE: f64 = 0.02;
 const MIN_STEPS: usize = 8;
 const MAX_STEPS: usize = 20_000;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 struct Sample {
     position: DVec3,
     velocity: DVec3,
@@ -25,7 +34,7 @@ struct Sample {
 }
 
 /// State through a burn, relative to its primary, at a fixed step from `start`.
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BurnTable {
     start: Instant,
     step_seconds: f64,
@@ -34,14 +43,14 @@ pub struct BurnTable {
 }
 
 #[derive(Debug)]
-pub(crate) enum BurnError {
+pub enum BurnError {
     /// No thrust, no duration, more mass than the craft has, or inputs that are not numbers.
     NotPossible,
     /// Too long to integrate at a usable step within [`MAX_STEPS`].
     TooLong,
 }
 
-pub(crate) struct BurnInput {
+pub struct BurnInput {
     pub start: Instant,
     pub duration: TimeDelta,
     /// Relative to the primary.
@@ -59,14 +68,14 @@ pub(crate) struct BurnInput {
 }
 
 /// Columns: prograde, orbit normal, and the in-plane outward perpendicular to prograde.
-pub(crate) fn orbital_basis(position: DVec3, velocity: DVec3) -> Option<DMat3> {
+pub fn orbital_basis(position: DVec3, velocity: DVec3) -> Option<DMat3> {
     let prograde = velocity.try_normalize()?;
     let normal = position.cross(velocity).try_normalize()?;
     Some(DMat3::from_cols(prograde, normal, prograde.cross(normal)))
 }
 
 /// `vector` given in `frame`, expressed in simulation axes.
-pub(crate) fn to_inertial(
+pub fn to_inertial(
     frame: BurnFrame,
     vector: DVec3,
     position: DVec3,
@@ -79,7 +88,7 @@ pub(crate) fn to_inertial(
 }
 
 impl BurnTable {
-    pub(crate) fn integrate(input: &BurnInput) -> Result<Self, BurnError> {
+    pub fn integrate(input: &BurnInput) -> Result<Self, BurnError> {
         Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible))
     }
 

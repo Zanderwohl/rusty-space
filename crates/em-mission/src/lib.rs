@@ -7,7 +7,7 @@
 //!
 //! Craft are point masses that attract nothing. A track therefore depends only on that
 //! craft's own events and the bodies, except where an event names a second craft
-//! (separation and docking).
+//! (separation and docking). [`install::sync`] puts each craft in the system as a body.
 //!
 //! Nothing here reads where the system's clock stands. Each body's primary is taken from
 //! its motive at the instant in question, so every machine gets the same tracks from the
@@ -29,15 +29,15 @@
 
 #![forbid(unsafe_code)]
 
-mod burn;
 mod compile;
 mod event;
 mod id;
+pub mod install;
 mod log;
 pub mod plan;
 mod track;
 
-pub use burn::BurnTable;
+pub use em_sim::burn::BurnTable;
 pub use compile::{Compiled, Issue, Options, Reason, compile};
 pub use event::{BurnFrame, Event, EventKind, OrbitElements};
 pub use id::{AuthorId, CraftId, EventId};

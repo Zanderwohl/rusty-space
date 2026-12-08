@@ -225,14 +225,16 @@ pub fn sync_transforms(
     system: Res<SimSystem>,
     view_settings: Res<crate::body::universe::save::ViewSettings>,
     camera: Query<&crate::camera::Freecam, With<crate::camera::PlanetariumCamera>>,
-    mut bodies: Query<(&BodyRef, &mut Transform)>,
+    mut bodies: Query<(&BodyRef, &mut Transform, &mut Visibility)>,
 ) {
     use crate::presentation::render_space::ToRender;
     let Ok(freecam) = camera.single() else { return };
     let scale = view_settings.distance_factor();
 
-    for (body, mut transform) in bodies.iter_mut() {
+    for (body, mut transform, mut visibility) in bodies.iter_mut() {
         let Some(i) = system.0.index_of(body.0) else { continue };
+        let wanted = if system.0.exists(i) { Visibility::Inherited } else { Visibility::Hidden };
+        visibility.set_if_neq(wanted);
         transform.translation = system.0.position(i).to_render_relative(scale, freecam.bevy_pos);
         transform.scale = Vec3::splat(view_settings.body_scale_factor(system.0.radius(i)));
     }
@@ -324,7 +326,8 @@ pub fn calculate_trajectories(
                 BodySelection::All | BodySelection::IDs(_) => true,
                 BodySelection::Tag(tag) => system.0.info(i).tags.contains(tag),
             };
-            if !wanted {
+            // A craft's path is drawn from its track, leg by leg.
+            if !wanted || em_mission::install::is_craft(&system.0, i) {
                 continue;
             }
             if let Some(path) = em_sim::trajectory::sample(&system.0, i, resolution) {

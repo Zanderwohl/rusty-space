@@ -1,14 +1,16 @@
 //! The mission log and the craft tracks compiled from it. `docs/missions.md` is the model.
 //!
-//! Craft live outside [`SimSystem`]. A view reads a craft's state from its track at the
-//! clock's instant.
+//! Each craft is also a body in [`SimSystem`], installed from its track, so selection, focus
+//! and labels treat it as any other body. The track keeps what a body does not: keyframes,
+//! and legs that are evaluable past their end.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use em_foundations::time::Instant;
-use em_mission::{Compiled, CraftId, Issue, MissionLog, Options, Track, compile};
+use em_mission::{Compiled, CraftId, Issue, MissionLog, Options, Track, compile, install};
+use em_sim::propagate;
 
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
@@ -106,7 +108,30 @@ pub fn load_demo_missions(
     }
 }
 
-pub fn recompile_missions(system: Res<SimSystem>, mut missions: ResMut<Missions>) {
+/// On a body entity that is a craft: it has events and a row on the timeline.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mission(pub CraftId);
+
+pub fn mark_craft_entities(
+    mut commands: Commands,
+    missions: Res<Missions>,
+    tracked: Res<crate::sim::world::BodyEntities>,
+    marked: Query<(Entity, &Mission)>,
+) {
+    if !missions.is_changed() && !tracked.is_changed() {
+        return;
+    }
+    for (entity, _) in &marked {
+        commands.entity(entity).try_remove::<Mission>();
+    }
+    for craft in missions.tracks().keys() {
+        if let Some(&entity) = tracked.map.get(&install::body_id(*craft)) {
+            commands.entity(entity).try_insert(Mission(*craft));
+        }
+    }
+}
+
+pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Missions>) {
     let from = (missions.log_revision, system.0.generation());
     if missions.compiled_from == Some(from) {
         return;
@@ -117,9 +142,19 @@ pub fn recompile_missions(system: Res<SimSystem>, mut missions: ResMut<Missions>
     // The generation also moves on edits that change no track, every frame while the body
     // editor is open or a chain is being solved.
     let fingerprint = fingerprint(&compiled);
-    if fingerprint == missions.fingerprint && missions.track_revision > 0 {
+    let installed = compiled.tracks.values().all(|track| {
+        track.legs.is_empty() || system.0.index_of(install::body_id(track.craft)).is_some()
+    });
+    if fingerprint == missions.fingerprint && missions.track_revision > 0 && installed {
         return;
     }
+
+    install::sync(&mut system.0, &compiled.tracks);
+    // Places the new bodies this frame, and brings the derived columns in line with them.
+    let time = system.0.time();
+    propagate::evaluate_at(&mut system.0, time);
+    // Installing moved the generation; without this the next frame would compile again.
+    missions.compiled_from = Some((missions.log_revision, system.0.generation()));
     for issue in &compiled.issues {
         warn!("mission event {:?} did not apply: {:?}", issue.event, issue.reason);
     }

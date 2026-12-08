@@ -184,6 +184,8 @@ impl Plugin for PlanetariumUI {
                     .after(world::advance_simulation),
                 missions::recompile_missions
                     .after(missions::load_demo_missions),
+                missions::mark_craft_entities
+                    .after(missions::recompile_missions),
                 presentation::rebuild_track_legs
                     .after(missions::recompile_missions),
                 presentation::place_track_legs

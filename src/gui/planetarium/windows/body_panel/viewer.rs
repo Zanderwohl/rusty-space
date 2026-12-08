@@ -177,6 +177,12 @@ fn body_details(ui: &mut Ui, system: &System, index: BodyIndex) {
             MotiveSelection::Keplerian(kepler) => {
                 orbit_grid(ui, system, index, kepler, time);
             }
+            MotiveSelection::Sampled { table, .. } => {
+                fields::grid(ui, "viewer_sampled", |ui| {
+                    fields::text_row(ui, "From", &fields::instant_hint(table.start()), &fields::instant(table.start()), "");
+                    fields::text_row(ui, "Until", &fields::instant_hint(table.end()), &fields::instant(table.end()), "");
+                });
+            }
         }
 
         let events = system.motive(index).iter_events().count();
@@ -406,6 +412,7 @@ pub fn kind_name(selection: &MotiveSelection) -> &'static str {
         MotiveSelection::Fixed { .. } => "Fixed",
         MotiveSelection::Newtonian { .. } => "Newtonian",
         MotiveSelection::Keplerian(_) => "Keplerian",
+        MotiveSelection::Sampled { .. } => "Tabulated",
     }
 }
 
@@ -414,6 +421,7 @@ pub fn kind_hint(selection: &MotiveSelection) -> &'static str {
         MotiveSelection::Fixed { .. } => "Held at an offset from its primary, or from the origin",
         MotiveSelection::Newtonian { .. } => "Integrated step by step under the pull of every major body",
         MotiveSelection::Keplerian(_) => "Evaluated from orbital elements; any instant can be jumped to",
+        MotiveSelection::Sampled { .. } => "Interpolated from a table integrated through a burn",
     }
 }
 

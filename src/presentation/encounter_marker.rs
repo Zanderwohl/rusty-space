@@ -89,6 +89,11 @@ pub fn advance_flight_plan(
     else {
         return;
     };
+    // A craft's joins are already on its timeline, written from its compiled track. Solving
+    // here would delete them.
+    if em_mission::install::is_craft(&system.0, traveler) {
+        return;
+    }
 
     // A structural edit moves the bodies an arc was measured against, so the chain has to
     // be worked out again from the epoch.

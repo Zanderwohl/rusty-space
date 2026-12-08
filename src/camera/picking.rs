@@ -50,6 +50,9 @@ enum Subject {
 /// can be most of the screen, and a click next to Mercury means Mercury. That ordering is the
 /// whole of what replaced the old tie-break on mass.
 fn rank_of(system: &System, index: em_sim::id::BodyIndex) -> u8 {
+    if em_mission::install::is_craft(system, index) {
+        return rank::CRAFT;
+    }
     if system.parent(index).is_none() { rank::STAR } else { rank::BODY }
 }
 
@@ -201,6 +204,9 @@ fn pick_hover_target(
 
     for (_, body_ref, _) in bodies.iter() {
         let Some(index) = system.index_of(body_ref.0) else { continue };
+        if !system.exists(index) {
+            continue;
+        }
         let at = system.position(index).to_render_relative(distance_scale, freecam.bevy_pos);
         let Ok(screen) = camera.world_to_viewport(&fresh_gt, at) else { continue };
         let radius_px = drawn_radius_px(

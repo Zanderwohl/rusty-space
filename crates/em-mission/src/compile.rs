@@ -21,7 +21,7 @@ use em_sim::system::System;
 use em_sim::{collision, influence, patch, propagate};
 use glam::DVec3;
 
-use crate::burn::{self, BurnError, BurnInput, BurnTable};
+use em_sim::burn::{self, BurnError, BurnInput, BurnTable};
 use crate::event::{BurnFrame, Event, EventKind, OrbitElements};
 use crate::id::{CraftId, EventId};
 use crate::log::MissionLog;

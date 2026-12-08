@@ -140,8 +140,8 @@ pub fn default_model(system: &System, i: BodyIndex) -> SoiModel {
 /// describe.
 fn model_about(system: &System, i: BodyIndex, primary: Option<BodyIndex>) -> SoiModel {
     let mass = system.mass(i);
-    if mass <= 0.0 {
-        return SoiModel::None; // a massless body dominates nothing
+    if mass < MIN_SPHERE_MASS_KG {
+        return SoiModel::None;
     }
     let Some(primary) = primary else {
         // A root's influence is unbounded — see `containment_chain`. There is no surface
@@ -165,6 +165,10 @@ fn model_about(system: &System, i: BodyIndex, primary: Option<BodyIndex>) -> Soi
         SoiModel::Laplace // minor bodies: isotropic, and cheaper to draw
     }
 }
+
+/// A lighter body has no sphere: craft, and anything else too small to hold a satellite.
+/// At this mass the Laplace radius about the Sun at 1 AU is about 0.4 km.
+const MIN_SPHERE_MASS_KG: f64 = 1.0e9;
 
 /// Above this mass fraction the two-body assumption behind Laplace stops holding.
 const COMPARABLE_MASS_FRACTION: f64 = 0.05;

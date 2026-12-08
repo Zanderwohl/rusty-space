@@ -898,6 +898,12 @@ fn save_motive(conn: &Connection, body_id: &str, motive: &Motive) -> Result<(), 
             MotiveSelection::Fixed { .. } => "Fixed",
             MotiveSelection::Newtonian { .. } => "Newtonian",
             MotiveSelection::Keplerian(_) => "Keplerian",
+            // Only a craft has one, and craft are rebuilt from the mission log.
+            MotiveSelection::Sampled { .. } => {
+                return Err(SqliteSaveError::InvalidData(format!(
+                    "{body_id} has tabulated motion, which this format does not store"
+                )));
+            }
         };
         
         // Insert motive record
@@ -927,6 +933,7 @@ fn save_motive(conn: &Connection, body_id: &str, motive: &Motive) -> Result<(), 
             MotiveSelection::Keplerian(kepler) => {
                 save_keplerian(conn, motive_id, kepler)?;
             }
+            MotiveSelection::Sampled { .. } => unreachable!("refused above"),
         }
     }
     

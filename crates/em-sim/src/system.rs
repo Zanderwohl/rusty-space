@@ -209,6 +209,11 @@ impl System {
         self.local_position[i.get()]
     }
     #[inline] pub fn parent(&self, i: BodyIndex) -> Option<BodyIndex> { self.parent[i.get()] }
+    /// Whether the body exists at the arena's clock. The state columns of one that does not
+    /// hold whatever was last written.
+    #[inline] pub fn exists(&self, i: BodyIndex) -> bool {
+        self.motives[i.get()].exists_at(self.time)
+    }
 
     /// Bodies whose primary is `i`, in index order.
     ///
@@ -339,6 +344,7 @@ impl System {
                 MotiveSelection::Fixed { primary_id, .. } => (primary_id.as_deref(), Kind::Fixed),
                 MotiveSelection::Keplerian(k) => (Some(k.primary_id.as_str()),
                                                   Kind::Kepler(k.gravitational_parameter)),
+                MotiveSelection::Sampled { primary_id, .. } => (Some(primary_id.as_str()), Kind::Fixed),
                 MotiveSelection::Newtonian { .. } => (None, Kind::Newton),
             };
             plan.push((i, parent_name.map(|n| (BodyId::from_name(n), n.to_string())), kind));

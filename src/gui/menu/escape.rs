@@ -104,10 +104,15 @@ pub fn reconstruct_universe_file(
         gui_speed: sim_time.gui_speed,
         max_frame_time: sim_time.max_frame_time,
     };
-    UniverseFile {
-        file: path,
-        contents: system.to_contents(time, physics.clone(), view_settings.clone()),
-    }
+    let mut contents = system.to_contents(time, physics.clone(), view_settings.clone());
+    // Craft are rebuilt from the mission log, so a saved copy would only go stale.
+    contents.bodies.retain(|body| match body {
+        em_sim::universe::SomeBody::CompoundMotiveEntry(entry) => {
+            !entry.info.tags.iter().any(|tag| tag == em_mission::install::CRAFT_TAG)
+        }
+        _ => true,
+    });
+    UniverseFile { file: path, contents }
 }
 
 pub fn perform_save(

@@ -46,6 +46,7 @@ enum Kind {
     Fixed,
     Newtonian,
     Keplerian,
+    Sampled,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -326,6 +327,14 @@ fn motion_section(ui: &mut Ui, system: &mut System, index: BodyIndex, dirty: &mu
     let time = system.time();
     let mut action: Option<Action> = None;
 
+    // A craft's motive is rewritten from the mission log, so an edit here would be lost.
+    if em_mission::install::is_craft(system, index) {
+        fields::section(ui, "Motion", true, |ui| {
+            ui.weak("Set by the craft's mission events.");
+        });
+        return;
+    }
+
     fields::section(ui, "Motion", true, |ui| {
         let current = motive_kind(&system.motive(index).motive_at(time).1);
 
@@ -368,6 +377,9 @@ fn motion_section(ui: &mut Ui, system: &mut System, index: BodyIndex, dirty: &mu
             Some(MotiveSelection::Keplerian(kepler)) => {
                 let defaults = Overrides { mu, period: derived_period.unwrap_or(TimeDelta::ZERO) };
                 kepler_editor(ui, kepler, &defaults, &mut action, dirty);
+            }
+            Some(MotiveSelection::Sampled { .. }) => {
+                ui.weak("Tabulated from a burn. Edit the burn's event.");
             }
             None => {
                 ui.weak("This body has no motive.");
@@ -852,6 +864,7 @@ fn converted_motive(system: &System, index: BodyIndex, kind: Kind) -> Option<Mot
             Some(Motive::fixed_with_parent(parent_id, offset))
         }
         Kind::Newtonian => Some(Motive::newtonian(position, velocity)),
+        Kind::Sampled => None,
         Kind::Keplerian => {
             // An orbit needs something to orbit, and elements need a state relative to it.
             // A Newtonian body has no primary at all, so fall back to the heaviest thing
@@ -920,6 +933,7 @@ fn motive_kind(selection: &MotiveSelection) -> Kind {
         MotiveSelection::Fixed { .. } => Kind::Fixed,
         MotiveSelection::Newtonian { .. } => Kind::Newtonian,
         MotiveSelection::Keplerian(_) => Kind::Keplerian,
+        MotiveSelection::Sampled { .. } => Kind::Sampled,
     }
 }
 
@@ -928,6 +942,7 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Fixed => "Fixed",
         Kind::Newtonian => "Newtonian",
         Kind::Keplerian => "Keplerian",
+        Kind::Sampled => "Tabulated",
     }
 }
 
@@ -938,6 +953,7 @@ fn kind_conversion_hint(kind: Kind) -> &'static str {
             "Integrated under the pull of every major body. Converting seeds it with the current \
              position and velocity."
         }
+        Kind::Sampled => "Interpolated from a table integrated through a burn.",
         Kind::Keplerian => {
             "Evaluated from orbital elements. Converting fits elements to the current state about \
              the primary; a body with no primary cannot convert."
