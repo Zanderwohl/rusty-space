@@ -91,7 +91,7 @@ pub use soi::{
     SoiRingMesh,
     SoiLink,
 };
-pub(crate) use mission_tracks::drawn_position;
+pub(crate) use mission_tracks::{craft_frame, drawn_position};
 pub use track_hover::hover_tracks;
 pub use mission_tracks::{
     draw_craft_markers,

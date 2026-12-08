@@ -28,15 +28,20 @@ pub enum Plane {
     /// The primary's equator, with +X at its ascending node on the ecliptic. The ecliptic
     /// for a body with no rotation.
     Equator,
+    /// The equator of the body the primary orbits, by the same rule: about a moon, the
+    /// planet's. The primary's own equator when it orbits nothing.
+    ParentEquator,
 }
 
 impl Plane {
     /// Rotates a vector in this plane's frame about `primary` into the ecliptic frame.
     pub fn to_ecliptic(self, system: &em_sim::system::System, primary: em_sim::id::BodyIndex) -> DQuat {
-        let pole = match self {
+        let of = match self {
             Plane::Ecliptic => None,
-            Plane::Equator => system.rotation(primary).map(|rotation| rotation.pole_axis()),
+            Plane::Equator => Some(primary),
+            Plane::ParentEquator => Some(system.parent(primary).unwrap_or(primary)),
         };
+        let pole = of.and_then(|body| system.rotation(body)).map(|rotation| rotation.pole_axis());
         let Some(pole) = pole.and_then(|pole| pole.try_normalize()) else { return DQuat::IDENTITY };
         // A pole along the ecliptic's has no node, and the frames are the same.
         let Some(node) = DVec3::Z.cross(pole).try_normalize() else { return DQuat::IDENTITY };

@@ -199,11 +199,24 @@ fn simulation_tab(settings: &mut Settings, ui: &mut Ui) {
 
 fn frames_tab(settings: &mut Settings, ui: &mut Ui) {
     use crate::gui::settings::{FrameSettings, OrientationReference, PositionReference};
+    const PARENT: &str = "Primary's primary";
     let frames = &mut settings.frames;
+    let position = |ui: &mut Ui, value: &mut PositionReference| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(value, PositionReference::Primary, "Primary");
+            ui.selectable_value(value, PositionReference::Parent, PARENT);
+            ui.selectable_value(value, PositionReference::Ecliptic, "Ecliptic");
+        });
+    };
     egui::Grid::new("frames").num_columns(2).show(ui, |ui| {
         ui.label("Preset");
         ui.horizontal(|ui| {
-            for (preset, name) in [(FrameSettings::PRIMARY, "Primary"), (FrameSettings::ECLIPTIC, "Ecliptic")] {
+            let presets = [
+                (FrameSettings::PRIMARY, "Primary"),
+                (FrameSettings::PARENT, PARENT),
+                (FrameSettings::ECLIPTIC, "Ecliptic"),
+            ];
+            for (preset, name) in presets {
                 if ui.selectable_label(*frames == preset, name).clicked() {
                     *frames = preset;
                 }
@@ -211,16 +224,18 @@ fn frames_tab(settings: &mut Settings, ui: &mut Ui) {
         });
         ui.end_row();
 
-        ui.label("Position reference");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut frames.position, PositionReference::Primary, "Primary");
-            ui.selectable_value(&mut frames.position, PositionReference::Ecliptic, "Ecliptic");
-        });
+        ui.label("Position, all bodies");
+        position(ui, &mut frames.all);
         ui.end_row();
 
-        ui.label("Orientation reference");
+        ui.label("Position, focused");
+        position(ui, &mut frames.focused);
+        ui.end_row();
+
+        ui.label("Orientation");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut frames.orientation, OrientationReference::Primary, "Primary");
+            ui.selectable_value(&mut frames.orientation, OrientationReference::Parent, PARENT);
             ui.selectable_value(&mut frames.orientation, OrientationReference::Ecliptic, "Ecliptic");
         });
         ui.end_row();

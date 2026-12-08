@@ -20,14 +20,17 @@ pub struct Settings {
     pub frames: FrameSettings,
 }
 
-/// Where a craft's track is drawn.
+/// What a path is drawn relative to: a craft's track or a body's orbit line.
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub enum PositionReference {
-    /// About the primary of each leg, where that body is now.
+    /// The primary of each leg, where that body is now.
     #[default]
     Primary,
-    /// Where the craft is in the ecliptic frame at each instant, so an orbit about a moving
-    /// body is drawn stretched along that body's path.
+    /// The body the current primary orbits, where that body is now. A path near a moon is
+    /// then drawn as it moves about the planet.
+    Parent,
+    /// Nothing: each point is where the craft or body is in the ecliptic frame at that
+    /// instant.
     Ecliptic,
 }
 
@@ -37,24 +40,43 @@ pub enum OrientationReference {
     /// The primary's equator.
     #[default]
     Primary,
+    /// The equator of the body the primary orbits.
+    Parent,
     Ecliptic,
 }
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub struct FrameSettings {
+    /// For every craft and body but the focused one.
     #[serde(default)]
-    pub position: PositionReference,
+    pub all: PositionReference,
+    #[serde(default)]
+    pub focused: PositionReference,
     #[serde(default)]
     pub orientation: OrientationReference,
 }
 
 impl FrameSettings {
-    pub const PRIMARY: Self =
-        Self { position: PositionReference::Primary, orientation: OrientationReference::Primary };
-    pub const ECLIPTIC: Self =
-        Self { position: PositionReference::Ecliptic, orientation: OrientationReference::Ecliptic };
-}
+    pub const PRIMARY: Self = Self {
+        all: PositionReference::Primary,
+        focused: PositionReference::Primary,
+        orientation: OrientationReference::Primary,
+    };
+    pub const PARENT: Self = Self {
+        all: PositionReference::Parent,
+        focused: PositionReference::Parent,
+        orientation: OrientationReference::Parent,
+    };
+    pub const ECLIPTIC: Self = Self {
+        all: PositionReference::Ecliptic,
+        focused: PositionReference::Ecliptic,
+        orientation: OrientationReference::Ecliptic,
+    };
 
+    pub fn position(&self, focused: bool) -> PositionReference {
+        if focused { self.focused } else { self.all }
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone)]
 #[derive(Default)]

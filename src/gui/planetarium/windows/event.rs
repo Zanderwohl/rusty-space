@@ -150,6 +150,7 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
             let plane = match orbit.plane {
                 em_mission::Plane::Ecliptic => "Ecliptic",
                 em_mission::Plane::Equator => "Equator",
+                em_mission::Plane::ParentEquator => "Equator of the primary's primary",
             };
             row(ui, "Plane", plane.to_string());
             row(ui, "Inclination", format!("{:.2}°", orbit.inclination_deg));

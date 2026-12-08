@@ -11,12 +11,13 @@ use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Leg, Motion};
 
-use super::mission_tracks::{CRAFT_COLOR as COLOR, Drawn, flown, origin, track_turn};
+use super::mission_tracks::{CRAFT_COLOR as COLOR, Drawn, Frame, craft_frame, flown, track_turn};
 use super::render_space::ToRender;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::planetarium::{MissionClockSettings, format_sim_time_for_mode};
-use crate::gui::settings::{PositionReference, Settings};
+use crate::gui::planetarium::FocusedBodyState;
+use crate::gui::settings::Settings;
 use crate::missions::{Missions, TrackMenu};
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
@@ -26,25 +27,20 @@ const GRAB_PX: f32 = 7.0;
 /// A right press that moves the mouse further than this is a camera drag.
 const CLICK_SLOP_PX: f32 = 4.0;
 
-/// What a craft's sampled legs were made from: its track's print, the position reference
-/// and [`track_turn`].
-type SampledFrom = (u64, PositionReference, i64);
+/// What a craft's sampled legs were made from: its track's print, its frame and
+/// [`track_turn`].
+type SampledFrom = (u64, Frame, i64);
 
 /// Each craft's flown legs as they are drawn, kept until they would be baked again.
 #[derive(Default)]
 pub struct Sampled(BTreeMap<CraftId, (SampledFrom, Vec<Drawn>)>);
 
 /// The last pass at or before `now` and the first after it, for a point the craft is at
-/// at `hit`. Drawn about its primary, a closed coast passes the point once a period for as
-/// long as the leg lasts. In the ecliptic frame it passes a point once.
-fn passes(
-    leg: &Leg,
-    hit: Instant,
-    now: Instant,
-    reference: PositionReference,
-) -> (Option<Instant>, Option<Instant>) {
+/// at `hit`. Drawn about its own primary, a closed coast passes the point once a period
+/// for as long as the leg lasts. In any other frame it passes a drawn point once.
+fn passes(leg: &Leg, hit: Instant, now: Instant, frame: Frame) -> (Option<Instant>, Option<Instant>) {
     let period = match &leg.motion {
-        Motion::Coast { .. } if reference == PositionReference::Primary => {
+        Motion::Coast { .. } if frame.own(leg) => {
             leg.period().filter(|period| period.to_seconds() > 0.0)
         }
         _ => None,
@@ -77,6 +73,7 @@ pub fn hover_tracks(
     view_settings: Res<ViewSettings>,
     clock: Res<MissionClockSettings>,
     settings: Res<Settings>,
+    focused: Res<FocusedBodyState>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut menu: ResMut<TrackMenu>,
@@ -107,17 +104,17 @@ pub fn hover_tracks(
         return;
     }
 
-    let reference = settings.frames.position;
     let now = sim_time.time;
     let from = |craft: &CraftId| -> Option<SampledFrom> {
         let track = missions.tracks().get(craft)?;
-        Some((missions.track_print(*craft)?, reference, track_turn(track, reference, now)))
+        let frame = craft_frame(&system.0, track, &settings, &focused, now);
+        Some((missions.track_print(*craft)?, frame, track_turn(track, frame, now)))
     };
     sampled.0.retain(|craft, (made_from, _)| from(craft) == Some(*made_from));
     for (craft, track) in missions.tracks() {
         let Some(made_from) = from(craft) else { continue };
         sampled.0.entry(*craft).or_insert_with(|| {
-            (made_from, track.legs.iter().map(|leg| flown(&system.0, leg, reference, now)).collect())
+            (made_from, track.legs.iter().map(|leg| flown(&system.0, leg, made_from.1, now)).collect())
         });
     }
 
@@ -142,13 +139,11 @@ pub fn hover_tracks(
     };
 
     // (distance, craft, leg, instant on the leg, where on screen)
-    let mut best: Option<(f32, CraftId, usize, Instant, egui::Pos2)> = None;
-    for (craft, (_, legs)) in &sampled.0 {
-        let Some(track) = missions.tracks().get(craft) else { continue };
+    let mut best: Option<(f32, CraftId, Frame, usize, Instant, egui::Pos2)> = None;
+    for (craft, ((_, frame, _), legs)) in &sampled.0 {
         for (index, drawn) in legs.iter().enumerate() {
             let points = &drawn.points;
-            let Some(leg) = track.legs.get(index) else { continue };
-            let Some(origin) = origin(&system.0, leg.primary, drawn.anchor) else { continue };
+            let Some(origin) = drawn.origin.now(&system.0) else { continue };
             let mut before: Option<egui::Pos2> = None;
             for (i, (_, position)) in points.iter().enumerate() {
                 let here = project(origin + *position);
@@ -156,16 +151,16 @@ pub fn hover_tracks(
                     let (distance, t) = to_segment(pointer, a, b);
                     if distance <= GRAB_PX && best.is_none_or(|(nearest, ..)| distance < nearest) {
                         let time = points[i - 1].0 + (points[i].0 - points[i - 1].0) * f64::from(t);
-                        best = Some((distance, *craft, index, time, a + (b - a) * t));
+                        best = Some((distance, *craft, *frame, index, time, a + (b - a) * t));
                     }
                 }
                 before = here;
             }
         }
     }
-    let Some((_, craft, index, hit, at)) = best else { return };
+    let Some((_, craft, frame, index, hit, at)) = best else { return };
     let Some(track) = missions.tracks().get(&craft) else { return };
-    let (last, next) = passes(&track.legs[index], hit, now, reference);
+    let (last, next) = passes(&track.legs[index], hit, now, frame);
 
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
@@ -223,18 +218,18 @@ mod tests {
         let period = leg.period().unwrap().to_seconds();
         let hit = at(100.0);
 
-        let (last, next) = passes(leg, hit, at(2.5 * period), PositionReference::Primary);
+        let (last, next) = passes(leg, hit, at(2.5 * period), Frame::Primary);
         assert!((last.unwrap() - at(100.0 + 2.0 * period)).to_seconds().abs() < 1e-6);
         assert!((next.unwrap() - at(100.0 + 3.0 * period)).to_seconds().abs() < 1e-6);
         // Before the craft first reaches the point.
-        assert_eq!(passes(leg, hit, at(50.0), PositionReference::Primary), (None, Some(hit)));
+        assert_eq!(passes(leg, hit, at(50.0), Frame::Primary), (None, Some(hit)));
 
         log.insert(event(2, at(1.5 * period), EventKind::End));
         let ended = compile(&system, &log, &Options::default());
         let leg = &ended.tracks[&craft].legs[0];
-        let (last, next) = passes(leg, hit, at(5.0 * period), PositionReference::Primary);
+        let (last, next) = passes(leg, hit, at(5.0 * period), Frame::Primary);
         // In the ecliptic frame the craft is at a drawn point once.
-        assert_eq!(passes(leg, hit, at(5.0 * period), PositionReference::Ecliptic), (Some(hit), None));
+        assert_eq!(passes(leg, hit, at(5.0 * period), Frame::Ecliptic), (Some(hit), None));
         let _ = (last, next);
         assert!((last.unwrap() - at(100.0 + period)).to_seconds().abs() < 1e-6);
         assert_eq!(next, None);

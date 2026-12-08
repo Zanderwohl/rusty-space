@@ -92,6 +92,7 @@ pub fn draft_new_craft(
             orbit: OrbitElements {
                 plane: match orientation {
                     OrientationReference::Primary => Plane::Equator,
+                    OrientationReference::Parent => Plane::ParentEquator,
                     OrientationReference::Ecliptic => Plane::Ecliptic,
                 },
                 ..OrbitElements::circular(radius + altitude, 0.0)
@@ -228,8 +229,16 @@ pub fn deploy_window(
 
             ui.label("Plane");
             let mut plane = orbit.plane;
+            let parent = system
+                .by_name(&primary)
+                .and_then(|body| system.parent(body))
+                .map(|body| format!("{} equator", system.info(body).display_name()));
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut plane, Plane::Equator, "Equator");
+                // A body that orbits nothing has no other equator to offer.
+                if let Some(parent) = parent {
+                    ui.selectable_value(&mut plane, Plane::ParentEquator, parent);
+                }
                 ui.selectable_value(&mut plane, Plane::Ecliptic, "Ecliptic");
             });
             ui.end_row();

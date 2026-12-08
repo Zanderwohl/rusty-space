@@ -1,10 +1,10 @@
 //! Craft tracks: the legs a craft flies, where it would have gone, and where it is now.
 //!
-//! Where a track is drawn follows [`PositionReference`]. About the primary, each leg is its
-//! path about its primary, placed where that body is now, so legs about different bodies
-//! do not meet. In the ecliptic frame, each point is where the craft is at that instant, so
-//! legs meet and a leg about a moving body is stretched along that body's path.
-//! `docs/missions.md` has the rest.
+//! Where a track is drawn follows its [`Frame`]. About its primary, each leg is its path
+//! about that body, placed where the body is now, so legs about different bodies do not
+//! meet. About one body for the whole track, or in the ecliptic frame, each point is where
+//! the craft is at that instant, so legs meet and a leg about a body that moves in the
+//! frame is stretched along that body's path. `docs/missions.md` has the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +23,7 @@ use bevy::math::DVec3;
 
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
+use crate::gui::planetarium::FocusedBodyState;
 use crate::gui::settings::{PositionReference, Settings};
 use crate::missions::{MissionView, Missions, TrackHover};
 use crate::sim::SimTime;
@@ -72,11 +73,9 @@ pub struct TrackLeg {
     craft: CraftId,
     /// When the leg starts, which also tells it apart from the craft's other legs.
     start: Instant,
-    primary: BodyId,
     /// When the craft is on this leg.
     span: (Instant, Option<Instant>),
-    /// See [`Drawn::anchor`].
-    anchor: Option<DVec3>,
+    origin: Origin,
     would_be: bool,
 }
 
@@ -100,10 +99,11 @@ pub struct TrackMeshes {
     idle_hovered: Handle<TrajectoryMaterial>,
     /// Dotted.
     would_be: Handle<TrajectoryMaterial>,
-    /// View scale and position reference the meshes were baked at.
-    built: Option<(f64, PositionReference)>,
-    /// `Missions::track_print` and [`track_turn`] of each craft whose legs are baked.
-    baked: BTreeMap<CraftId, (u64, i64)>,
+    /// View scale the meshes were baked at.
+    built: Option<f64>,
+    /// `Missions::track_print`, [`Frame`] and [`track_turn`] of each craft whose legs are
+    /// baked.
+    baked: BTreeMap<CraftId, (u64, Frame, i64)>,
 }
 
 impl TrackMeshes {
@@ -127,6 +127,7 @@ pub fn rebuild_track_legs(
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
     settings: Res<Settings>,
+    focused: Res<FocusedBodyState>,
     view_settings: Res<ViewSettings>,
     mut state: ResMut<TrackMeshes>,
     existing: Query<(Entity, &TrackLeg)>,
@@ -134,20 +135,20 @@ pub fn rebuild_track_legs(
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     let scale = view_settings.distance_factor();
-    let reference = settings.frames.position;
     let now = sim_time.time;
-    let wanted: BTreeMap<CraftId, (u64, i64)> = missions
+    let wanted: BTreeMap<CraftId, (u64, Frame, i64)> = missions
         .tracks()
         .iter()
         .filter_map(|(craft, track)| {
-            Some((*craft, (missions.track_print(*craft)?, track_turn(track, reference, now))))
+            let frame = craft_frame(&system.0, track, &settings, &focused, now);
+            Some((*craft, (missions.track_print(*craft)?, frame, track_turn(track, frame, now))))
         })
         .collect();
-    let rebake_all = state.built != Some((scale, reference));
+    let rebake_all = state.built != Some(scale);
     if !rebake_all && state.baked == wanted {
         return;
     }
-    state.built = Some((scale, reference));
+    state.built = Some(scale);
     // A dragged maneuver node changes one craft's track a frame, so the others keep theirs.
     let stale: BTreeSet<CraftId> = state
         .baked
@@ -156,7 +157,7 @@ pub fn rebuild_track_legs(
         .copied()
         .filter(|craft| rebake_all || state.baked.get(craft) != wanted.get(craft))
         .collect();
-    state.baked = wanted;
+    let frame_of = |craft: CraftId| wanted.get(&craft).map(|(_, frame, _)| *frame);
 
     if state.in_flight == Handle::default() {
         let material = |brightness, dash_period, dash_fill| TrajectoryMaterial {
@@ -186,6 +187,7 @@ pub fn rebuild_track_legs(
     }
 
     for track in missions.tracks().values().filter(|track| stale.contains(&track.craft)) {
+        let Some(frame) = frame_of(track.craft) else { continue };
         for (index, leg) in track.legs.iter().enumerate() {
             let mut spawn = |drawn: Drawn, would_be: bool| {
                 if drawn.points.len() < 2 {
@@ -204,20 +206,20 @@ pub fn rebuild_track_legs(
                     TrackLeg {
                         craft: track.craft,
                         start: leg.start,
-                        primary: leg.primary,
                         span: (leg.start, leg.end),
-                        anchor: drawn.anchor,
+                        origin: drawn.origin,
                         would_be,
                     },
                 ));
             };
 
-            spawn(flown(&system.0, leg, reference, now), false);
-            if let Some((from, to)) = would_be_span(&system.0, track, index, reference) {
-                spawn(draw(&system.0, leg, from, to, reference), true);
+            spawn(flown(&system.0, leg, frame, now), false);
+            if let Some((from, to)) = would_be_span(&system.0, track, index, frame) {
+                spawn(draw(&system.0, leg, from, to, frame), true);
             }
         }
     }
+    state.baked = wanted;
 }
 
 pub fn place_track_legs(
@@ -251,7 +253,7 @@ pub fn place_track_legs(
             }
         }
         let origin = (!leg.would_be || view.show_would_be)
-            .then(|| origin(&system.0, leg.primary, leg.anchor))
+            .then(|| leg.origin.now(&system.0))
             .flatten();
         let Some(origin) = origin else {
             *visibility = Visibility::Hidden;
@@ -288,6 +290,7 @@ pub fn draw_craft_markers(
     view_settings: Res<ViewSettings>,
     hover: Res<TrackHover>,
     settings: Res<Settings>,
+    focused: Res<FocusedBodyState>,
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
 ) {
@@ -328,7 +331,8 @@ pub fn draw_craft_markers(
 
     let ring = hover.0.and_then(|keyframe| {
         let track = missions.tracks().get(&keyframe.craft)?;
-        let position = drawn_position(&system.0, track, keyframe.time, settings.frames.position)?;
+        let frame = craft_frame(&system.0, track, &settings, &focused, sim_time.time);
+        let position = drawn_position(&system.0, track, keyframe.time, frame, sim_time.time)?;
         let world = position.to_render_relative(scale, freecam.bevy_pos);
         let screen = camera.world_to_viewport(&camera_global, world).ok()?;
         Some((egui::pos2(screen.x, screen.y), keyframe.name))
@@ -345,67 +349,158 @@ pub fn draw_craft_markers(
     }
 }
 
-/// Where the point of a track the craft is at at `time` is drawn. About the primary, that
-/// is not where the craft is in space at `time`.
+/// What a track's points are measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Frame {
+    /// Each leg's own primary.
+    Primary,
+    /// One body for every leg.
+    Body(BodyId),
+    /// Nothing: positions in the ecliptic frame.
+    Ecliptic,
+}
+
+impl Frame {
+    /// The body `leg` is drawn about. `None` in the ecliptic frame.
+    fn about(self, leg: &Leg) -> Option<BodyId> {
+        match self {
+            Frame::Primary => Some(leg.primary),
+            Frame::Body(body) => Some(body),
+            Frame::Ecliptic => None,
+        }
+    }
+
+    /// True when `leg` is drawn as its path about its own primary, where every revolution
+    /// of a closed leg is the same curve.
+    pub(super) fn own(self, leg: &Leg) -> bool {
+        self.about(leg) == Some(leg.primary)
+    }
+}
+
+/// The frame `reference` gives `track` at `now`. [`PositionReference::Parent`] is the body
+/// that the primary of the leg in flight orbits, or that primary when it orbits nothing.
+/// Before the first leg that is the first leg's primary, and after the last, the last's.
+pub(crate) fn track_frame(system: &System, track: &Track, reference: PositionReference, now: Instant) -> Frame {
+    match reference {
+        PositionReference::Primary => Frame::Primary,
+        PositionReference::Ecliptic => Frame::Ecliptic,
+        PositionReference::Parent => {
+            let leg = track
+                .leg_at(now)
+                .or_else(|| track.legs.first().filter(|first| now < first.start))
+                .or(track.legs.last());
+            let primary = leg.and_then(|leg| system.index_of(leg.primary));
+            match primary {
+                Some(primary) => Frame::Body(system.id(system.parent(primary).unwrap_or(primary))),
+                None => Frame::Primary,
+            }
+        }
+    }
+}
+
+/// [`track_frame`] for the reference the settings give this craft: the focused one's when
+/// the craft is focused.
+pub(crate) fn craft_frame(
+    system: &System,
+    track: &Track,
+    settings: &Settings,
+    focused: &FocusedBodyState,
+    now: Instant,
+) -> Frame {
+    let is_focused = focused.is_focused(&em_mission::install::body_name(track.craft));
+    track_frame(system, track, settings.frames.position(is_focused), now)
+}
+
+/// Where the craft at `time` is, measured from what `frame` draws `leg` about.
+fn place(system: &System, leg: &Leg, frame: Frame, time: Instant) -> Option<DVec3> {
+    let local = leg.local_state_at(time)?.0;
+    if frame.own(leg) {
+        return Some(local);
+    }
+    let primary = propagate::state_at(system, system.index_of(leg.primary)?, time)?.0;
+    let about = match frame.about(leg) {
+        Some(body) => propagate::state_at(system, system.index_of(body)?, time)?.0,
+        None => DVec3::ZERO,
+    };
+    Some(primary - about + local)
+}
+
+/// Where the point of a track the craft is at at `time` is drawn. That is where the craft
+/// is in space at `time` only in the ecliptic frame.
 pub(crate) fn drawn_position(
     system: &System,
     track: &Track,
     time: Instant,
-    reference: PositionReference,
+    frame: Frame,
+    now: Instant,
 ) -> Option<DVec3> {
     let leg = track.leg_at(time).or(track.legs.last())?;
-    let primary = system.index_of(leg.primary)?;
-    let primary_at = match reference {
-        PositionReference::Primary => system.position(primary),
-        PositionReference::Ecliptic => propagate::state_at(system, primary, time)?.0,
+    // Only one revolution of an endless closed leg is drawn, so the point is the one the
+    // craft is at a whole number of periods from `time`.
+    let (from, to) = flown_span(system, leg, frame, now);
+    let time = match leg.period().filter(|period| period.to_seconds() > 0.0) {
+        Some(period) if leg.end.is_none() && !frame.own(leg) && !(from..to).contains(&time) => {
+            let turns = ((time - from).to_seconds() / period.to_seconds()).floor();
+            time - period * turns
+        }
+        _ => time,
     };
-    Some(primary_at + leg.local_state_at(time)?.0)
+    let about = match frame.about(leg) {
+        Some(body) => system.position(system.index_of(body)?),
+        None => DVec3::ZERO,
+    };
+    Some(about + place(system, leg, frame, time)?)
+}
+
+/// Where baked points are measured from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Origin {
+    /// A body, wherever it is now.
+    Body(BodyId),
+    /// A place in the ecliptic frame, meters. The points are measured from it and not
+    /// from the system's origin so that the mesh keeps its precision far from there.
+    Fixed(DVec3),
+}
+
+impl Origin {
+    pub(super) fn now(self, system: &System) -> Option<DVec3> {
+        match self {
+            Origin::Body(body) => Some(system.position(system.index_of(body)?)),
+            Origin::Fixed(place) => Some(place),
+        }
+    }
 }
 
 /// A stretch of a leg as it is drawn.
 pub(super) struct Drawn {
-    /// Instants on the leg and positions, meters, from the origin [`origin`] gives.
+    /// Instants on the leg and positions from `origin`, meters.
     pub points: Vec<(Instant, DVec3)>,
-    /// Where the points are measured from in the ecliptic frame, fixed so that the mesh
-    /// keeps its precision far from the system's origin. `None` when they are measured
-    /// from the leg's primary, wherever that is.
-    pub anchor: Option<DVec3>,
+    pub origin: Origin,
 }
 
-/// Where a [`Drawn`] stretch about `primary` is placed now.
-pub(super) fn origin(system: &System, primary: BodyId, anchor: Option<DVec3>) -> Option<DVec3> {
-    anchor.or_else(|| Some(system.position(system.index_of(primary)?)))
-}
-
-fn draw(system: &System, leg: &Leg, from: Instant, to: Instant, reference: PositionReference) -> Drawn {
-    let local = |time: Instant| leg.local_state_at(time).map(|(position, _)| position);
-    match reference {
-        PositionReference::Primary => Drawn { points: sample_timed(from, to, local), anchor: None },
-        PositionReference::Ecliptic => {
-            let place = |time: Instant| {
-                let primary = system.index_of(leg.primary)?;
-                Some(propagate::state_at(system, primary, time)?.0 + local(time)?)
-            };
-            let Some(anchor) = place(from) else { return Drawn { points: Vec::new(), anchor: None } };
+fn draw(system: &System, leg: &Leg, from: Instant, to: Instant, frame: Frame) -> Drawn {
+    let place = |time: Instant| place(system, leg, frame, time);
+    match frame.about(leg) {
+        Some(body) => Drawn { points: sample_timed(from, to, place), origin: Origin::Body(body) },
+        None => {
+            let anchor = place(from).unwrap_or_default();
             let points = sample_timed(from, to, |time| Some(place(time)? - anchor));
-            Drawn { points, anchor: Some(anchor) }
+            Drawn { points, origin: Origin::Fixed(anchor) }
         }
     }
 }
 
 /// The stretch of `leg` the craft flies, as its tube is baked.
-pub(super) fn flown(system: &System, leg: &Leg, reference: PositionReference, now: Instant) -> Drawn {
-    let (from, to) = flown_span(system, leg, reference, now);
-    draw(system, leg, from, to, reference)
+pub(super) fn flown(system: &System, leg: &Leg, frame: Frame, now: Instant) -> Drawn {
+    let (from, to) = flown_span(system, leg, frame, now);
+    draw(system, leg, from, to, frame)
 }
 
-/// Which revolution of a closed leg with no end is drawn in the ecliptic frame: the one the
-/// clock is in, counted from the leg's start. There each revolution is in a different
-/// place, and the leg has no last one to stop at. Zero for any other leg.
-fn leg_turn(leg: &Leg, reference: PositionReference, now: Instant) -> i64 {
-    let endless = reference == PositionReference::Ecliptic
-        && leg.end.is_none()
-        && matches!(leg.motion, Motion::Coast { .. });
+/// Which revolution of a closed leg with no end is drawn when it is not drawn about its own
+/// primary: the one the clock is in, counted from the leg's start. There each revolution
+/// is in a different place, and the leg has no last one to stop at. Zero for any other leg.
+fn leg_turn(leg: &Leg, frame: Frame, now: Instant) -> i64 {
+    let endless = !frame.own(leg) && leg.end.is_none() && matches!(leg.motion, Motion::Coast { .. });
     match leg.period().filter(|period| endless && period.to_seconds() > 0.0) {
         Some(period) => ((now - leg.start).to_seconds() / period.to_seconds()).floor().max(0.0) as i64,
         None => 0,
@@ -413,16 +508,16 @@ fn leg_turn(leg: &Leg, reference: PositionReference, now: Instant) -> i64 {
 }
 
 /// Changes when a track's baked legs have to follow the clock. Only the last leg can.
-pub(super) fn track_turn(track: &Track, reference: PositionReference, now: Instant) -> i64 {
-    track.legs.last().map_or(0, |leg| leg_turn(leg, reference, now))
+pub(super) fn track_turn(track: &Track, frame: Frame, now: Instant) -> i64 {
+    track.legs.last().map_or(0, |leg| leg_turn(leg, frame, now))
 }
 
-/// The stretch of a leg the craft flies. About the primary every revolution is the same
-/// path, so one is drawn. In the ecliptic frame all of them are, or [`leg_turn`]'s when
-/// the leg has no end.
-fn flown_span(system: &System, leg: &Leg, reference: PositionReference, now: Instant) -> (Instant, Instant) {
-    let about_primary = reference == PositionReference::Primary;
-    let turn = leg_turn(leg, reference, now) as f64;
+/// The stretch of a leg the craft flies. About its own primary every revolution is the
+/// same path, so one is drawn. Otherwise all of them are, or [`leg_turn`]'s when the leg
+/// has no end.
+fn flown_span(system: &System, leg: &Leg, frame: Frame, now: Instant) -> (Instant, Instant) {
+    let about_primary = frame.own(leg);
+    let turn = leg_turn(leg, frame, now) as f64;
     match (&leg.motion, leg.end, leg.period()) {
         (Motion::Burn(table), _, _) => (leg.start, table.end()),
         (_, Some(end), Some(period)) if about_primary => (leg.start, end.min(leg.start + period)),
@@ -438,7 +533,7 @@ fn would_be_span(
     system: &System,
     track: &Track,
     index: usize,
-    reference: PositionReference,
+    frame: Frame,
 ) -> Option<(Instant, Instant)> {
     let leg = &track.legs[index];
     let end = leg.end?;
@@ -455,8 +550,8 @@ fn would_be_span(
         return None;
     }
     match leg.period() {
-        // The next revolution is somewhere else in the ecliptic frame.
-        Some(period) if reference == PositionReference::Ecliptic => Some((end, end + period)),
+        // The next revolution is somewhere else.
+        Some(period) if !frame.own(leg) => Some((end, end + period)),
         Some(period) => {
             let flown = end - leg.start;
             (flown < period * 0.99).then(|| (end, leg.start + period))
@@ -658,18 +753,28 @@ mod tests {
     }
 
     /// A craft parked about Earth, then sent at Luna: two Earth legs and a Luna leg.
-    fn lunar_flight() -> (System, Track) {
+    fn event(craft: CraftId, time: Instant, kind: EventKind) -> Event {
+        Event { id: EventId::new(), author: AuthorId::new(), craft, time, kind }
+    }
+
+    /// A craft left in a low orbit about Earth.
+    fn parked_flight() -> (System, MissionLog, CraftId) {
         let mut system = System::from_contents(&soi_test()).expect("the test system builds");
         propagate::evaluate_at(&mut system, Instant::J2000);
         let craft = CraftId::new();
-        let event = |time, kind| Event { id: EventId::new(), author: AuthorId::new(), craft, time, kind };
         let mut log = MissionLog::new();
-        log.insert(event(seconds(0.0), EventKind::Deploy {
+        log.insert(event(craft, seconds(0.0), EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(6.771e6, 0.0),
         }));
+        (system, log, craft)
+    }
+
+    fn lunar_flight() -> (System, Track) {
+        let (system, mut log, craft) = parked_flight();
+        let event = |time, kind| event(craft, time, kind);
         let parked = compile(&system, &log, &Options::default());
         let luna = system.by_name("Luna").unwrap();
         let transfer = plan::transfer(
@@ -689,9 +794,8 @@ mod tests {
         TrackLeg {
             craft: CraftId::from_u128(1),
             start: leg.start,
-            primary: leg.primary,
             span: (leg.start, leg.end),
-            anchor: None,
+            origin: Origin::Body(leg.primary),
             would_be: false,
         }
     }
@@ -702,36 +806,44 @@ mod tests {
 
     fn draw_about_primary(leg: &Leg, from: Instant, to: Instant) -> Drawn {
         let local = |time: Instant| leg.local_state_at(time).map(|(position, _)| position);
-        Drawn { points: sample_timed(from, to, local), anchor: None }
+        Drawn { points: sample_timed(from, to, local), origin: Origin::Body(leg.primary) }
     }
 
     fn draw_points(drawn: &Drawn) -> Vec<DVec3> {
         drawn.points.iter().map(|(_, position)| *position).collect()
     }
 
-    /// In the ecliptic frame a leg about a moon has to start where the leg about the
-    /// planet ends, and each point has to be where the craft is at that instant.
+    /// Outside its own primary's frame a leg about a moon has to start where the leg
+    /// about the planet ends, and in the ecliptic frame each point has to be where the
+    /// craft is at that instant.
     #[test]
-    fn legs_about_different_bodies_meet_in_the_ecliptic_frame() {
+    fn legs_about_different_bodies_meet_outside_their_own_frames() {
         let (mut system, track) = lunar_flight();
         let [_, coast, approach] = &track.legs[..] else { panic!("{} legs", track.legs.len()) };
         let now = seconds(3_000.0);
-        let ends = |leg: &Leg| {
-            let drawn = flown(&system, leg, PositionReference::Ecliptic, now);
-            let origin = origin(&system, leg.primary, drawn.anchor).unwrap();
-            let (first, last) = (drawn.points[0], *drawn.points.last().unwrap());
-            ((first.0, origin + first.1), (last.0, origin + last.1))
-        };
-        let (_, (arrival, end_of_coast)) = ends(coast);
-        let ((_, start_of_approach), _) = ends(approach);
-        // The compiler restarts a leg a second of flight past the crossing.
-        assert!((end_of_coast - start_of_approach).length() < 5_000.0,
-            "legs are {} m apart", (end_of_coast - start_of_approach).length());
+        let earth = system.id(system.by_name("Earth").unwrap());
+        for frame in [Frame::Ecliptic, Frame::Body(earth)] {
+            let ends = |leg: &Leg| {
+                let drawn = flown(&system, leg, frame, now);
+                let origin = drawn.origin.now(&system).unwrap();
+                let (first, last) = (drawn.points[0], *drawn.points.last().unwrap());
+                ((first.0, origin + first.1), (last.0, origin + last.1))
+            };
+            let (_, (_, end_of_coast)) = ends(coast);
+            let ((_, start_of_approach), _) = ends(approach);
+            // The compiler restarts a leg a second of flight past the crossing.
+            assert!((end_of_coast - start_of_approach).length() < 5_000.0,
+                "legs are {} m apart in {frame:?}", (end_of_coast - start_of_approach).length());
+        }
 
+        let arrival = coast.end.unwrap();
+        let drawn = flown(&system, coast, Frame::Ecliptic, now);
+        let end_of_coast = drawn.origin.now(&system).unwrap() + drawn.points.last().unwrap().1;
         propagate::evaluate_at(&mut system, arrival);
         let (craft_then, _) = track.state_at(&system, arrival).unwrap();
         assert!((end_of_coast - craft_then).length() < 1.0);
-        assert_eq!(drawn_position(&system, &track, arrival, PositionReference::Ecliptic).map(|p| (p - craft_then).length() < 1.0), Some(true));
+        let ring = drawn_position(&system, &track, arrival, Frame::Ecliptic, now).unwrap();
+        assert!((ring - craft_then).length() < 1.0);
     }
 
     #[test]
@@ -741,42 +853,65 @@ mod tests {
         // Before the craft is on the leg, and the leg still sits on Luna.
         let now = seconds(10.0);
         propagate::evaluate_at(&mut system, now);
-        let drawn = flown(&system, approach, PositionReference::Primary, now);
-        let origin = origin(&system, approach.primary, drawn.anchor).unwrap();
+        let drawn = flown(&system, approach, Frame::Primary, now);
+        let origin = drawn.origin.now(&system).unwrap();
         let luna = system.position(system.by_name("Luna").unwrap());
         assert_eq!(origin, luna);
-        let at = drawn_position(&system, &track, approach.start, PositionReference::Primary).unwrap();
+        let at = drawn_position(&system, &track, approach.start, Frame::Primary, now).unwrap();
         assert!((at - (luna + drawn.points[0].1)).length() < 1.0);
     }
 
-    /// A closed leg with no end is one revolution about its primary, and in the ecliptic
-    /// frame the revolution the clock is in.
+    /// A craft near a moon is framed by the planet, and one about the planet by the star.
+    #[test]
+    fn the_parent_reference_is_the_body_the_current_primary_orbits() {
+        let (system, track) = lunar_flight();
+        let id = |name: &str| system.id(system.by_name(name).unwrap());
+        let approach = track.legs.last().unwrap();
+        let near_luna = approach.start + TimeDelta::from_seconds(60.0);
+        assert_eq!(track_frame(&system, &track, PositionReference::Parent, near_luna), Frame::Body(id("Earth")));
+        let earth_parent = system.parent(system.by_name("Earth").unwrap()).unwrap();
+        assert_eq!(
+            track_frame(&system, &track, PositionReference::Parent, seconds(10.0)),
+            Frame::Body(system.id(earth_parent))
+        );
+        // About Earth, the Earth legs are their own paths and are drawn for one revolution.
+        assert!(Frame::Body(id("Earth")).own(&track.legs[0]) && !Frame::Body(id("Earth")).own(approach));
+    }
+
+    /// A closed leg with no end is one revolution about its primary. Elsewhere it is the
+    /// revolution the clock is in, and a point of another revolution is drawn on that one.
     #[test]
     fn an_endless_orbit_is_drawn_for_the_revolution_the_clock_is_in() {
-        let (system, track) = lunar_flight();
-        let parked = Leg { end: None, ..track.legs[0].clone() };
+        let (system, log, craft) = parked_flight();
+        let track = compile(&system, &log, &Options::default()).tracks.remove(&craft).unwrap();
+        let [parked] = &track.legs[..] else { panic!("{} legs", track.legs.len()) };
+        assert!(parked.end.is_none());
         let period = parked.period().unwrap();
         let now = parked.start + period * 3.5;
-        assert_eq!(
-            flown_span(&system, &parked, PositionReference::Primary, now),
-            (parked.start, parked.start + period)
-        );
-        assert_eq!(leg_turn(&parked, PositionReference::Ecliptic, now), 3);
-        let (from, to) = flown_span(&system, &parked, PositionReference::Ecliptic, now);
+        assert_eq!(flown_span(&system, parked, Frame::Primary, now), (parked.start, parked.start + period));
+        assert_eq!(leg_turn(parked, Frame::Ecliptic, now), 3);
+        let (from, to) = flown_span(&system, parked, Frame::Ecliptic, now);
         assert!(from <= now && now < to && ((to - from) - period).to_seconds().abs() < 1e-6);
-        assert_eq!(leg_turn(&track.legs[0], PositionReference::Ecliptic, now), 0);
+
+        let early = parked.start + period * 0.25;
+        let ring = drawn_position(&system, &track, early, Frame::Ecliptic, now).unwrap();
+        let drawn = flown(&system, parked, Frame::Ecliptic, now);
+        let origin = drawn.origin.now(&system).unwrap();
+        let nearest = drawn.points.iter().map(|(_, p)| (origin + *p - ring).length()).fold(f64::MAX, f64::min);
+        let spacing = (drawn.points[1].1 - drawn.points[0].1).length();
+        assert!(nearest <= spacing, "the ring is {nearest} m from the tube");
     }
 
     #[test]
     fn a_broken_orbit_shows_the_rest_of_its_revolution() {
         let (system, track) = lunar_flight();
         let parked = &track.legs[0];
-        let (from, to) = would_be_span(&system, &track, 0, PositionReference::Primary).expect("the impulse broke this orbit");
+        let (from, to) = would_be_span(&system, &track, 0, Frame::Primary).expect("the impulse broke this orbit");
         assert_eq!(from, parked.end.unwrap());
         assert_eq!(to, parked.start + parked.period().unwrap());
         // Ended by reaching Luna's sphere: shown. Ended on Luna's surface: not.
-        assert!(would_be_span(&system, &track, 1, PositionReference::Primary).is_some());
-        assert!(would_be_span(&system, &track, 2, PositionReference::Primary).is_none());
+        assert!(would_be_span(&system, &track, 1, Frame::Primary).is_some());
+        assert!(would_be_span(&system, &track, 2, Frame::Primary).is_none());
     }
 
     #[test]
