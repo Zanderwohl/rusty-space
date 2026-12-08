@@ -688,3 +688,26 @@ fn events_of_a_craft_nothing_creates_are_orphaned() {
     log.remove(EventId::from_u128(1));
     assert_eq!(log.orphaned(), [3, 4].map(EventId::from_u128));
 }
+
+/// A deploy measured from the equator has to orbit about the primary's pole, and the same
+/// elements measured from the ecliptic about the ecliptic's.
+#[test]
+fn a_deploy_is_oriented_to_the_plane_it_names() {
+    let system = system();
+    let earth = system.by_name("Earth").unwrap();
+    let pole = system.rotation(earth).expect("Earth rotates").pole_axis();
+    assert!(pole.dot(glam::DVec3::Z) < 0.99, "Earth has no tilt here");
+    let normal = |plane| {
+        let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 100.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements { plane, ..OrbitElements::circular(7.2e6, 0.0) },
+        })]);
+        let compiled = compile(&system, &log, &Options::default());
+        let (position, velocity) = compiled.tracks[&SHIP].legs[0].local_state_at(seconds(60.0)).unwrap();
+        position.cross(velocity).normalize()
+    };
+    assert!(normal(em_mission::Plane::Equator).dot(pole) > 1.0 - 1e-9);
+    assert!(normal(em_mission::Plane::Ecliptic).dot(glam::DVec3::Z) > 1.0 - 1e-9);
+}

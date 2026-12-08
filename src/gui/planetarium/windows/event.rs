@@ -147,6 +147,11 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
             row(ui, "Primary", primary);
             row(ui, "Semi-major axis", format!("{:.1} km", orbit.semi_major_axis / 1_000.0));
             row(ui, "Eccentricity", format!("{:.4}", orbit.eccentricity));
+            let plane = match orbit.plane {
+                em_mission::Plane::Ecliptic => "Ecliptic",
+                em_mission::Plane::Equator => "Equator",
+            };
+            row(ui, "Plane", plane.to_string());
             row(ui, "Inclination", format!("{:.2}°", orbit.inclination_deg));
         }
         EventKind::Impulse { delta_v, frame, .. } => {

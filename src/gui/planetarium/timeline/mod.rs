@@ -206,6 +206,7 @@ pub fn timeline_input(
                 &mut missions,
                 &system.0,
                 &focused,
+                settings.frames.orientation,
                 sim_time.time,
             );
         } else if let (true, Some(row)) = (double, row) {

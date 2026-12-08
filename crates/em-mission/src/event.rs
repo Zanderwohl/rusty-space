@@ -2,7 +2,7 @@
 //! earlier edit changes what a later event produces.
 
 use em_foundations::time::{Instant, TimeDelta};
-use glam::DVec3;
+use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 pub use em_sim::burn::BurnFrame;
@@ -19,9 +19,36 @@ pub struct Event {
     pub kind: EventKind,
 }
 
+/// The plane an orbit's angles are measured from.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Plane {
+    /// The ecliptic of J2000, with +X toward the vernal equinox.
+    #[default]
+    Ecliptic,
+    /// The primary's equator, with +X at its ascending node on the ecliptic. The ecliptic
+    /// for a body with no rotation.
+    Equator,
+}
+
+impl Plane {
+    /// Rotates a vector in this plane's frame about `primary` into the ecliptic frame.
+    pub fn to_ecliptic(self, system: &em_sim::system::System, primary: em_sim::id::BodyIndex) -> DQuat {
+        let pole = match self {
+            Plane::Ecliptic => None,
+            Plane::Equator => system.rotation(primary).map(|rotation| rotation.pole_axis()),
+        };
+        let Some(pole) = pole.and_then(|pole| pole.try_normalize()) else { return DQuat::IDENTITY };
+        // A pole along the ecliptic's has no node, and the frames are the same.
+        let Some(node) = DVec3::Z.cross(pole).try_normalize() else { return DQuat::IDENTITY };
+        DQuat::from_mat3(&DMat3::from_cols(node, pole.cross(node), pole))
+    }
+}
+
 /// A two-body orbit about a named body. Angles in degrees.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct OrbitElements {
+    #[serde(default)]
+    pub plane: Plane,
     /// Meters. Negative for a hyperbola.
     pub semi_major_axis: f64,
     pub eccentricity: f64,
@@ -35,6 +62,7 @@ pub struct OrbitElements {
 impl OrbitElements {
     pub fn circular(radius_m: f64, inclination_deg: f64) -> Self {
         Self {
+            plane: Plane::Ecliptic,
             semi_major_axis: radius_m,
             eccentricity: 0.0,
             inclination_deg,

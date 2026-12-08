@@ -16,6 +16,43 @@ pub struct Settings {
     pub windows: WindowSelections,
     #[serde(default)]
     pub simulation: SimulationSettings,
+    #[serde(default)]
+    pub frames: FrameSettings,
+}
+
+/// Where a craft's track is drawn.
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub enum PositionReference {
+    /// About the primary of each leg, where that body is now.
+    #[default]
+    Primary,
+    /// Where the craft is in the ecliptic frame at each instant, so an orbit about a moving
+    /// body is drawn stretched along that body's path.
+    Ecliptic,
+}
+
+/// The plane a new craft's orbital elements are measured from.
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub enum OrientationReference {
+    /// The primary's equator.
+    #[default]
+    Primary,
+    Ecliptic,
+}
+
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct FrameSettings {
+    #[serde(default)]
+    pub position: PositionReference,
+    #[serde(default)]
+    pub orientation: OrientationReference,
+}
+
+impl FrameSettings {
+    pub const PRIMARY: Self =
+        Self { position: PositionReference::Primary, orientation: OrientationReference::Primary };
+    pub const ECLIPTIC: Self =
+        Self { position: PositionReference::Ecliptic, orientation: OrientationReference::Ecliptic };
 }
 
 

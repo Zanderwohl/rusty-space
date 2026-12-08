@@ -105,12 +105,24 @@ mass is its mass at deployment; it does not follow a burn. The track renderer st
 craft paths, since a track keeps what a body does not: keyframes and legs evaluable past
 their end.
 
-A track is drawn in the frame of its reference body: the nearest body that every leg's
-primary is or descends from. A leg about another body is placed where that body is,
-relative to the reference, at the instant of the leg nearest the clock. A leg in flight is
-therefore drawn about its primary now, a leg still to come joins the leg before it, and a
-leg already flown joins the leg after it. The join between a leg in flight and its
-neighbors opens as its primary moves.
+**Frames.** Settings has a Frames tab with two references and presets that set both.
+
+The position reference says where a track is drawn:
+
+- *Primary.* Each leg is its path about its primary, placed where that body is now. A closed
+  leg is drawn for one revolution. Legs about different bodies do not meet, because each
+  sits on its own primary.
+- *Ecliptic.* Each point is where the craft is in the ecliptic frame at that instant, so
+  legs meet, and a leg about a moving body is stretched along that body's path. A closed leg
+  is drawn for its whole span. One with no end is drawn for the revolution the clock is in,
+  and is baked again when the clock enters the next one.
+
+The orientation reference says which plane a new craft's elements are measured from: the
+primary's equator, or the ecliptic. The plane is stored in the deploy
+(`OrbitElements::plane`), so the setting changes no craft that exists; the Craft window
+changes a craft's plane and keeps its orbit. The equator's frame has +Z along the body's pole
+and +X at the equator's ascending node on the ecliptic. A body with no rotation has the
+ecliptic as its equator. A deploy saved before the plane existed reads as ecliptic.
 
 **Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
 math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall
@@ -146,8 +158,9 @@ but not removed.
 
 **Track hover.** `presentation/track_hover.rs` finds the flown leg nearest the pointer in
 the 3D view, within 7 px on screen. It shows the craft's name with the last time the craft
-passed that point and the next time it will. A closed coast passes a point once a period
-for as long as the leg lasts. A right-click there, with the mouse moved no more than 4 px
+passed that point and the next time it will. Drawn about its primary, a closed coast
+passes a point once a period for as long as the leg lasts. In the ecliptic frame it passes a
+drawn point once. A right-click there, with the mouse moved no more than 4 px
 since the press, opens the same add menu at the next pass, or at the last one if there is no next.
 A right drag still turns the camera.
 
@@ -203,7 +216,8 @@ does not store the log.
 **Craft window.** `gui/planetarium/windows/deploy.rs` creates a craft and edits where it
 starts. The `+` button on the strip drafts a deploy at the clock: about the focused body, or
 about the body a focused craft is orbiting, in a circular orbit 5% of the body's radius above
-the surface and no lower than 100 km. The window sets the name, mass, body, periapsis and
+the surface and no lower than 100 km, with its angles measured from the plane the
+orientation reference names. The window sets the plane and the name, mass, body, periapsis and
 apoapsis altitudes and the orbit's angles, and Now moves the deploy to the clock unless that
 is later than one of the craft's other events. It edits the same draft the maneuver editor
 uses, so the track follows the edit. A deploy that does not apply shows the reason and is

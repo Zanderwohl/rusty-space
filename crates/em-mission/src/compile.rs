@@ -166,6 +166,8 @@ fn apply(
             .ok_or_else(|| Reason::UnknownBody(primary.clone()))?;
         let mu = system.gravitational_constant() * system.mass(primary);
         let (position, velocity) = orbit_state(mu, orbit).ok_or(Reason::InvalidOrbit)?;
+        let to_ecliptic = orbit.plane.to_ecliptic(system, primary);
+        let (position, velocity) = (to_ecliptic * position, to_ecliptic * velocity);
         let flight = Flight::deploy(system, primary, position, velocity, *mass_kg, time, id)?;
         builders.insert(event.craft, Craft { name: name.clone(), flight });
         return Ok(());

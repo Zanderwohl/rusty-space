@@ -183,8 +183,8 @@ pub fn maneuver_keys(
 pub fn maneuver_gizmo(
     mut missions: ResMut<Missions>,
     system: Res<SimSystem>,
-    sim_time: Res<SimTime>,
     view_settings: Res<ViewSettings>,
+    settings: Res<crate::gui::settings::Settings>,
     time: Res<Time>,
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
@@ -196,7 +196,7 @@ pub fn maneuver_gizmo(
     let Some((position, velocity)) = track.local_state_before(draft.time) else { return };
     let Some(basis) = burn::orbital_basis(position, velocity) else { return };
     let Some(delta_v) = orbital_delta_v(&draft.kind, basis) else { return };
-    let Some(node) = drawn_position(&system.0, track, draft.time, sim_time.time) else { return };
+    let Some(node) = drawn_position(&system.0, track, draft.time, settings.frames.position) else { return };
     let slide_seconds = track
         .leg_at(draft.time)
         .and_then(|leg| leg.period())

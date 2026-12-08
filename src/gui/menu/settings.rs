@@ -9,6 +9,7 @@ enum SettingsTab {
     Sound,
     Gui,
     Simulation,
+    Frames,
 }
 
 /// Live camera controls, only available inside the planetarium where a camera
@@ -28,6 +29,7 @@ pub fn settings_panel(settings: &mut Settings, camera: Option<CameraControls>, u
         ui.selectable_value(&mut tab, SettingsTab::Sound, "Sound");
         ui.selectable_value(&mut tab, SettingsTab::Gui, "GUI");
         ui.selectable_value(&mut tab, SettingsTab::Simulation, "Simulation");
+        ui.selectable_value(&mut tab, SettingsTab::Frames, "Frames");
     });
     ui.separator();
 
@@ -36,6 +38,7 @@ pub fn settings_panel(settings: &mut Settings, camera: Option<CameraControls>, u
         SettingsTab::Sound => sound_tab(settings, ui),
         SettingsTab::Gui => gui_tab(settings, ui),
         SettingsTab::Simulation => simulation_tab(settings, ui),
+        SettingsTab::Frames => frames_tab(settings, ui),
     }
 
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -192,4 +195,34 @@ fn gui_tab(settings: &mut Settings, ui: &mut Ui) {
 fn simulation_tab(settings: &mut Settings, ui: &mut Ui) {
     ui.checkbox(&mut settings.simulation.newtonian, "Newtonian Physics")
         .on_hover_text("Enable gravity integration for free-flying bodies.\nDisabling skips sub-steps and positions bodies once per frame.");
+}
+
+fn frames_tab(settings: &mut Settings, ui: &mut Ui) {
+    use crate::gui::settings::{FrameSettings, OrientationReference, PositionReference};
+    let frames = &mut settings.frames;
+    egui::Grid::new("frames").num_columns(2).show(ui, |ui| {
+        ui.label("Preset");
+        ui.horizontal(|ui| {
+            for (preset, name) in [(FrameSettings::PRIMARY, "Primary"), (FrameSettings::ECLIPTIC, "Ecliptic")] {
+                if ui.selectable_label(*frames == preset, name).clicked() {
+                    *frames = preset;
+                }
+            }
+        });
+        ui.end_row();
+
+        ui.label("Position reference");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut frames.position, PositionReference::Primary, "Primary");
+            ui.selectable_value(&mut frames.position, PositionReference::Ecliptic, "Ecliptic");
+        });
+        ui.end_row();
+
+        ui.label("Orientation reference");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut frames.orientation, OrientationReference::Primary, "Primary");
+            ui.selectable_value(&mut frames.orientation, OrientationReference::Ecliptic, "Ecliptic");
+        });
+        ui.end_row();
+    });
 }

@@ -4,11 +4,13 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::Instant;
-use em_mission::{CraftId, Event, EventId, EventKind, OrbitElements, Reason, install};
+use em_foundations::kepler::state;
+use em_mission::{CraftId, Event, EventId, EventKind, OrbitElements, Plane, Reason, install};
 use em_sim::system::System;
 
 use super::maneuver::REFUSED_COLOR;
 use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings, format_sim_time_for_mode};
+use crate::gui::settings::OrientationReference;
 use crate::missions::Missions;
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
@@ -40,12 +42,39 @@ fn new_craft_primary(
     Some(system.name(body).to_string())
 }
 
-/// Start a draft deploy of a new craft at `now`. `false` when there is no body to put it
-/// about.
+/// The same orbit about `primary` with its angles measured from `plane`. `None` when the
+/// elements describe no orbit.
+fn measured_from(system: &System, primary: &str, orbit: OrbitElements, plane: Plane) -> Option<OrbitElements> {
+    let body = system.by_name(primary)?;
+    let mu = system.gravitational_constant() * system.mass(body);
+    let (position, velocity) = state::to_state(mu, &state::Elements {
+        semi_major_axis: orbit.semi_major_axis,
+        eccentricity: orbit.eccentricity,
+        inclination: orbit.inclination_deg.to_radians(),
+        longitude_of_ascending_node: orbit.longitude_of_ascending_node_deg.to_radians(),
+        argument_of_periapsis: orbit.argument_of_periapsis_deg.to_radians(),
+        true_anomaly: orbit.true_anomaly_deg.to_radians(),
+    })?;
+    let turn = plane.to_ecliptic(system, body).inverse() * orbit.plane.to_ecliptic(system, body);
+    let turned = state::from_state(mu, turn * position, turn * velocity)?;
+    // The size and shape are kept as entered: a round trip through a state would drift.
+    Some(OrbitElements {
+        plane,
+        inclination_deg: turned.inclination.to_degrees(),
+        longitude_of_ascending_node_deg: turned.longitude_of_ascending_node.to_degrees(),
+        argument_of_periapsis_deg: turned.argument_of_periapsis.to_degrees(),
+        true_anomaly_deg: turned.true_anomaly.to_degrees(),
+        ..orbit
+    })
+}
+
+/// Start a draft deploy of a new craft at `now`, with its angles measured as `orientation`
+/// says. `false` when there is no body to put it about.
 pub fn draft_new_craft(
     missions: &mut Missions,
     system: &System,
     focused: &FocusedBodyState,
+    orientation: OrientationReference,
     now: Instant,
 ) -> bool {
     let Some(primary) = new_craft_primary(system, missions, focused, now) else { return false };
@@ -60,7 +89,13 @@ pub fn draft_new_craft(
             name: new_craft_name(missions),
             mass_kg: NEW_CRAFT_MASS_KG,
             primary,
-            orbit: OrbitElements::circular(radius + altitude, 0.0),
+            orbit: OrbitElements {
+                plane: match orientation {
+                    OrientationReference::Primary => Plane::Equator,
+                    OrientationReference::Ecliptic => Plane::Ecliptic,
+                },
+                ..OrbitElements::circular(radius + altitude, 0.0)
+            },
         },
     };
     missions.draft_new(event);
@@ -191,6 +226,19 @@ pub fn deploy_window(
                 ui.end_row();
             }
 
+            ui.label("Plane");
+            let mut plane = orbit.plane;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut plane, Plane::Equator, "Equator");
+                ui.selectable_value(&mut plane, Plane::Ecliptic, "Ecliptic");
+            });
+            ui.end_row();
+            if plane != orbit.plane
+                && let Some(turned) = measured_from(system, &primary, orbit, plane)
+            {
+                orbit = turned;
+            }
+
             let angle = |ui: &mut egui::Ui, label: &str, value: &mut f64, range| {
                 ui.label(label);
                 // A stored angle outside the range is left alone until it is edited.
@@ -274,7 +322,7 @@ mod tests {
         propagate::evaluate_at(&mut system, Instant::J2000);
         let mut missions = Missions::default();
         let focused = FocusedBodyState { current_body_id: Some("Luna".into()), ..Default::default() };
-        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        assert!(draft_new_craft(&mut missions, &system, &focused, OrientationReference::Primary, Instant::J2000));
         let draft = missions.draft().unwrap().clone();
 
         let mut world = World::new();
@@ -311,7 +359,7 @@ mod tests {
         propagate::evaluate_at(&mut system, Instant::J2000);
         let mut missions = Missions::default();
         let focused = FocusedBodyState { current_body_id: Some("Luna".into()), ..Default::default() };
-        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        assert!(draft_new_craft(&mut missions, &system, &focused, OrientationReference::Primary, Instant::J2000));
         if let EventKind::Deploy { orbit, .. } = &mut missions.edit_draft().unwrap().kind {
             orbit.semi_major_axis = 1.0e12;
         }
@@ -334,17 +382,56 @@ mod tests {
         propagate::evaluate_at(&mut system, Instant::J2000);
         let mut missions = Missions::default();
         let focused = FocusedBodyState { current_body_id: Some("Luna".into()), ..Default::default() };
-        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        assert!(draft_new_craft(&mut missions, &system, &focused, OrientationReference::Primary, Instant::J2000));
         let first = missions.draft().unwrap().clone();
         missions.commit_draft();
         let end = missions.insert_event(first.craft, Instant::from_seconds_since_j2000(600.0), EventKind::End);
 
-        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        assert!(draft_new_craft(&mut missions, &system, &focused, OrientationReference::Primary, Instant::J2000));
         let second = missions.draft().unwrap().id;
         missions.delete_event(end);
         assert_eq!(missions.draft().map(|draft| draft.id), Some(second));
 
         assert!(missions.draft_existing(first.id));
         assert!(missions.is_editing(first.id), "the logged id counts as the one being edited");
+    }
+
+    /// Changing the plane must change how the orbit is described and not the orbit.
+    #[test]
+    fn measuring_from_another_plane_keeps_the_orbit() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let earth = system.by_name("Earth").unwrap();
+        let mu = system.gravitational_constant() * system.mass(earth);
+        let state_of = |orbit: &OrbitElements| {
+            let (position, velocity) = state::to_state(mu, &state::Elements {
+                semi_major_axis: orbit.semi_major_axis,
+                eccentricity: orbit.eccentricity,
+                inclination: orbit.inclination_deg.to_radians(),
+                longitude_of_ascending_node: orbit.longitude_of_ascending_node_deg.to_radians(),
+                argument_of_periapsis: orbit.argument_of_periapsis_deg.to_radians(),
+                true_anomaly: orbit.true_anomaly_deg.to_radians(),
+            })
+            .unwrap();
+            let to_ecliptic = orbit.plane.to_ecliptic(&system, earth);
+            (to_ecliptic * position, to_ecliptic * velocity)
+        };
+        let ecliptic = OrbitElements {
+            eccentricity: 0.2,
+            longitude_of_ascending_node_deg: 40.0,
+            argument_of_periapsis_deg: 70.0,
+            true_anomaly_deg: 25.0,
+            ..OrbitElements::circular(8.0e6, 30.0)
+        };
+        let equatorial = measured_from(&system, "Earth", ecliptic, Plane::Equator).unwrap();
+        assert!((equatorial.inclination_deg - ecliptic.inclination_deg).abs() > 1.0, "Earth has no tilt here");
+        let (a, b) = (state_of(&ecliptic), state_of(&equatorial));
+        assert!((a.0 - b.0).length() < 1e-3 && (a.1 - b.1).length() < 1e-6);
+
+        // An equatorial orbit turns about the pole.
+        let flat = OrbitElements { plane: Plane::Equator, ..OrbitElements::circular(8.0e6, 0.0) };
+        let (position, velocity) = state_of(&flat);
+        let pole = system.rotation(earth).unwrap().pole_axis();
+        assert!(position.cross(velocity).normalize().dot(pole) > 1.0 - 1e-12);
     }
 }
