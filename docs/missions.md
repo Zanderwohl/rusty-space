@@ -219,7 +219,7 @@ adding one of each per frame.
   egui windows, so a window over the node takes the pointer.
 - **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
-  circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
+  circularize at an apsis or at the clock's time ("At time"), set the apoapsis or periapsis altitude, or
   transfer to another body about the same primary, or match velocity with one. Each adds
   one node. The two with a target show its name and "Pick in view", which makes the next
   body selected the target and keeps the craft selected, whether it is selected in the view
@@ -227,15 +227,20 @@ adding one of each per frame.
   There is no list of targets, because a system may hold hundreds of craft.
 - **Plane changes.** "Change plane" turns the orbit's plane about the craft's position by
   an angle, at the next ascending or descending node on the primary's equator, or at the
-  clock. A positive angle tilts the direction of motion toward the orbit normal, which
+  clock's time ("At time"). A positive angle tilts the direction of motion toward the orbit normal, which
   raises the inclination at an ascending node. "Opposite altitude" is the altitude of the
   far side of the orbit after the burn. Unset, it shows that altitude as it is and the orbit
   keeps its shape; set, the burn point becomes an apsis. "Match plane with" burns where the
   craft next crosses the target's orbital plane, at whichever of the two crossings costs
   less, and keeps the orbit's shape. The math is `change_plane`, `match_plane` and
   `next_plane_crossing` in `em_sim::flight::maneuver`.
-- **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`):
-  when each departs, its delta-v, and how near it comes. Choosing one adds its node. Two
+- **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`)
+  in a table: time to the maneuver, velocity change, closest approach distance, closest
+  approach velocity, total cost, and an "Add" button that adds the node. Total cost is the
+  velocity change plus the closest approach velocity. Each numeric column has one unit and
+  one decimal, right-aligned in a fixed-width font so the decimal points line up. A dropdown
+  above the table orders it by any of the five columns, time first by default. The window
+  code is `windows/maneuver/candidates.rs`. Two
   kinds are found. A half-ellipse makes the departure point one apsis and the target's
   distance the other; it meets the target only at the right phase, which recurs once a
   synodic period, so each departure time where its miss is least is a candidate. The search

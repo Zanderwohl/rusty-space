@@ -19,10 +19,12 @@ use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::planetarium::input::egui_wants_keyboard;
 use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings, format_sim_time_for_mode};
 use crate::missions::Missions;
-use crate::presentation::{distance_text, drawn_position, speed_text};
+use crate::presentation::drawn_position;
 use crate::presentation::render_space::ToRender;
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
+
+mod candidates;
 
 const HANDLE_REACH_PX: f32 = 62.0;
 const HANDLE_RADIUS_PX: f32 = 8.0;
@@ -96,7 +98,7 @@ impl Place {
         match self {
             Self::Periapsis => "At periapsis",
             Self::Apoapsis => "At apoapsis",
-            Self::Clock => "At the clock",
+            Self::Clock => "At time",
         }
     }
 }
@@ -114,7 +116,7 @@ impl PlanePlace {
         match self {
             Self::AscendingNode => "At ascending node",
             Self::DescendingNode => "At descending node",
-            Self::Clock => "At the clock",
+            Self::Clock => "At time",
         }
     }
 }
@@ -138,7 +140,8 @@ pub struct ManeuverPanel {
     approach_within: (bool, f64),
     candidates: Vec<plan::Candidate>,
     /// What `candidates` were found for, the clock then, and egui's time then.
-    candidates_for: Option<(SearchedFor, Instant, f64)>,
+    candidates_for: Option<(candidates::SearchedFor, Instant, f64)>,
+    candidate_sort: candidates::Sort,
     /// The next body selected becomes the target, and the craft stays selected.
     picking: bool,
     no_solution: bool,
@@ -160,53 +163,11 @@ impl Default for ManeuverPanel {
             approach_within: (false, 100.0),
             candidates: Vec::new(),
             candidates_for: None,
+            candidate_sort: candidates::Sort::default(),
             picking: false,
             no_solution: false,
             shown: None,
         }
-    }
-}
-
-/// The craft, its target, a hash of each one's track, and the limits.
-type SearchedFor = (CraftId, String, Option<u64>, Option<u64>, plan::Limits);
-
-/// Candidates are found again when the clock has moved this share of the craft's period,
-/// and at most this often in seconds of real time.
-const SEARCH_AGAIN_PERIODS: f64 = 1.0 / 32.0;
-const SEARCH_AGAIN_SECONDS: f64 = 0.5;
-
-impl ManeuverPanel {
-    fn limits(&self) -> plan::Limits {
-        plan::Limits {
-            arrive_within: self.arrive_within.0.then(|| TimeDelta::from_days(self.arrive_within.1)),
-            approach_within: self.approach_within.0.then_some(self.approach_within.1 * 1_000.0),
-        }
-    }
-
-    /// Bring `candidates` up to date with the target, the tracks, the limits and the clock.
-    fn find_candidates(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant, real: f64) {
-        let Some(target) = self.target.clone() else {
-            self.candidates.clear();
-            self.candidates_for = None;
-            return;
-        };
-        let target_track = install::craft_of(&target).and_then(|craft| missions.track_print(craft));
-        let wanted = (track.craft, target, missions.track_print(track.craft), target_track, self.limits());
-        let stale = |moved: f64| {
-            let period = track.leg_at(now).and_then(|leg| leg.period()).map(|period| period.to_seconds());
-            period.is_none_or(|period| moved.abs() > SEARCH_AGAIN_PERIODS * period)
-        };
-        if let Some((searched, at, real_then)) = &self.candidates_for
-            && *searched == wanted
-            && (real - real_then < SEARCH_AGAIN_SECONDS || !stale((now - *at).to_seconds()))
-        {
-            return;
-        }
-        self.candidates = system
-            .by_name(&wanted.1)
-            .map(|body| plan::candidates(system, track, &BodyPath::new(system, body), now, wanted.4))
-            .unwrap_or_default();
-        self.candidates_for = Some((wanted, now, real));
     }
 }
 
@@ -517,57 +478,6 @@ fn target_picker(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, 
         };
         ui.toggle_value(&mut panel.picking, "Pick in view");
     });
-}
-
-/// The limits on transfer candidates, then the candidates: when each departs after `now`,
-/// what it costs, and how near it comes. Choosing one adds its node.
-fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: Instant, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut panel.arrive_within.0, "Arrive within");
-        ui.add_enabled(
-            panel.arrive_within.0,
-            egui::DragValue::new(&mut panel.arrive_within.1).speed(0.1).range(0.01..=f64::MAX).suffix(" d"),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut panel.approach_within.0, "Approach within");
-        ui.add_enabled(
-            panel.approach_within.0,
-            egui::DragValue::new(&mut panel.approach_within.1).speed(1.0).range(0.0..=f64::MAX).suffix(" km"),
-        );
-    });
-    if panel.target.is_none() {
-        return;
-    }
-    if panel.candidates.is_empty() {
-        ui.weak("No candidates.");
-        return;
-    }
-    egui::Grid::new("maneuver_candidates").num_columns(3).show(ui, |ui| {
-        ui.weak("Departs in");
-        ui.weak("Delta-v");
-        ui.weak("Approach");
-        ui.end_row();
-        for candidate in &panel.candidates {
-            if ui.button(duration_text((candidate.depart - now).to_seconds())).clicked() {
-                actions.push(Action::Candidate(*candidate));
-            }
-            ui.label(speed_text(candidate.delta_v.length()));
-            ui.label(distance_text(candidate.approach));
-            ui.end_row();
-        }
-    });
-}
-
-/// A span of seconds in its two largest units.
-fn duration_text(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);
-    match (days, hours) {
-        (0, 0) => format!("{minutes} m {} s", seconds % 60),
-        (0, _) => format!("{hours} h {minutes} m"),
-        _ => format!("{days} d {hours} h"),
-    }
 }
 
 /// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
@@ -919,7 +829,7 @@ fn planner(
             target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
             let real = ui.input(|input| input.time);
             panel.find_candidates(missions, system, track, now, real);
-            candidate_list(ui, panel, now, actions);
+            candidates::candidate_list(ui, panel, now, actions);
         }
         Operation::MatchVelocity => {
             target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
@@ -1029,14 +939,6 @@ mod tests {
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
         world.run_system(pick).unwrap();
         assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some("Luna"));
-    }
-
-    #[test]
-    fn a_span_reads_in_its_two_largest_units() {
-        assert_eq!(duration_text(75.0), "1 m 15 s");
-        assert_eq!(duration_text(3.0 * 3_600.0 + 12.0 * 60.0), "3 h 12 m");
-        assert_eq!(duration_text(2.0 * 86_400.0 + 5.0 * 3_600.0), "2 d 5 h");
-        assert_eq!(duration_text(-4.0), "0 m 0 s");
     }
 
     /// A station 3 degrees out of the ship's plane. The planned node, committed, leaves the
