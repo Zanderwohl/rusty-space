@@ -177,7 +177,7 @@ fn apply(
     match &event.kind {
         EventKind::Deploy { .. } => unreachable!("handled above"),
 
-        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s } => {
+        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, .. } => {
             flight.impulse(system, options, time, *delta_v, *frame, *exhaust_velocity_m_s, id)?;
         }
 

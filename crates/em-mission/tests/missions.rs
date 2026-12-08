@@ -49,6 +49,8 @@ fn prograde(id: u128, craft: CraftId, time: Instant, delta_v: f64) -> Event {
         delta_v: DVec3::X * delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
+        goal: None,
+    name: None,
     })
 }
 
@@ -260,6 +262,8 @@ fn an_inertial_impulse_with_an_exhaust_velocity_spends_mass() {
             delta_v: DVec3::new(0.0, 0.0, 300.0),
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: Some(3_000.0),
+            goal: None,
+        name: None,
         }),
     ]);
     let compiled = compile(&system, &log, &Options::default());
@@ -572,6 +576,8 @@ fn the_closest_approach_of_a_transfer_is_its_arrival() {
         delta_v: approach.relative_velocity,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
+        goal: None,
+    name: None,
     }));
     let matched = compile(&system, &log, &Options::default());
     assert!(matched.issues.is_empty(), "{:?}", matched.issues);
@@ -629,6 +635,61 @@ fn transfer_candidates_wait_for_the_phase() {
     let close = plan::Limits { approach_within: Some(1.0), ..Default::default() };
     let aimed = plan::candidates(&system, ship, &target, seconds(0.0), close);
     assert!(aimed.iter().all(|c| c.approach <= 1.0));
+}
+
+fn station_at(id: u128, radius: f64) -> Event {
+    event(id, PROBE, seconds(0.0), EventKind::Deploy {
+        name: "Station".into(),
+        mass_kg: 50_000.0,
+        primary: "Earth".into(),
+        orbit: OrbitElements { true_anomaly_deg: 90.0, ..OrbitElements::circular(radius, 0.0) },
+    })
+}
+
+/// The cheapest exact transfer on the grid leaves late and arrives after 3000 s. With that
+/// as the limit, a costlier one that arrives in time is listed.
+#[test]
+fn a_time_limit_picks_among_the_exact_transfers() {
+    let system = system();
+    let log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS), station_at(2, 7.2e6)]);
+    let parked = compile(&system, &log, &Options::default());
+    let target = TrackPath { system: &system, track: &parked.tracks[&PROBE] };
+    let limit = plan::Limits { arrive_within: Some(TimeDelta::from_seconds(3_000.0)), ..Default::default() };
+    let found = plan::candidates(&system, &parked.tracks[&SHIP], &target, seconds(0.0), limit);
+    assert!(found.iter().any(|c| c.approach == 0.0), "{found:?}");
+    assert!(found.iter().all(|c| c.arrive <= seconds(3_000.0)));
+}
+
+/// From geostationary distance a station in low orbit comes into phase every 5,900 s,
+/// far more often than the craft's own revolution of a day.
+#[test]
+fn transfer_candidates_are_found_for_a_faster_target() {
+    let system = system();
+    let log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, 42.164e6), station_at(2, LEO_RADIUS)]);
+    let parked = compile(&system, &log, &Options::default());
+    let target = TrackPath { system: &system, track: &parked.tracks[&PROBE] };
+    let found = plan::candidates(&system, &parked.tracks[&SHIP], &target, seconds(0.0), plan::Limits::default());
+    let windows: Vec<_> = found.iter().filter(|c| c.approach > 0.0).collect();
+    assert!(windows.len() >= 2, "{found:?}");
+    assert!(windows.iter().all(|c| c.approach < 10_000.0), "{windows:?}");
+}
+
+/// A target that ends has a closest approach up to its end, whenever that is.
+#[test]
+fn the_closest_approach_to_a_target_that_ends_is_before_its_end() {
+    let system = system();
+    for end in (1..=40).map(|i| seconds(137.0 * f64::from(i))) {
+        let log = log_of([
+            deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+            station_at(2, 7.2e6),
+            event(3, PROBE, end, EventKind::End),
+        ]);
+        let compiled = compile(&system, &log, &Options::default());
+        let target = TrackPath { system: &system, track: &compiled.tracks[&PROBE] };
+        let approach = plan::closest_approach(&system, &compiled.tracks[&SHIP], &target, seconds(0.0))
+            .unwrap_or_else(|| panic!("no approach with the target ending at {end:?}"));
+        assert!(approach.time <= end, "{:?} {end:?}", approach.time);
+    }
 }
 
 #[test]
@@ -793,6 +854,8 @@ fn a_periapsis_set_below_the_surface_ends_the_craft_at_impact() {
         delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
+        goal: None,
+    name: None,
     }));
 
     let compiled = compile(&system, &log, &Options::default());

@@ -106,7 +106,9 @@ impl Plugin for PlanetariumUI {
                 input::handle_go_to_shortcut,
                 input::handle_revolve_frame_shortcut,
                 // Before what draws by it, so a new target is not a frame late.
-                windows::maneuver::pick_target_by_selecting.before(windows::maneuver::sync_targets),
+                windows::maneuver::pick_target_by_selecting
+                    .after(crate::camera::picking::pick_body_on_click)
+                    .before(windows::maneuver::sync_targets),
                 windows::maneuver::sync_targets
                     .after(missions::recompile_missions)
                     .before(presentation::rebuild_track_legs)

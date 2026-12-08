@@ -6,7 +6,7 @@ use em_mission::{CraftId, Track, install, plan};
 use em_sim::crossing::BodyPath;
 use em_sim::system::System;
 
-use super::{Action, ManeuverPanel};
+use super::ManeuverPanel;
 use crate::missions::Missions;
 
 /// The craft, its target, a hash of each one's track, and the limits.
@@ -15,7 +15,9 @@ pub(super) type SearchedFor = (CraftId, String, Option<u64>, Option<u64>, plan::
 /// Candidates are found again when the clock has moved this share of the craft's period,
 /// and at most this often in seconds of real time.
 const SEARCH_AGAIN_PERIODS: f64 = 1.0 / 32.0;
-const SEARCH_AGAIN_SECONDS: f64 = 0.5;
+const SEARCH_AGAIN_SECONDS: f64 = 1.0;
+/// On a leg with no period, the seconds the clock has to move instead.
+const SEARCH_AGAIN_OPEN_SECONDS: f64 = 600.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Sort {
@@ -85,7 +87,7 @@ impl ManeuverPanel {
         let wanted = (track.craft, target, missions.track_print(track.craft), target_track, self.limits());
         let stale = |moved: f64| {
             let period = track.leg_at(now).and_then(|leg| leg.period()).map(|period| period.to_seconds());
-            period.is_none_or(|period| moved.abs() > SEARCH_AGAIN_PERIODS * period)
+            moved.abs() > period.map_or(SEARCH_AGAIN_OPEN_SECONDS, |period| SEARCH_AGAIN_PERIODS * period)
         };
         if let Some((searched, at, real_then)) = &self.candidates_for
             && *searched == wanted
@@ -123,9 +125,9 @@ fn sorted(candidates: &[plan::Candidate], sort: Sort, now: Instant) -> Vec<plan:
     rows
 }
 
-/// The limits on transfer candidates, the order to list them in, then the table. "Add"
-/// adds that candidate's node.
-pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: Instant, actions: &mut Vec<Action>) {
+/// The limits on transfer candidates, the order to list them in, then the table. Returns
+/// the candidate whose "Use" was clicked.
+pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: Instant) -> Option<plan::Candidate> {
     ui.horizontal(|ui| {
         ui.checkbox(&mut panel.arrive_within.0, "Arrive within");
         ui.add_enabled(
@@ -141,7 +143,7 @@ pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: 
         );
     });
     if panel.target.is_none() {
-        return;
+        return None;
     }
     egui::ComboBox::from_id_salt("maneuver_candidate_sort")
         .selected_text(panel.candidate_sort.label())
@@ -150,12 +152,16 @@ pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: 
                 ui.selectable_value(&mut panel.candidate_sort, sort, sort.label());
             }
         });
-    if panel.candidates.is_empty() {
+    // A search is kept for a while, and the clock may have passed a departure since.
+    let ahead: Vec<plan::Candidate> =
+        panel.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
+    if ahead.is_empty() {
         ui.weak("No candidates.");
-        return;
+        return None;
     }
 
-    let rows = sorted(&panel.candidates, panel.candidate_sort, now);
+    let mut used = None;
+    let rows = sorted(&ahead, panel.candidate_sort, now);
     let texts: Vec<[String; 5]> = rows.iter().map(|candidate| cells(candidate, now)).collect();
     let widths: [usize; 5] = std::array::from_fn(|column| {
         texts.iter().map(|row| row[column].chars().count()).chain([HEADERS[column].chars().count()]).max().unwrap_or(0)
@@ -172,12 +178,14 @@ pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: 
             for (column, text) in row.iter().enumerate() {
                 ui.label(cell(text, column));
             }
-            if ui.small_button("Add").clicked() {
-                actions.push(Action::Candidate(*candidate));
+            let chosen = panel.chosen == Some(*candidate);
+            if ui.add(egui::Button::new("Use").small().selected(chosen)).clicked() {
+                used = Some(*candidate);
             }
             ui.end_row();
         }
     });
+    used
 }
 
 /// A span of seconds in its two largest units.
@@ -244,5 +252,43 @@ mod tests {
                 .collect();
             assert_eq!(from_end[0], from_end[1], "column {column}");
         }
+    }
+
+    /// A craft on its way out of Earth's sphere has no period to judge the clock by. With
+    /// the clock still, a paused frame must not search again.
+    #[test]
+    fn candidates_are_kept_while_the_clock_stands_still() {
+        use em_mission::{BurnFrame, EventKind, OrbitElements};
+        use em_sim::presets::soi_test;
+
+        use crate::gui::planetarium::windows::maneuver::new_impulse;
+        use crate::missions::recompile;
+
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut missions = Missions::default();
+        let craft = CraftId::new();
+        missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(7.0e6, 0.0),
+        });
+        let escape = Instant::from_seconds_since_j2000(10.0);
+        missions.draft_new(new_impulse(&missions, craft, escape, DVec3::X * 4_000.0, BurnFrame::Orbital));
+        missions.commit_draft();
+        recompile(&mut system, &mut missions);
+        let track = &missions.tracks()[&craft];
+        let now = Instant::from_seconds_since_j2000(100.0);
+        assert!(track.leg_at(now).unwrap().period().is_none());
+
+        let mut panel = ManeuverPanel { target: Some("Luna".into()), ..Default::default() };
+        let searched_at = |panel: &ManeuverPanel| panel.candidates_for.as_ref().map(|found| found.2);
+        panel.find_candidates(&missions, &system, track, now, 0.0);
+        assert_eq!(searched_at(&panel), Some(0.0));
+        panel.find_candidates(&missions, &system, track, now, 30.0);
+        assert_eq!(searched_at(&panel), Some(0.0));
+        let later = now + TimeDelta::from_seconds(2.0 * SEARCH_AGAIN_OPEN_SECONDS);
+        panel.find_candidates(&missions, &system, track, later, 60.0);
+        assert_eq!(searched_at(&panel), Some(60.0));
     }
 }

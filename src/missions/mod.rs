@@ -582,6 +582,8 @@ mod tests {
                 delta_v: DVec3::X * speed,
                 frame: BurnFrame::Orbital,
                 exhaust_velocity_m_s: None,
+                goal: None,
+            name: None,
             },
         }
     }

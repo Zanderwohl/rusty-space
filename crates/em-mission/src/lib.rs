@@ -39,7 +39,7 @@ mod track;
 
 pub use em_sim::burn::BurnTable;
 pub use compile::{Compiled, Issue, Options, Reason, compile, compile_family};
-pub use event::{BurnFrame, Event, EventKind, OrbitElements, Plane};
+pub use event::{BurnFrame, BurnPlace, Event, EventKind, Goal, OrbitElements, Plane, PlanePlace};
 pub use id::{AuthorId, CraftId, EventId};
 pub use log::MissionLog;
 pub use em_sim::flight::{Keyframe, KeyframeKind, Leg, Motion, Path, TrackPath};

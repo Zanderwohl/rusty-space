@@ -8,7 +8,7 @@ use bevy::math::{DMat3, DVec3};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind, Motion, Track, install, plan};
+use em_mission::{BurnFrame, BurnPlace, CraftId, Event, EventId, EventKind, Goal, Motion, Path, PlanePlace, Track, install, plan};
 use em_sim::system::System;
 use em_sim::{burn, influence};
 
@@ -25,7 +25,7 @@ use crate::sim::world::SimSystem;
 mod candidates;
 mod planner;
 
-use planner::{Operation, Place, PlanePlace};
+use planner::Operation;
 
 const HANDLE_REACH_PX: f32 = 62.0;
 const HANDLE_RADIUS_PX: f32 = 8.0;
@@ -48,10 +48,12 @@ const AXIS_COLORS: [egui::Color32; 3] = [
 const AXIS_NAMES: [&str; 3] = ["Prograde", "Normal", "Radial"];
 const NODE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
 
+/// The planner's settings. With no impulse selected they describe the Draft, a node that is
+/// in no log until it is saved. With one selected they are the settings it was made from.
 #[derive(Resource)]
 pub struct ManeuverPanel {
     operation: Operation,
-    place: Place,
+    place: BurnPlace,
     /// Above the primary's surface. Negative is below it, where the craft ends at impact.
     altitude_km: f64,
     plane_place: PlanePlace,
@@ -69,17 +71,27 @@ pub struct ManeuverPanel {
     /// What `candidates` were found for, the clock then, and egui's time then.
     candidates_for: Option<(candidates::SearchedFor, Instant, f64)>,
     candidate_sort: candidates::Sort,
+    /// The transfer candidate the Draft uses.
+    chosen: Option<plan::Candidate>,
     /// The next body selected becomes the target, and the craft stays selected.
     picking: bool,
-    /// When an "At time" operation burns. Unset, it burns at the clock.
+    /// When an "At time" operation burns. Unset, the Draft burns at the clock.
     at_time: Option<Instant>,
+    /// The Draft's impulse under the Custom operation, orbital frame, meters a second.
+    custom_delta_v: DVec3,
+    /// The impulse's name. `None` until one is typed, and the window then shows a default.
+    name: Option<String>,
+    /// The selected impulse the settings were read from. `None` for the Draft.
+    loaded: Option<EventId>,
+    /// The last change to the selected impulse's settings had no solution.
+    no_solution: bool,
 }
 
 impl Default for ManeuverPanel {
     fn default() -> Self {
         Self {
-            operation: Operation::Circularize,
-            place: Place::Apoapsis,
+            operation: Operation::Custom,
+            place: BurnPlace::Apoapsis,
             altitude_km: 500.0,
             plane_place: PlanePlace::AscendingNode,
             plane_angle_deg: 0.0,
@@ -90,8 +102,13 @@ impl Default for ManeuverPanel {
             candidates: Vec::new(),
             candidates_for: None,
             candidate_sort: candidates::Sort::default(),
+            chosen: None,
             picking: false,
             at_time: None,
+            custom_delta_v: DVec3::ZERO,
+            name: None,
+            loaded: None,
+            no_solution: false,
         }
     }
 }
@@ -107,13 +124,13 @@ pub(super) fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, de
         author: missions.author(),
         craft,
         time,
-        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None },
+        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None, goal: None, name: None },
     }
 }
 
 /// An impulse inside a burn or outside the craft's span would not apply.
-pub(super) fn can_add_node(track: &Track, time: Instant) -> bool {
-    track.leg_at(time).is_some_and(|leg| matches!(leg.motion, Motion::Coast { .. }))
+pub(super) fn can_add_node(path: &Path, time: Instant) -> bool {
+    path.leg_at(time).is_some_and(|leg| matches!(leg.motion, Motion::Coast { .. }))
 }
 
 /// The draft impulse's change of velocity in the orbital frame. An impulse given in
@@ -126,49 +143,38 @@ fn orbital_delta_v(kind: &EventKind, basis: DMat3) -> Option<DVec3> {
     })
 }
 
+/// A change of velocity set by hand. The impulse no longer comes from its planner settings,
+/// so they are dropped.
 fn set_orbital_delta_v(missions: &mut Missions, wanted: DVec3) {
     // A typed `inf` or `nan` parses as a number.
     if !wanted.is_finite() {
         return;
     }
-    if let Some(Event { kind: EventKind::Impulse { delta_v, frame, .. }, .. }) = missions.edit_draft() {
+    if let Some(Event { kind: EventKind::Impulse { delta_v, frame, goal, .. }, .. }) = missions.edit_draft() {
         *delta_v = wanted;
         *frame = BurnFrame::Orbital;
+        *goal = None;
     }
 }
 
-pub fn maneuver_keys(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut contexts: EguiContexts,
-    mut missions: ResMut<Missions>,
-    focused: Res<FocusedBodyState>,
-    sim_time: Res<SimTime>,
-) {
-    let add = keys.just_pressed(KeyCode::KeyN);
+/// Enter saves the selected impulse and Delete removes it.
+pub fn maneuver_keys(keys: Res<ButtonInput<KeyCode>>, mut contexts: EguiContexts, mut missions: ResMut<Missions>) {
     let delete = keys.just_pressed(KeyCode::Delete);
     let done = keys.just_pressed(KeyCode::Enter);
-    if !(add || delete || done) || egui_wants_keyboard(&mut contexts) {
+    if !(delete || done) || egui_wants_keyboard(&mut contexts) {
         return;
     }
-    if add {
-        if let Some(craft) = focused_craft(&focused, &missions)
-            && missions.tracks().get(&craft).is_some_and(|track| can_add_node(track, sim_time.time))
-        {
-            let event = new_impulse(&missions, craft, sim_time.time, DVec3::ZERO, BurnFrame::Orbital);
-            missions.draft_new(event);
-        }
-    } else if missions.draft().is_some() {
-        if let (true, Some(id)) = (delete, missions.draft().map(|draft| draft.id)) {
-            // Through `delete_event`, so removing a deploy takes the craft's events with it.
-            missions.delete_event(id);
-        } else {
-            missions.commit_draft();
-        }
+    if let (true, Some(id)) = (delete, missions.draft().map(|draft| draft.id)) {
+        // Through `delete_event`, so removing a deploy takes the craft's events with it.
+        missions.delete_event(id);
+    } else {
+        missions.commit_draft();
     }
 }
 
 pub fn maneuver_gizmo(
     mut missions: ResMut<Missions>,
+    mut panel: ResMut<ManeuverPanel>,
     system: Res<SimSystem>,
     view_settings: Res<ViewSettings>,
     settings: Res<crate::gui::settings::Settings>,
@@ -293,6 +299,7 @@ pub fn maneuver_gizmo(
 
     if wanted != delta_v {
         set_orbital_delta_v(&mut missions, wanted);
+        panel.operation = Operation::Custom;
     }
     if wanted_time != draft.time
         && let Some(event) = missions.edit_draft()
@@ -368,6 +375,13 @@ pub fn pick_target_by_selecting(
     sim_time: Res<SimTime>,
     mut last: Local<Option<String>>,
 ) {
+    // A craft that lost its track has no window to pick from.
+    let tracked = |body: &Option<String>| {
+        body.as_deref().and_then(install::craft_of).is_some_and(|craft| missions.tracks().contains_key(&craft))
+    };
+    if panel.picking && focused.current_body_id == *last && !tracked(&last) {
+        panel.picking = false;
+    }
     if focused.current_body_id == *last {
         return;
     }
@@ -402,13 +416,15 @@ fn transfer_targets_from(system: &System, track: &Track, now: Instant) -> Vec<St
 /// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
 enum Action {
     Select(EventId),
-    Add,
+    SelectDraft,
     DeltaV(DVec3),
-    Time(Instant),
+    Name(Option<String>),
+    /// The selected impulse, worked out again from changed settings.
+    Rewrite(planner::Planned, Option<Goal>),
+    /// The Draft joins the log, with its settings and its name.
+    Save(planner::Planned, Option<Goal>, Option<String>),
     Done,
     Delete,
-    Plan(planner::Planned),
-    Candidate(plan::Candidate),
 }
 
 pub(super) const REFUSED_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 90, 80);
@@ -431,18 +447,36 @@ pub fn maneuver_window(
         return;
     };
     let now = sim_time.time;
+    let selected = impulse.map(|draft| draft.id);
+    if panel.loaded != selected {
+        match impulse {
+            Some(event) => panel.load(event),
+            None => panel.reset_draft(),
+        }
+        panel.loaded = selected;
+    }
 
     let mut actions = Vec::new();
     {
         let missions = &*missions;
         let Some(track) = missions.tracks().get(&craft) else { return };
-        let draft = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));
+        let node = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));
         egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
             ui.strong(&track.name);
 
-            for event in missions.impulses(craft) {
-                let selected = draft.is_some_and(|draft| draft.id == event.id);
-                let mut label = egui::RichText::new(format_sim_time_for_mode(clock.mode, event.time));
+            if ui.selectable_label(node.is_none(), "Draft").clicked() && node.is_some() {
+                actions.push(Action::SelectDraft);
+            }
+            let impulses = missions.impulses(craft);
+            let mut number = impulses.len() + 1;
+            for (index, event) in impulses.iter().enumerate() {
+                let selected = node.is_some_and(|node| node.id == event.id);
+                if selected {
+                    number = index + 1;
+                }
+                let name = planner::shown_name(event, index + 1);
+                let time = format_sim_time_for_mode(clock.mode, event.time);
+                let mut label = egui::RichText::new(format!("{name}  {time}"));
                 if !missions.applied(event.id) {
                     label = label.color(REFUSED_COLOR);
                 }
@@ -450,113 +484,57 @@ pub fn maneuver_window(
                     actions.push(Action::Select(event.id));
                 }
             }
-            if ui.add_enabled(can_add_node(track, now), egui::Button::new("Add node")).clicked() {
-                actions.push(Action::Add);
-            }
-
-            if let Some(draft) = draft {
-                ui.separator();
-                if !missions.applied(draft.id) {
-                    ui.colored_label(REFUSED_COLOR, "Did not apply");
-                }
-                node_editor(ui, &mut actions, track, draft, clock.mode);
-            }
 
             ui.separator();
+            if node.is_some_and(|node| !missions.applied(node.id)) {
+                ui.colored_label(REFUSED_COLOR, "Did not apply");
+            }
             let approach = approach.0.filter(|found| found.0 == craft).map(|found| found.1);
-            let view = planner::View { missions, system: &system.0, track, now, approach, clock: clock.mode };
+            let view =
+                planner::View { missions, system: &system.0, track, node, number, now, approach, clock: clock.mode };
             planner::planner(ui, &mut panel, &view, &mut actions);
         });
     }
 
+    let rewrite = |event: &mut Event, planned: planner::Planned, goal: Option<Goal>| {
+        event.time = planned.time;
+        if let EventKind::Impulse { delta_v, frame, goal: kept, .. } = &mut event.kind {
+            (*delta_v, *frame, *kept) = (planned.delta_v, planned.frame, goal);
+        }
+    };
     for action in actions {
         match action {
             Action::Select(id) => {
                 missions.draft_existing(id);
             }
-            Action::Add => {
-                let event = new_impulse(&missions, craft, now, DVec3::ZERO, BurnFrame::Orbital);
-                missions.draft_new(event);
-            }
+            // Like choosing another impulse, this keeps the changes to the one left.
+            Action::SelectDraft | Action::Done => missions.commit_draft(),
             Action::DeltaV(wanted) => set_orbital_delta_v(&mut missions, wanted),
-            Action::Time(time) => {
-                if time.is_finite()
+            Action::Rewrite(planned, goal) => {
+                if planned.time.is_finite()
                     && let Some(event) = missions.edit_draft()
                 {
-                    event.time = time;
+                    rewrite(event, planned, goal);
                 }
             }
-            Action::Done => missions.commit_draft(),
+            Action::Name(wanted) => {
+                if let Some(Event { kind: EventKind::Impulse { name, .. }, .. }) = missions.edit_draft() {
+                    *name = wanted;
+                }
+            }
+            Action::Save(planned, goal, wanted) => {
+                let mut event = new_impulse(&missions, craft, planned.time, planned.delta_v, planned.frame);
+                rewrite(&mut event, planned, goal);
+                if let EventKind::Impulse { name, .. } = &mut event.kind {
+                    *name = wanted;
+                }
+                missions.draft_new(event);
+                missions.commit_draft();
+                panel.reset_draft();
+            }
             Action::Delete => missions.delete_draft(),
-            Action::Candidate(candidate) => {
-                let event = Event {
-                    id: EventId::new(),
-                    author: missions.author(),
-                    craft,
-                    time: candidate.depart,
-                    kind: candidate.departure_impulse(),
-                };
-                missions.draft_new(event);
-            }
-            Action::Plan(planned) => {
-                let event = new_impulse(&missions, craft, planned.time, planned.delta_v, planned.frame);
-                missions.draft_new(event);
-            }
         }
     }
-}
-
-fn node_editor(
-    ui: &mut egui::Ui,
-    actions: &mut Vec<Action>,
-    track: &Track,
-    draft: &Event,
-    mode: crate::gui::planetarium::MissionClockMode,
-) {
-    let basis = track
-        .local_state_before(draft.time)
-        .and_then(|(position, velocity)| burn::orbital_basis(position, velocity));
-    let delta_v = basis.and_then(|basis| orbital_delta_v(&draft.kind, basis));
-
-    egui::Grid::new("maneuver_node").num_columns(2).show(ui, |ui| {
-        if let Some(delta_v) = delta_v {
-            let mut wanted = delta_v;
-            for axis in 0..3 {
-                ui.colored_label(AXIS_COLORS[axis], AXIS_NAMES[axis]);
-                ui.add(egui::DragValue::new(&mut wanted[axis]).speed(0.1).suffix(" m/s"));
-                ui.end_row();
-            }
-            ui.label("Total");
-            ui.label(format!("{:.1} m/s", wanted.length()));
-            ui.end_row();
-            if wanted != delta_v {
-                actions.push(Action::DeltaV(wanted));
-            }
-        }
-
-        ui.label("Time");
-        ui.label(format_sim_time_for_mode(mode, draft.time));
-        ui.end_row();
-        if let Some(start) = track.start() {
-            let mut after_start = (draft.time - start).to_seconds();
-            let before = after_start;
-            ui.label("After start");
-            ui.add(egui::DragValue::new(&mut after_start).speed(1.0).range(0.0..=f64::MAX).suffix(" s"));
-            ui.end_row();
-            if after_start != before {
-                actions.push(Action::Time(start + TimeDelta::from_seconds(after_start)));
-            }
-        }
-    });
-
-    ui.horizontal(|ui| {
-        if ui.button("Done").clicked() {
-            actions.push(Action::Done);
-        }
-        if ui.button("Delete").clicked() {
-            actions.push(Action::Delete);
-        }
-    });
 }
 
 #[cfg(test)]
@@ -687,8 +665,8 @@ mod tests {
             target: Some(install::body_name(station)),
             ..Default::default()
         };
-        let node = planner::plan(&panel, &system, &missions.tracks()[&ship], Instant::J2000, None)
-            .expect("the planes cross");
+        let base = planner::Base::for_draft(&missions.tracks()[&ship], Instant::J2000);
+        let node = planner::plan(&panel, &system, &base, None).expect("the planes cross");
         let after = node.time + TimeDelta::from_seconds(60.0);
         missions.draft_new(new_impulse(&missions, ship, node.time, node.delta_v, node.frame));
         missions.commit_draft();

@@ -128,6 +128,39 @@ impl EventKind {
     }
 }
 
+/// The planner settings an impulse was made from, kept so an editor can show them again.
+/// They are a record: changing the events before the impulse does not work it out again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub enum Goal {
+    Circularize { at: BurnPlace },
+    /// Altitudes are meters above the primary's surface.
+    Apoapsis { at: BurnPlace, altitude_m: f64 },
+    Periapsis { at: BurnPlace, altitude_m: f64 },
+    /// Turn the plane about the craft's position. With `opposite_altitude_m` the burn point
+    /// also becomes an apsis with the far side at that altitude.
+    Plane { at: PlanePlace, angle_deg: f64, opposite_altitude_m: Option<f64> },
+    /// The targets are body names.
+    Transfer { target: String },
+    MatchVelocity { target: String },
+    MatchPlane { target: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BurnPlace {
+    Periapsis,
+    Apoapsis,
+    /// At a time that was given.
+    Time,
+}
+
+/// The nodes are the crossings of the primary's equator.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanePlace {
+    AscendingNode,
+    DescendingNode,
+    Time,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum EventKind {
     /// A craft appears in orbit. Stands in for a launch from the surface.
@@ -145,6 +178,12 @@ pub enum EventKind {
         frame: BurnFrame,
         /// With a value, mass falls by the rocket equation. Without one it is unchanged.
         exhaust_velocity_m_s: Option<f64>,
+        /// What a planner was asked for when it chose this impulse. Replay ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Goal>,
+        /// A name given by hand. Without one an editor shows a default it does not store.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Constant thrust for a duration.
     Burn {

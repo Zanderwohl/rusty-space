@@ -168,8 +168,6 @@ mod tests {
         (log, craft)
     }
 
-    /// The body must be where its track is, through coasts and the burn, and nowhere
-    /// outside the craft's span.
     #[test]
     fn a_craft_is_read_back_from_its_bodys_name() {
         let craft = CraftId::from_u128(77);
@@ -178,6 +176,8 @@ mod tests {
         assert_eq!(craft_of("craft:not an id"), None);
     }
 
+    /// The body must be where its track is, through coasts and the burn, and nowhere
+    /// outside the craft's span.
     #[test]
     fn a_craft_body_follows_its_track_and_its_lifetime() {
         let mut system = earth_system();

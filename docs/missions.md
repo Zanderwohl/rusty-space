@@ -217,29 +217,54 @@ adding one of each per frame.
   with the square of the pull, and pulling the node itself slides it along the path. The
   axes are those of `BurnFrame::Orbital` just before the impulse. The handles are under the
   egui windows, so a window over the node takes the pointer.
-- **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
-  selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
+- **Window.** With a craft selected, the Maneuver window lists "Draft" and then the craft's
+  impulses. The Draft is a node being planned: it is in no log and no track until "Save"
+  adds it, after which the window starts a fresh Draft. "Clear" resets the Draft. With an
+  impulse selected, edits go to the tracks as they are made, "Save" finishes them and
+  returns to the Draft, and "Delete" removes the impulse. Choosing another row keeps the
+  edits to the one left. The planner code is `windows/maneuver/planner.rs`.
+- **Operations.** A dropdown sets how the impulse is chosen. "Custom", the first and the
+  default, sets it by hand. The others work it out with `em_sim::flight::maneuver`:
   circularize, set the apoapsis or periapsis altitude, change the plane, transfer to
-  another body about the same primary, match velocity with one, or match its plane. Each
-  adds one node. The three with a target show its name and "Pick in view", which makes the
-  next body selected the target and keeps the craft selected, whether it is selected in the
-  view or on the timeline. A body the craft cannot transfer to is ignored and picking goes
-  on. There is no list of targets, because a system may hold hundreds of craft. The planner
-  code is `windows/maneuver/planner.rs`.
+  another body about the same primary, match velocity with one, or match its plane. Under
+  every operation the window shows the impulse's prograde, normal and radial components,
+  its total, its time and how long until then, and what the operation changes: both apsides
+  after an apsis change (`shape_after`), the inclination to the primary's equator after a
+  plane change, with the apsides when "Opposite altitude" is set, the angle turned for
+  Match plane, and the distance at the closest approach for Match velocity. Custom shows
+  apsides and inclination. Editing a component by hand switches the operation to Custom
+  and keeps the numbers. The Draft's impulse is worked out again every frame, so it follows
+  the clock; with no solution the window says so and "Save" is disabled.
+- **Settings kept on the impulse.** A saved impulse carries the operation and settings it
+  was made from, as `em_mission::Goal` on `EventKind::Impulse`, and selecting it shows them
+  again. Replay ignores the record. Changing a setting of a selected impulse works the
+  impulse out again against the track as it would be without it, and "at periapsis", "at
+  apoapsis" and the node places mean the passage nearest the impulse, wherever the clock
+  is. Changing an earlier event does not work a later impulse out again. Moving the node
+  or its handles in the view makes the impulse Custom and drops the record. A selected
+  transfer shows its target and keeps its impulse: candidates are searched for the Draft
+  only.
+- **Names.** An impulse has an optional name, `name` on `EventKind::Impulse`, edited in the
+  "Name" box above its time and shown in the list before its time. Until one is typed the
+  box and the list show a default that is not stored: "Maneuver" and the impulse's number
+  among the craft's for Custom, and the operation's name for the others, such as "Change
+  Apoapsis". A typed name is stored when the impulse is saved, and an emptied box goes back
+  to the default.
+- **Targets.** The three operations with a target show its name and "Pick in view", which
+  makes the next body selected the target and keeps the craft selected, whether it is
+  selected in the view or on the timeline. A body the craft cannot transfer to is ignored
+  and picking goes on. There is no list of targets, because a system may hold hundreds of
+  craft. A body picked on the timeline or in a list is the selection for one frame before
+  the craft is selected again.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
-  the next apoapsis, or "At time". "At time" is the clock's time until a time is set, as a
-  Julian day or as seconds after the craft's start; "Now" goes back to the clock. A time
-  before the craft's start is moved to the start. Circularizing leaves a circle at the
-  altitude the craft has at the burn, which the window shows beside the place. An apsis
-  change away from an apsis burns along the direction of motion (`set_apsis`), which keeps
-  the flight path angle `gamma`. So an apoapsis has to be at or above the craft, and a
-  periapsis below `r cos(gamma)`; anything else has no solution.
-- **Preview.** Every operation but the transfer shows the node it would make before
-  "Create node" makes it: its time, how long until then, its ΔV, and what it changes. An
-  apsis change shows both apsides after the burn (`shape_after`), a plane change the
-  inclination to the primary's equator, and the apsides too when "Opposite altitude" is set,
-  Match plane the angle turned, and Match velocity the distance at the closest approach.
-  With no solution the window says so and "Create node" is disabled.
+  the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
+  time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to
+  the clock. For a selected impulse it is the impulse's time, and "Now" moves it to the
+  clock. A time before the craft's start is moved to the start. Circularizing leaves a
+  circle at the altitude the craft has at the burn, which the window shows beside the
+  place. An apsis change away from an apsis burns along the direction of motion
+  (`set_apsis`), which keeps the flight path angle `gamma`. So an apoapsis has to be at or
+  above the craft, and a periapsis below `r cos(gamma)`; anything else has no solution.
 - **Plane changes.** "Change plane" turns the orbit's plane about the craft's position by
   an angle, at the next ascending or descending node on the primary's equator, or at the
   clock's time ("At time"). A positive angle tilts the direction of motion toward the orbit normal, which
@@ -256,7 +281,8 @@ adding one of each per frame.
   `next_plane_crossing` in `em_sim::flight::maneuver`.
 - **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`)
   in a table: time to the maneuver, ΔV, "Miss" (the distance at the closest approach),
-  "Rel V" (the relative speed there), total, and an "Add" button that adds the node. Total
+  "Rel V" (the relative speed there), total, and a "Use" button that makes that candidate
+  the Draft's impulse. A candidate whose departure the clock has passed is not listed. Total
   is the ΔV plus the relative speed. Each numeric column has one unit and
   one decimal, right-aligned in a fixed-width font so the decimal points line up. A dropdown
   above the table orders it by any of the five columns, time first by default. The window
@@ -287,13 +313,12 @@ adding one of each per frame.
   `presentation/approach.rs`.
 - **Refused impulses.** The list is read from the log, so an impulse that did not apply is
   listed in red and can be selected, moved or deleted. A node is added only on a coast leg,
-  and a new node with no change of velocity is dropped when the edit finishes.
+  and the Draft cannot be saved with no change of velocity.
 
 | Input | Effect |
 |---|---|
-| `N` | Add a node for the selected craft at the clock. |
 | Click an impulse mark on the timeline | Edit that impulse. |
-| `Enter` | Finish the edit. |
+| `Enter` | Save the selected impulse. |
 | `Delete` | Remove the impulse. |
 
 **Persistence.** Migration 9 adds two tables to the `.em` SQLite file. `mission_events`

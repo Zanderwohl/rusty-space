@@ -133,6 +133,8 @@ fn lunar_orbit_insertion(
             delta_v: DVec3::X * prograde,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
+            goal: None,
+        name: None,
         }));
     }
     impulses

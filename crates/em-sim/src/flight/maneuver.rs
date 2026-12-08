@@ -177,37 +177,53 @@ fn turned(
     }
 }
 
-/// When `path` next passes through the plane through its primary with unit `normal`, on the
-/// leg it is on at `from`, and whether it is going toward the side `normal` points to.
-/// `ascending` asks for one direction only.
+/// When `path` next passes through the plane through its primary with unit `normal`, at or
+/// after `from`, and whether it is going toward the side `normal` points to. `ascending`
+/// asks for one direction only.
 ///
-/// One revolution is searched, or an open leg to its end.
+/// Each coast from `from` on is searched for one revolution, or to its end, or for
+/// [`OPEN_CROSSING_SPAN_SECONDS`] when it has neither.
 pub fn next_plane_crossing(
     path: &Path,
     from: Instant,
     normal: DVec3,
     ascending: Option<bool>,
 ) -> Option<(Instant, bool)> {
-    const SAMPLES: usize = 256;
-    let leg = path.leg_at(from)?;
-    let span = match (leg.period(), leg.end) {
-        (Some(period), Some(end)) => period.to_seconds().min((end - from).to_seconds()),
-        (Some(period), None) => period.to_seconds(),
-        (None, Some(end)) => (end - from).to_seconds(),
-        (None, None) => return None,
+    path.leg_at(from)?;
+    path.legs
+        .iter()
+        .filter(|leg| leg.end.is_none_or(|end| end > from))
+        .find_map(|leg| crossing_on(leg, from.max(leg.start), normal, ascending))
+}
+
+pub const OPEN_CROSSING_SPAN_SECONDS: f64 = 30.0 * 86_400.0;
+const CROSSING_SAMPLES: usize = 256;
+
+fn crossing_on(leg: &Leg, from: Instant, normal: DVec3, ascending: Option<bool>) -> Option<(Instant, bool)> {
+    let Motion::Coast { arc, mu } = &leg.motion else { return None };
+    let to_end = leg.end.map(|end| (end - from).to_seconds());
+    let period = (!arc.is_open()).then(|| arc.period(*mu).to_seconds());
+    let span = match (period, to_end) {
+        (Some(period), Some(to_end)) => period.min(to_end),
+        (Some(span), None) | (None, Some(span)) => span,
+        (None, None) => OPEN_CROSSING_SPAN_SECONDS,
     };
     let height = |seconds: f64| {
         let time = from + TimeDelta::from_seconds(seconds);
         leg.local_state_at(time).map(|(position, _)| position.dot(normal))
     };
-    let step = span / SAMPLES as f64;
-    let mut before = height(0.0)?;
-    for i in 1..=SAMPLES {
-        let after = height(i as f64 * step)?;
-        let rising = before < 0.0 && after >= 0.0;
-        let falling = before > 0.0 && after <= 0.0;
+    let offsets = sample_offsets(period.map(|period| (period, arc.eccentricity(), arc.time_at_periapsis_passage(*mu))), from, span);
+    let mut before = height(offsets[0])?;
+    for pair in offsets.windows(2) {
+        let after = height(pair[1])?;
+        let rising = before <= 0.0 && after > 0.0;
+        let falling = before >= 0.0 && after < 0.0;
         if (rising || falling) && ascending.is_none_or(|wanted| wanted == rising) {
-            let (mut low, mut high) = ((i - 1) as f64 * step, i as f64 * step);
+            // On the plane already.
+            if before == 0.0 {
+                return Some((from + TimeDelta::from_seconds(pair[0]), rising));
+            }
+            let (mut low, mut high) = (pair[0], pair[1]);
             for _ in 0..60 {
                 let mid = 0.5 * (low + high);
                 if (height(mid)? < 0.0) == (before < 0.0) {
@@ -216,12 +232,34 @@ pub fn next_plane_crossing(
                     high = mid;
                 }
             }
-            let time = from + TimeDelta::from_seconds(0.5 * (low + high));
-            return Some((time, rising));
+            return Some((from + TimeDelta::from_seconds(0.5 * (low + high)), rising));
         }
         before = after;
     }
     None
+}
+
+/// Seconds after `from` to sample, in order, from 0 to `span`. A closed orbit, given as its
+/// period, eccentricity and a periapsis passage, is sampled evenly in eccentric anomaly:
+/// even steps of time would pass over both crossings of a very eccentric orbit when they
+/// are near its periapsis.
+fn sample_offsets(closed: Option<(f64, f64, Instant)>, from: Instant, span: f64) -> Vec<f64> {
+    let count = CROSSING_SAMPLES as f64;
+    let Some((period, eccentricity, periapsis)) = closed else {
+        return (0..=CROSSING_SAMPLES).map(|i| span * i as f64 / count).collect();
+    };
+    let since_periapsis = (from - periapsis).to_seconds();
+    let mut offsets: Vec<f64> = (0..CROSSING_SAMPLES)
+        .map(|i| {
+            let anomaly = std::f64::consts::TAU * i as f64 / count;
+            let after_periapsis = period * (anomaly - eccentricity * anomaly.sin()) / std::f64::consts::TAU;
+            (after_periapsis - since_periapsis).rem_euclid(period)
+        })
+        .filter(|offset| *offset > 0.0 && *offset < span)
+        .collect();
+    offsets.extend([0.0, span]);
+    offsets.sort_by(f64::total_cmp);
+    offsets
 }
 
 /// Position and velocity relative to the primary at `at`, and the primary's mu.
@@ -406,6 +444,78 @@ mod tests {
         assert!((tilt - 4.0).abs() < 1e-6, "{tilt}");
         let (periapsis, apoapsis) = last_arc(&flight);
         assert!((periapsis - 7.0e6).abs() < 1.0 && (apoapsis - 30.0e6).abs() < 1.0, "{periapsis} {apoapsis}");
+    }
+
+    /// At periapsis the craft is on +X moving along +Y, with the orbit normal +Z. A positive
+    /// angle burns toward the normal and tips the new normal toward -Y.
+    #[test]
+    fn a_positive_plane_change_tilts_the_motion_toward_the_normal() {
+        let system = system();
+        let options = Options::default();
+        let mut flight = ellipse(&system);
+        let delta_v = change_plane(flight.path(), Instant::J2000, 10.0_f64.to_radians(), None).unwrap();
+        assert!(delta_v.y > 0.0, "{delta_v:?}");
+        flight.impulse(&system, &options, Instant::J2000, delta_v, BurnFrame::Orbital, None, None).unwrap();
+        let normal = last_normal(&flight, Instant::J2000);
+        assert!(normal.y < 0.0 && normal.z > 0.0, "{normal:?}");
+    }
+
+    /// Away from the apsides, the far side is where the orbit is half a turn on.
+    #[test]
+    fn the_opposite_radius_is_the_orbit_half_a_turn_on() {
+        let system = system();
+        let flight = ellipse(&system);
+        let path = flight.path();
+        let at = Instant::J2000 + TimeDelta::from_seconds(3_000.0);
+        let (here, _) = path.local_state_at(at).unwrap();
+        let period = path.legs[0].period().unwrap().to_seconds();
+        let opposite = (0..200_000)
+            .map(|i| path.local_state_at(at + TimeDelta::from_seconds(period * f64::from(i) / 200_000.0)).unwrap().0)
+            .min_by(|a, b| a.normalize().dot(here.normalize()).total_cmp(&b.normalize().dot(here.normalize())))
+            .unwrap();
+        let found = opposite_radius(path, at).unwrap();
+        assert!((found - opposite.length()).abs() < 1e-3 * found, "{found} {}", opposite.length());
+    }
+
+    /// Eccentricity 0.99, with both crossings within 20 minutes of periapsis in a period of
+    /// 67 days. Samples even in time would step over the pair.
+    #[test]
+    fn both_plane_crossings_near_a_fast_periapsis_are_found() {
+        let system = system();
+        let (rp, ra) = (7.0e6, 7.0e6 * 199.0);
+        let speed = (2.0 * MU * ra / (rp * (rp + ra))).sqrt();
+        let earth = system.by_name("Earth").unwrap();
+        let flight =
+            Flight::deploy(&system, earth, DVec3::X * rp, DVec3::Y * speed, 1000.0, Instant::J2000, None).unwrap();
+        let path = flight.path();
+        let period = path.legs[0].period().unwrap();
+        let tilt = 20.0_f64.to_radians();
+        let normal = DVec3::new(tilt.sin(), 0.0, tilt.cos());
+        let from = Instant::J2000 + period - TimeDelta::from_seconds(5_000.0);
+        for ascending in [true, false] {
+            let (at, rising) = next_plane_crossing(path, from, normal, Some(ascending)).unwrap();
+            assert_eq!(rising, ascending);
+            assert!((at - from).to_seconds() < 10_000.0, "{ascending} {}", (at - from).to_seconds());
+            let (position, _) = path.local_state_at(at).unwrap();
+            assert!(position.x.abs() < 1.0, "{position:?}");
+        }
+    }
+
+    /// A crossing past the end of the leg the craft is on is found on the leg after it.
+    #[test]
+    fn a_plane_crossing_is_found_past_a_later_impulse() {
+        let system = system();
+        let options = Options::default();
+        let mut flight = ellipse(&system);
+        let tilt = 20.0_f64.to_radians();
+        let normal = DVec3::new(tilt.sin(), 0.0, tilt.cos());
+        let (first, _) = next_plane_crossing(flight.path(), Instant::J2000, normal, None).unwrap();
+        let before = Instant::J2000 + (first - Instant::J2000) * 0.5;
+        flight.impulse(&system, &options, before, DVec3::X * 50.0, BurnFrame::Orbital, None, None).unwrap();
+        let (at, _) = next_plane_crossing(flight.path(), Instant::J2000, normal, None).unwrap();
+        assert!(at > before);
+        let (position, _) = flight.path().local_state_at(at).unwrap();
+        assert!(position.dot(normal).abs() < 1e-3, "{position:?}");
     }
 
     /// A plane tilted 20 degrees about the Y axis. The ellipse meets it on the Y axis, going

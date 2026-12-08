@@ -41,6 +41,8 @@ impl Transfer {
             delta_v: self.departure_delta_v,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: None,
+            goal: None,
+        name: None,
         }
     }
 
@@ -49,6 +51,8 @@ impl Transfer {
             delta_v: -self.arrival_velocity,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: None,
+            goal: None,
+        name: None,
         }
     }
 }
@@ -207,15 +211,18 @@ pub fn closest_approach(
         .find(|keyframe| matches!(keyframe.kind, KeyframeKind::Impulse | KeyframeKind::BurnEnd))
         .map(|keyframe| keyframe.time);
     let from = [track.start(), last_impulse, Some(now)].into_iter().flatten().fold(now, Instant::max);
+    let periods: Vec<f64> = [track.legs.last().and_then(|leg| leg.period()), target.period_at(from)]
+        .into_iter()
+        .flatten()
+        .map(|period| period.to_seconds())
+        .collect();
     let until = match track.end {
         Some(end) => end,
         None => {
-            let revolution = [track.legs.last()?.period(), target.period_at(from)]
-                .into_iter()
-                .flatten()
-                .map(|period| 2.0 * period.to_seconds())
-                .fold(None, |longest: Option<f64>, seconds| Some(longest.map_or(seconds, |l| l.max(seconds))));
-            from + TimeDelta::from_seconds(revolution.unwrap_or(OPEN_APPROACH_SPAN_SECONDS))
+            let longest = periods.iter().copied().fold(None, |longest: Option<f64>, seconds| {
+                Some(longest.map_or(seconds, |l| l.max(seconds)))
+            });
+            from + TimeDelta::from_seconds(longest.map_or(OPEN_APPROACH_SPAN_SECONDS, |period| 2.0 * period))
         }
     };
     let span = (until - from).to_seconds();
@@ -235,8 +242,12 @@ pub fn closest_approach(
     };
     let distance = |seconds: f64| apart(seconds).map_or(f64::INFINITY, |approach| approach.distance);
 
-    let step = span / APPROACH_SAMPLES as f64;
-    let nearest = (0..=APPROACH_SAMPLES)
+    // Dense enough for the faster of the two: a craft in low orbit passes a moon's distance
+    // many times in one revolution of the moon.
+    let shortest = periods.iter().copied().fold(f64::INFINITY, f64::min);
+    let samples = ((span / (shortest / 32.0)).ceil() as usize).clamp(APPROACH_SAMPLES, APPROACH_SAMPLES_MOST);
+    let step = span / samples as f64;
+    let nearest = (0..=samples)
         .map(|i| i as f64 * step)
         .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
     // Ternary search between the neighboring samples, where the distance has one minimum
@@ -250,12 +261,16 @@ pub fn closest_approach(
             low += third;
         }
     }
-    apart(0.5 * (low + high))
+    // The target may end just past the sample, where the search then has nothing to read.
+    apart(0.5 * (low + high)).or_else(|| apart(nearest))
 }
 
 /// Samples of the span [`closest_approach`] searches. At two revolutions of the slower
 /// path, each sample is under half a degree of it.
 const APPROACH_SAMPLES: usize = 2_048;
+/// More samples are taken, up to this many, until they are a 32nd of the shorter period
+/// apart.
+const APPROACH_SAMPLES_MOST: usize = 16_384;
 
 /// How far [`closest_approach`] looks along a last leg with no period.
 pub const OPEN_APPROACH_SPAN_SECONDS: f64 = 30.0 * 86_400.0;
@@ -276,7 +291,7 @@ pub struct Candidate {
 
 impl Candidate {
     pub fn departure_impulse(&self) -> EventKind {
-        EventKind::Impulse { delta_v: self.delta_v, frame: BurnFrame::Inertial, exhaust_velocity_m_s: None }
+        EventKind::Impulse { delta_v: self.delta_v, frame: BurnFrame::Inertial, exhaust_velocity_m_s: None, goal: None, name: None }
     }
 }
 
@@ -292,8 +307,8 @@ pub struct Limits {
 /// With no distance limit, a half-ellipse counts when it misses by less than this share of
 /// the target's distance from the primary.
 const WINDOW_MISS: f64 = 0.05;
-/// Departure times tried, at most. They are a 32nd of the craft's period apart, or further
-/// when the span is long.
+/// Departure times tried, at most. They are a 32nd of the craft's period apart, or of the
+/// synodic period when that is shorter, or further when the span is long.
 const WINDOW_SAMPLES: usize = 4_096;
 /// With no time limit and a target with no period, the craft's revolutions searched.
 const WINDOW_REVOLUTIONS: f64 = 8.0;
@@ -381,7 +396,10 @@ pub fn candidates(
                 .map_or(WINDOW_REVOLUTIONS * revolution, |synodic| 2.0 * synodic)
                 .min(WINDOW_REVOLUTIONS_MOST * revolution),
         };
-        let step = (revolution / 32.0).max(span / WINDOW_SAMPLES as f64);
+        // The phase goes around once a synodic period, which is shorter than the craft's
+        // revolution when the target is the faster of the two.
+        let turn = synodic.map_or(revolution, |synodic| synodic.min(revolution));
+        let step = (turn / 32.0).max(span / WINDOW_SAMPLES as f64);
         let miss = |seconds: f64| {
             half_ellipse(from + TimeDelta::from_seconds(seconds)).map_or(f64::INFINITY, |c| c.approach)
         };
@@ -424,25 +442,32 @@ pub fn candidates(
         let limit = limits.arrive_within.map_or(f64::INFINITY, |limit| limit.to_seconds());
         let flights = ((0.5 * hohmann).min(0.5 * limit), (1.5 * hohmann).min(limit));
         let departures = revolution.unwrap_or(hohmann).min(limit - flights.0).max(0.0);
-        let exact = cheapest(
+        // The limits pick among the grid's cells. Applied to its minimum instead, a time
+        // limit would discard the cheapest transfer and leave none.
+        let exact = grid(
             system,
             track,
             target,
             (from, from + TimeDelta::from_seconds(departures)),
             (TimeDelta::from_seconds(flights.0), TimeDelta::from_seconds(flights.1)),
             (32, 32),
-        );
-        found.extend(
-            exact
-                .map(|transfer| Candidate {
-                    depart: transfer.depart,
-                    arrive: transfer.arrive,
-                    delta_v: transfer.departure_delta_v,
-                    approach: 0.0,
-                    relative_speed: transfer.arrival_velocity.length(),
-                })
-                .filter(within),
-        );
+        )
+        .into_iter()
+        .flatten()
+        // A departure after the craft has left this primary is about another body.
+        .filter(|transfer| track.leg_at(transfer.depart).is_some_and(|at| at.primary == leg.primary))
+        .map(|transfer| Candidate {
+            depart: transfer.depart,
+            arrive: transfer.arrive,
+            delta_v: transfer.departure_delta_v,
+            approach: 0.0,
+            relative_speed: transfer.arrival_velocity.length(),
+        })
+        .filter(within)
+        .min_by(|a, b| {
+            (a.delta_v.length() + a.relative_speed).total_cmp(&(b.delta_v.length() + b.relative_speed))
+        });
+        found.extend(exact);
     }
     found.sort_by(|a, b| a.depart.cmp(&b.depart));
     found
