@@ -1,0 +1,518 @@
+//! Craft tracks: the legs a craft flies, where it would have gone, and where it is now.
+//!
+//! A track crosses frames, so one picture needs one frame to hold it. That frame is the
+//! track's reference body: the nearest body every leg's primary descends from. A leg about
+//! the reference is drawn as it is. A leg about some other body is drawn about where that
+//! body sits, relative to the reference, at the instant of the leg nearest the clock. So a
+//! leg in flight is drawn about its primary now and the craft sits on it; a leg still to
+//! come is drawn where its primary will be when the craft arrives, and joins the leg
+//! before it; a leg already flown joins the leg after it.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::prelude::*;
+use bevy::render::view::ColorGrading;
+use bevy_egui::{EguiContexts, egui};
+use bevy_mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use em_foundations::time::{Instant, TimeDelta};
+use em_mission::{KeyframeKind, Leg, Motion, Track};
+use em_sim::id::{BodyId, BodyIndex};
+use em_sim::system::System;
+use em_sim::{influence, propagate};
+use bevy::math::DVec3;
+
+use crate::body::universe::save::ViewSettings;
+use crate::camera::{Freecam, PlanetariumCamera};
+use crate::gui::settings::Settings;
+use crate::missions::{MissionView, Missions};
+use crate::sim::SimTime;
+use crate::sim::world::SimSystem;
+
+use super::render_space::ToRender;
+use super::trajectory_material::{TRAJECTORY_BASE_TUBE_RADIUS, TrajectoryMaterial};
+
+const TUBE_SIDES: usize = 3;
+
+/// Samples laid evenly in time before refinement.
+const BASE_SAMPLES: usize = 96;
+
+/// A bend sharper than this between neighboring samples, radians, gets a sample added
+/// either side. Even spacing in time is sparse round a periapsis, where the path turns
+/// fastest.
+const MAX_BEND: f64 = 0.08;
+const REFINE_PASSES: usize = 5;
+const MAX_SAMPLES: usize = 4096;
+
+const ACTUAL_BRIGHTNESS: f32 = 1.0;
+const WOULD_BE_BRIGHTNESS: f32 = 0.1;
+
+/// An open arc with nothing to end it is drawn out to this multiple of its starting radius.
+const OPEN_ARC_REACH: f64 = 4.0;
+
+/// One drawn stretch of a track.
+#[derive(Component)]
+pub struct TrackLeg {
+    primary: BodyId,
+    reference: BodyId,
+    /// The clock is clamped to this span to pick the instant the primary is placed at.
+    anchor: (Instant, Option<Instant>),
+    would_be: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct TrackMeshes {
+    actual: Handle<TrajectoryMaterial>,
+    would_be: Handle<TrajectoryMaterial>,
+    /// Compile count and view scale the meshes were baked at.
+    built: Option<(u64, f64)>,
+}
+
+/// Rebake every leg when the tracks or the view scale change.
+pub fn rebuild_track_legs(
+    mut commands: Commands,
+    missions: Res<Missions>,
+    system: Res<SimSystem>,
+    view_settings: Res<ViewSettings>,
+    mut state: ResMut<TrackMeshes>,
+    existing: Query<Entity, With<TrackLeg>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<TrajectoryMaterial>>,
+) {
+    let scale = view_settings.distance_factor();
+    let key = (missions.compiles(), scale);
+    if state.built == Some(key) {
+        return;
+    }
+    state.built = Some(key);
+
+    if state.actual == Handle::default() {
+        let material = |brightness| TrajectoryMaterial {
+            base_color: LinearRgba::new(1.0, 0.55, 0.12, 1.0),
+            front: brightness,
+            back: brightness,
+            distance_dim: 1.0,
+            ..Default::default()
+        };
+        state.actual = materials.add(material(ACTUAL_BRIGHTNESS));
+        state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS));
+    }
+
+    for entity in &existing {
+        commands.entity(entity).despawn();
+    }
+
+    for track in missions.tracks().values() {
+        let Some(reference) = reference_body(&system.0, track) else { continue };
+        for (index, leg) in track.legs.iter().enumerate() {
+            let mut spawn = |points: Vec<DVec3>, would_be: bool| {
+                if points.len() < 2 {
+                    return;
+                }
+                let points: Vec<Vec3> =
+                    points.iter().map(|p| p.to_render_scaled_f32(scale)).collect();
+                commands.spawn((
+                    Mesh3d(meshes.add(tube(&points))),
+                    MeshMaterial3d(if would_be { state.would_be.clone() } else { state.actual.clone() }),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    // Baked about the primary and moved by transform.
+                    NoFrustumCulling,
+                    TrackLeg {
+                        primary: leg.primary,
+                        reference,
+                        anchor: (leg.start, leg.end),
+                        would_be,
+                    },
+                ));
+            };
+
+            let (from, to) = flown_span(&system.0, leg);
+            spawn(sample(leg, from, to), false);
+            if let Some((from, to)) = would_be_span(&system.0, track, index) {
+                spawn(sample(leg, from, to), true);
+            }
+        }
+    }
+}
+
+/// Move each leg to where its primary is drawn this frame.
+pub fn place_track_legs(
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
+    view: Res<MissionView>,
+    view_settings: Res<ViewSettings>,
+    camera: Query<&Freecam, With<PlanetariumCamera>>,
+    mut legs: Query<(&TrackLeg, &mut Transform, &mut Visibility)>,
+) {
+    let Ok(freecam) = camera.single() else { return };
+    let scale = view_settings.distance_factor();
+    let now = sim_time.time;
+
+    for (leg, mut transform, mut visibility) in legs.iter_mut() {
+        let origin = (!leg.would_be || view.show_would_be)
+            .then(|| leg_origin(&system.0, leg, now))
+            .flatten();
+        let Some(origin) = origin else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        transform.translation = origin.to_render_relative(scale, freecam.bevy_pos);
+        *visibility = Visibility::Visible;
+    }
+}
+
+/// Follow the camera exposure and glow setting, as the body trajectories do.
+pub fn sync_track_materials(
+    settings: Res<Settings>,
+    color_grading: Single<&ColorGrading>,
+    state: Res<TrackMeshes>,
+    mut materials: ResMut<Assets<TrajectoryMaterial>>,
+) {
+    let exposure = color_grading.global.exposure;
+    let glow_gain = settings.display.glow.brightness_multiplier();
+    for handle in [&state.actual, &state.would_be] {
+        let stale = materials
+            .get(handle)
+            .is_some_and(|m| m.exposure != exposure || m.glow_gain != glow_gain);
+        if stale && let Some(mut material) = materials.get_mut(handle) {
+            material.exposure = exposure;
+            material.glow_gain = glow_gain;
+        }
+    }
+}
+
+/// Mark and name each craft that exists at the clock's instant.
+pub fn draw_craft_markers(
+    missions: Res<Missions>,
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
+    view_settings: Res<ViewSettings>,
+    mut contexts: EguiContexts,
+    cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let Ok((camera, camera_transform, freecam)) = cameras.single() else { return };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Background,
+        egui::Id::new("craft_markers"),
+    ));
+    let scale = view_settings.distance_factor();
+    let color = egui::Color32::from_rgb(255, 170, 70);
+    // The camera's `GlobalTransform` is a frame stale until `PostUpdate`.
+    let camera_global = GlobalTransform::from(*camera_transform);
+
+    for track in missions.tracks().values() {
+        let Some((position, _)) = track.state_at(&system.0, sim_time.time) else { continue };
+        let world = position.to_render_relative(scale, freecam.bevy_pos);
+        let Ok(screen) = camera.world_to_viewport(&camera_global, world) else { continue };
+        let center = egui::pos2(screen.x, screen.y);
+        const HALF: f32 = 5.0;
+        painter.add(egui::Shape::closed_line(
+            vec![
+                center + egui::vec2(0.0, -HALF),
+                center + egui::vec2(HALF, 0.0),
+                center + egui::vec2(0.0, HALF),
+                center + egui::vec2(-HALF, 0.0),
+            ],
+            egui::Stroke::new(1.5, color),
+        ));
+        painter.text(
+            center + egui::vec2(0.0, -HALF - 3.0),
+            egui::Align2::CENTER_BOTTOM,
+            &track.name,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+    }
+}
+
+fn leg_origin(system: &System, leg: &TrackLeg, now: Instant) -> Option<DVec3> {
+    let reference = system.index_of(leg.reference)?;
+    let reference_now = system.position(reference);
+    if leg.primary == leg.reference {
+        return Some(reference_now);
+    }
+    let primary = system.index_of(leg.primary)?;
+    let (start, end) = leg.anchor;
+    let anchor = end.map_or(now, |end| now.min(end)).max(start);
+    let (primary_then, _) = propagate::state_at(system, primary, anchor)?;
+    let (reference_then, _) = propagate::state_at(system, reference, anchor)?;
+    Some(reference_now + primary_then - reference_then)
+}
+
+/// The nearest body every leg's primary is, or descends from.
+fn reference_body(system: &System, track: &Track) -> Option<BodyId> {
+    let lineage = |id: BodyId| -> Option<Vec<BodyIndex>> {
+        let mut chain = vec![system.index_of(id)?];
+        while let Some(parent) = system.parent(*chain.last()?) {
+            chain.push(parent);
+        }
+        chain.reverse();
+        Some(chain)
+    };
+    let mut shared = lineage(track.legs.first()?.primary)?;
+    for leg in &track.legs[1..] {
+        let other = lineage(leg.primary)?;
+        let agree = shared.iter().zip(&other).take_while(|(a, b)| a == b).count();
+        shared.truncate(agree);
+    }
+    shared.last().map(|&index| system.id(index))
+}
+
+/// The stretch of a leg the craft flies, cut to one revolution: past that a closed coast
+/// retraces itself.
+fn flown_span(system: &System, leg: &Leg) -> (Instant, Instant) {
+    let to = match (&leg.motion, leg.end, leg.period()) {
+        (Motion::Burn(table), _, _) => table.end(),
+        (_, Some(end), Some(period)) => end.min(leg.start + period),
+        (_, Some(end), None) => end,
+        (_, None, Some(period)) => leg.start + period,
+        (_, None, None) => open_reach(system, leg, leg.start),
+    };
+    (leg.start, to)
+}
+
+/// Where the craft would have gone past the end of leg `index`, for a leg ended by
+/// something that changed its course. A leg that ran out the far side of a sphere, hit the
+/// ground or ended with its craft has no such path.
+fn would_be_span(system: &System, track: &Track, index: usize) -> Option<(Instant, Instant)> {
+    let leg = &track.legs[index];
+    let end = leg.end?;
+    if !matches!(leg.motion, Motion::Coast { .. }) {
+        return None;
+    }
+    let broken = track.keyframes.iter().filter(|k| k.time == end).all(|k| {
+        !matches!(
+            k.kind,
+            KeyframeKind::SoiExit(_) | KeyframeKind::Impact(_) | KeyframeKind::End | KeyframeKind::Dock
+        )
+    });
+    if !broken {
+        return None;
+    }
+    match leg.period() {
+        Some(period) => {
+            let flown = end - leg.start;
+            // Nothing left to show once the flown part already closes the ellipse.
+            (flown < period * 0.99).then(|| (end, leg.start + period))
+        }
+        None => Some((end, open_reach(system, leg, end))),
+    }
+}
+
+/// When an open coast, followed from `from`, leaves its primary's sphere, or gets
+/// [`OPEN_ARC_REACH`] times as far out as it started if the primary has no sphere.
+fn open_reach(system: &System, leg: &Leg, from: Instant) -> Instant {
+    let radius_at = |time| leg.local_state_at(time).map(|(position, _)| position.length());
+    let limit = system
+        .index_of(leg.primary)
+        .and_then(|primary| influence::soi_at(system, primary, from))
+        .map(|soi| soi.bounding_radius())
+        .or_else(|| radius_at(from).map(|radius| radius * OPEN_ARC_REACH));
+    let Some(limit) = limit else { return from };
+
+    let mut span = 60.0;
+    for _ in 0..48 {
+        match radius_at(from + TimeDelta::from_seconds(span)) {
+            Some(radius) if radius < limit => span *= 2.0,
+            _ => break,
+        }
+    }
+    from + TimeDelta::from_seconds(span)
+}
+
+/// Positions about the leg's primary from `from` to `to`, meters.
+fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
+    let span = to - from;
+    if !span.is_finite() || span.to_seconds() <= 0.0 {
+        return Vec::new();
+    }
+    let at = |time: Instant| leg.local_state_at(time).map(|(p, _)| p).filter(|p| p.is_finite());
+    let mut points: Vec<(Instant, DVec3)> = (0..=BASE_SAMPLES)
+        .filter_map(|i| {
+            let time = from + span * (i as f64 / BASE_SAMPLES as f64);
+            Some((time, at(time)?))
+        })
+        .collect();
+
+    for _ in 0..REFINE_PASSES {
+        if points.len() < 3 || points.len() > MAX_SAMPLES {
+            break;
+        }
+        let mut split = vec![false; points.len() - 1];
+        for i in 1..points.len() - 1 {
+            let before = points[i].1 - points[i - 1].1;
+            let after = points[i + 1].1 - points[i].1;
+            if before.angle_between(after) > MAX_BEND {
+                split[i - 1] = true;
+                split[i] = true;
+            }
+        }
+        if !split.contains(&true) {
+            break;
+        }
+        let mut refined = Vec::with_capacity(points.len() * 2);
+        for (i, point) in points.iter().enumerate() {
+            refined.push(*point);
+            if split.get(i) == Some(&true) {
+                let time = point.0 + (points[i + 1].0 - point.0) * 0.5;
+                if let Some(position) = at(time) {
+                    refined.push((time, position));
+                }
+            }
+        }
+        points = refined;
+    }
+    points.into_iter().map(|(_, position)| position).collect()
+}
+
+/// A tube along `points` in the layout `trajectory.wgsl` expects. The shader sets the
+/// thickness by pushing each vertex along its normal from the material's base radius, so
+/// the tube is baked at that radius.
+fn tube(points: &[Vec3]) -> Mesh {
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * TUBE_SIDES);
+    let mut indices: Vec<u32> = Vec::with_capacity(points.len() * TUBE_SIDES * 6);
+
+    for (ring, center) in points.iter().enumerate() {
+        let tangent = (points[(ring + 1).min(points.len() - 1)] - points[ring.saturating_sub(1)])
+            .normalize_or_zero();
+        let across = if tangent.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let side_a = tangent.cross(across).normalize_or_zero();
+        let side_b = tangent.cross(side_a).normalize_or_zero();
+
+        for side in 0..TUBE_SIDES {
+            let (sin, cos) = (std::f32::consts::TAU * side as f32 / TUBE_SIDES as f32).sin_cos();
+            let normal = side_a * cos + side_b * sin;
+            positions.push((*center + normal * TRAJECTORY_BASE_TUBE_RADIUS).into());
+            normals.push(normal.into());
+            colors.push([1.0, 1.0, 1.0, 1.0]);
+        }
+
+        if ring + 1 < points.len() {
+            let base = (ring * TUBE_SIDES) as u32;
+            let next = base + TUBE_SIDES as u32;
+            for side in 0..TUBE_SIDES as u32 {
+                let side_next = (side + 1) % TUBE_SIDES as u32;
+                indices.extend_from_slice(&[
+                    base + side, next + side, base + side_next,
+                    base + side_next, next + side, next + side_next,
+                ]);
+            }
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, VertexAttributeValues::Float32x4(colors));
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use em_mission::{
+        AuthorId, CraftId, Event, EventId, EventKind, MissionLog, Options, OrbitElements, compile, plan,
+    };
+    use em_sim::crossing::BodyPath;
+    use em_sim::presets::soi_test;
+
+    fn seconds(s: f64) -> Instant {
+        Instant::J2000 + TimeDelta::from_seconds(s)
+    }
+
+    /// A craft parked about Earth, then sent at Luna: two Earth legs and a Luna leg.
+    fn lunar_flight() -> (System, Track) {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let craft = CraftId::new();
+        let event = |time, kind| Event { id: EventId::new(), author: AuthorId::new(), craft, time, kind };
+        let mut log = MissionLog::new();
+        log.insert(event(seconds(0.0), EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(6.771e6, 0.0),
+        }));
+        let parked = compile(&system, &log, &Options::default());
+        let luna = system.by_name("Luna").unwrap();
+        let transfer = plan::transfer(
+            &system,
+            &parked.tracks[&craft],
+            seconds(1_500.0),
+            &BodyPath::new(&system, luna),
+            seconds(1_500.0) + TimeDelta::from_days(3.0),
+        )
+        .expect("a transfer exists");
+        log.insert(event(transfer.depart, transfer.departure_impulse()));
+        let track = compile(&system, &log, &Options::default()).tracks.remove(&craft).unwrap();
+        (system, track)
+    }
+
+    fn drawn(reference: BodyId, leg: &Leg) -> TrackLeg {
+        TrackLeg { primary: leg.primary, reference, anchor: (leg.start, leg.end), would_be: false }
+    }
+
+    #[test]
+    fn a_leg_about_a_moon_joins_the_leg_before_it_until_the_craft_arrives() {
+        let (system, track) = lunar_flight();
+        let earth = system.id(system.by_name("Earth").unwrap());
+        let luna = system.id(system.by_name("Luna").unwrap());
+        assert_eq!(reference_body(&system, &track), Some(earth));
+
+        let [_, coast, approach] = &track.legs[..] else { panic!("{} legs", track.legs.len()) };
+        assert_eq!((coast.primary, approach.primary), (earth, luna));
+
+        let now = seconds(3_000.0);
+        let end_of_coast = leg_origin(&system, &drawn(earth, coast), now).unwrap()
+            + sample(coast, coast.start, coast.end.unwrap()).last().copied().unwrap();
+        let (from, to) = flown_span(&system, approach);
+        let start_of_approach = leg_origin(&system, &drawn(earth, approach), now).unwrap()
+            + sample(approach, from, to)[0];
+        // The compiler restarts a leg a second of flight past the crossing.
+        assert!((end_of_coast - start_of_approach).length() < 5_000.0,
+            "legs are {} m apart", (end_of_coast - start_of_approach).length());
+    }
+
+    #[test]
+    fn a_leg_in_flight_is_drawn_about_its_primary_now() {
+        let (mut system, track) = lunar_flight();
+        let earth = system.id(system.by_name("Earth").unwrap());
+        let approach = track.legs.last().unwrap();
+        let now = approach.start + TimeDelta::from_seconds(600.0);
+        propagate::evaluate_at(&mut system, now);
+        let origin = leg_origin(&system, &drawn(earth, approach), now).unwrap();
+        let luna = system.position(system.by_name("Luna").unwrap());
+        assert!((origin - luna).length() < 1.0);
+    }
+
+    #[test]
+    fn a_broken_orbit_shows_the_rest_of_its_revolution() {
+        let (system, track) = lunar_flight();
+        let parked = &track.legs[0];
+        let (from, to) = would_be_span(&system, &track, 0).expect("the impulse broke this orbit");
+        assert_eq!(from, parked.end.unwrap());
+        assert_eq!(to, parked.start + parked.period().unwrap());
+        // Ended by reaching Luna's sphere: shown. Ended on Luna's surface: not.
+        assert!(would_be_span(&system, &track, 1).is_some());
+        assert!(would_be_span(&system, &track, 2).is_none());
+    }
+
+    #[test]
+    fn samples_crowd_where_the_path_bends() {
+        let (system, track) = lunar_flight();
+        let coast = &track.legs[1];
+        let points = sample(coast, coast.start, coast.end.unwrap());
+        assert!(points.len() > BASE_SAMPLES + 1);
+        let bends = points.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1]));
+        let sharpest = bends.fold(0.0, f64::max);
+        assert!(sharpest <= MAX_BEND * 1.01, "a bend of {sharpest} rad is left");
+        let _ = system;
+    }
+}

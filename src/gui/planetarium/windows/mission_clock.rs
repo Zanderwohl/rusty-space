@@ -1,15 +1,15 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 
-use crate::foundations::time::Instant;
+use crate::foundations::time::{Instant, TimeDelta};
 use crate::gui::style::vfd;
 use crate::sim::SimTime;
 use crate::util::format::format_duration;
 
 const UNIX_EPOCH_AT_J2000_UTC: f64 = 946_728_000.0;
 const SIDECAR_GAP: f32 = 8.0;
-const SIDECAR_WIDTH: f32 = 150.0;
+const SIDECAR_WIDTH: f32 = 176.0;
 const SIDECAR_BUTTON_WIDTH: f32 = 26.0;
 const THROTTLE_ARROW_COUNT: usize = 8;
 const THROTTLE_ARROW_WIDTH_SCALE: f32 = 0.8;
@@ -17,6 +17,10 @@ const THROTTLE_ARROW_HEIGHT_SCALE: f32 = 0.6;
 const THROTTLE_GROUP_PAD_X: f32 = 6.0;
 const THROTTLE_MATCH_RATIO: f64 = 0.95;
 const THROTTLE_ARROWS_REGION_RATIO: f32 = 0.62;
+/// Dragging the readout one pixel moves the clock this many seconds of play at the
+/// current speed, so the scrub is as coarse as the throttle.
+const SCRUB_PLAY_SECONDS_PER_PIXEL: f64 = 0.02;
+
 
 const THROTTLE_SPEEDS: [f64; THROTTLE_ARROW_COUNT] = [
     1.0,      // 1 s/s
@@ -135,6 +139,7 @@ pub fn mission_clock_widget(
     mut sim_time: ResMut<SimTime>,
     mut clock_settings: ResMut<MissionClockSettings>,
     mut throttle_level: Local<TimeThrottleLevel>,
+    mut entry: Local<Option<String>>,
 ) {
     let ctx = contexts.ctx_mut();
     if ctx.is_err() {
@@ -145,7 +150,7 @@ pub fn mission_clock_widget(
     let mut clock_panel_rect: Option<egui::Rect> = None;
 
     // External speed changes update UI throttle state.
-    *throttle_level = TimeThrottleLevel::from_speed(sim_time.gui_speed);
+    *throttle_level = TimeThrottleLevel::from_speed(sim_time.gui_speed.abs());
 
     egui::Area::new("mission_clock".into())
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
@@ -165,13 +170,40 @@ pub fn mission_clock_widget(
                             clock_settings.mode.cycle();
                         }
 
-                        let display_text = format_sim_time_for_mode(clock_settings.mode, sim_time.time);
-
                         let min_display_width = minimum_time_display_width(ui, text);
-                        ui.add_sized(
-                            [min_display_width, 0.0],
-                            egui::Label::new(egui::RichText::new(display_text).color(text)),
-                        );
+                        if let Some(typed) = entry.as_mut() {
+                            let response = ui.add_sized(
+                                [min_display_width, 0.0],
+                                egui::TextEdit::singleline(typed).text_color(text),
+                            );
+                            response.request_focus();
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                if let Some(time) = parse_sim_time_for_mode(clock_settings.mode, typed) {
+                                    sim_time.time = time;
+                                }
+                                *entry = None;
+                            } else if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                                || response.clicked_elsewhere()
+                            {
+                                *entry = None;
+                            }
+                        } else {
+                            let display_text = format_sim_time_for_mode(clock_settings.mode, sim_time.time);
+                            let response = ui.add_sized(
+                                [min_display_width, 0.0],
+                                egui::Label::new(egui::RichText::new(display_text.clone()).color(text))
+                                    .selectable(false)
+                                    .sense(egui::Sense::click_and_drag()),
+                            );
+                            if response.double_clicked() {
+                                *entry = Some(display_text);
+                            } else if response.dragged() {
+                                let seconds = response.drag_delta().x as f64
+                                    * sim_time.gui_speed.abs().max(1.0)
+                                    * SCRUB_PLAY_SECONDS_PER_PIXEL;
+                                sim_time.time += TimeDelta::from_seconds(seconds);
+                            }
+                        }
                     });
                 });
             clock_panel_rect = Some(ui.min_rect());
@@ -187,10 +219,11 @@ pub fn mission_clock_widget(
                 let button_bg = to_egui_color(vfd::BUTTON_BG);
                 let button_hover = to_egui_color(vfd::BUTTON_HOVER);
 
-                let (play_response, throttle_clicked_level) = draw_play_pause_sidecar(
+                let running = sim_time.playing.then_some(sim_time.gui_speed < 0.0);
+                let (reverse_response, play_response, throttle_clicked_level) = draw_play_pause_sidecar(
                     ui,
                     rect.height(),
-                    sim_time.playing,
+                    running,
                     *throttle_level,
                     sim_time.gui_speed,
                     panel_bg,
@@ -200,13 +233,21 @@ pub fn mission_clock_widget(
                     button_hover,
                 );
 
-                if play_response.clicked() {
-                    sim_time.playing = !sim_time.playing;
+                for (response, backward) in [(reverse_response, true), (play_response, false)] {
+                    if response.clicked() {
+                        if running == Some(backward) {
+                            sim_time.playing = false;
+                        } else {
+                            let speed = sim_time.gui_speed.abs();
+                            sim_time.gui_speed = if backward { -speed } else { speed };
+                            sim_time.playing = true;
+                        }
+                    }
                 }
                 if let Some(level) = throttle_clicked_level {
                     *throttle_level = level;
                     if let Some(speed) = throttle_level.to_speed() {
-                        sim_time.gui_speed = speed;
+                        sim_time.gui_speed = speed.copysign(sim_time.gui_speed);
                     }
                 }
             });
@@ -286,7 +327,8 @@ fn minimum_time_display_width(ui: &egui::Ui, color: egui::Color32) -> f32 {
 fn draw_play_pause_sidecar(
     ui: &mut egui::Ui,
     height: f32,
-    is_playing: bool,
+    // `Some(true)` playing backward, `Some(false)` forward, `None` paused.
+    running: Option<bool>,
     throttle_level: TimeThrottleLevel,
     gui_speed: f64,
     panel_bg: egui::Color32,
@@ -294,7 +336,7 @@ fn draw_play_pause_sidecar(
     icon_color: egui::Color32,
     button_bg: egui::Color32,
     button_hover: egui::Color32,
-) -> (egui::Response, Option<TimeThrottleLevel>) {
+) -> (egui::Response, egui::Response, Option<TimeThrottleLevel>) {
     let (sidecar_rect, _) =
         ui.allocate_exact_size(egui::vec2(SIDECAR_WIDTH, height), egui::Sense::hover());
     let painter = ui.painter();
@@ -307,37 +349,38 @@ fn draw_play_pause_sidecar(
         egui::StrokeKind::Middle,
     );
 
-    let button_rect = egui::Rect::from_min_max(
-        sidecar_rect.left_top(),
-        egui::pos2(sidecar_rect.left() + SIDECAR_BUTTON_WIDTH, sidecar_rect.bottom()),
-    );
-    let play_response = ui.interact(
-        button_rect,
-        ui.id().with("mission_clock_play_pause_button"),
-        egui::Sense::click(),
-    );
-
-    let fill = if play_response.hovered() {
-        button_hover
-    } else {
-        button_bg
-    };
-    painter.rect_filled(button_rect, 0.0, fill);
-    painter.rect_stroke(
-        button_rect,
-        0.0,
-        egui::Stroke::new(1.0_f32, border_color),
-        egui::StrokeKind::Middle,
-    );
-
-    if is_playing {
-        draw_pause_icon(painter, button_rect, icon_color);
-    } else {
-        draw_play_icon(painter, button_rect, icon_color);
-    }
+    let mut buttons = [true, false].into_iter().enumerate().map(|(slot, backward)| {
+        let left = sidecar_rect.left() + slot as f32 * SIDECAR_BUTTON_WIDTH;
+        let button_rect = egui::Rect::from_min_max(
+            egui::pos2(left, sidecar_rect.top()),
+            egui::pos2(left + SIDECAR_BUTTON_WIDTH, sidecar_rect.bottom()),
+        );
+        let response = ui.interact(
+            button_rect,
+            ui.id().with(("mission_clock_play_button", backward)),
+            egui::Sense::click(),
+        );
+        let fill = if response.hovered() { button_hover } else { button_bg };
+        painter.rect_filled(button_rect, 0.0, fill);
+        painter.rect_stroke(
+            button_rect,
+            0.0,
+            egui::Stroke::new(1.0_f32, border_color),
+            egui::StrokeKind::Middle,
+        );
+        if running == Some(backward) {
+            draw_pause_icon(painter, button_rect, icon_color);
+        } else {
+            draw_play_icon(painter, button_rect, icon_color, backward);
+        }
+        response
+    });
+    let reverse_response = buttons.next().expect("two buttons");
+    let play_response = buttons.next().expect("two buttons");
+    let buttons_right = sidecar_rect.left() + 2.0 * SIDECAR_BUTTON_WIDTH;
 
     let throttle_rect = egui::Rect::from_min_max(
-        egui::pos2(button_rect.right(), sidecar_rect.top()),
+        egui::pos2(buttons_right, sidecar_rect.top()),
         sidecar_rect.right_bottom(),
     );
     let throttle_response = ui.interact(
@@ -384,12 +427,12 @@ fn draw_play_pause_sidecar(
             clicked_level = Some(TimeThrottleLevel::from_arrow_index(idx));
         }
 
-    (play_response, clicked_level)
+    (reverse_response, play_response, clicked_level)
 }
 
-fn draw_play_icon(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+fn draw_play_icon(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32, backward: bool) {
     let center = rect.center();
-    let half_w = 4.5;
+    let half_w = if backward { -4.5 } else { 4.5 };
     let half_h = 5.5;
     let points = vec![
         egui::pos2(center.x - half_w, center.y - half_h),
@@ -494,6 +537,40 @@ fn format_met_string(seconds_since_j2000: f64) -> String {
     let mins = (rem % 3_600) / 60;
     let secs = rem % 60;
     format!("MET {}{}d {:02}:{:02}:{:02}", sign, days, hours, mins, secs)
+}
+
+/// Reads what [`format_sim_time_for_mode`] writes, plus a bare date, a bare Julian day and
+/// bare seconds since J2000.
+fn parse_sim_time_for_mode(mode: MissionClockMode, text: &str) -> Option<Instant> {
+    let text = text.trim();
+    let time = match mode {
+        MissionClockMode::JulianDay => {
+            Instant::from_julian_day(text.trim_start_matches("JD").trim().parse().ok()?)
+        }
+        MissionClockMode::Utc => {
+            let datetime = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
+                .ok()
+                .or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))?;
+            Instant::from_seconds_since_j2000(
+                datetime.and_utc().timestamp() as f64 - UNIX_EPOCH_AT_J2000_UTC,
+            )
+        }
+        MissionClockMode::Met => {
+            let text = text.trim_start_matches("MET").trim();
+            Instant::from_seconds_since_j2000(match text.split_once('d') {
+                None => text.parse().ok()?,
+                Some((days, clock)) => {
+                    let days: f64 = days.trim().parse().ok()?;
+                    let mut seconds = 0.0;
+                    for part in clock.trim().split(':') {
+                        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+                    }
+                    days * 86_400.0 + seconds.copysign(days)
+                }
+            })
+        }
+    };
+    time.is_finite().then_some(time)
 }
 
 pub fn format_sim_time_for_mode(mode: MissionClockMode, time: Instant) -> String {

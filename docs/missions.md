@@ -6,8 +6,9 @@ computes trajectories from the same events. Tracks are never exchanged. A player
 instant, add a mission in the past, and see what it changes.
 
 **Status: partly built.** The engine-free layer is `crates/em-mission`, with a Lambert solver
-in `em_foundations::kepler::lambert`. The app does not use it yet: there is no timeline UI,
-no track rendering, no persistence and no exchange between players.
+in `em_foundations::kepler::lambert`. The app compiles a log held in `missions::Missions` and
+draws the tracks, but the only log is the hard-coded one in `src/missions/demo.rs`: there is
+no timeline UI, no maneuver editor, no persistence and no exchange between players.
 
 ## Model
 
@@ -47,13 +48,30 @@ Machines agree on tracks bit for bit, given the same log, system and `Options`:
 - JSON logs need `serde_json`'s `float_roundtrip` feature, or a float can change by one bit
   when parsed.
 
+## In the app
+
+**Clock.** With no Newtonian bodies the arena is evaluated at whatever instant the clock
+holds, so the clock runs at any speed in either direction. The mission clock has a play
+button for each direction. Dragging the readout scrubs, and double-clicking it takes a typed
+instant. With Newtonian bodies the clock still only runs forward.
+
+**Tracks.** `missions::Missions` holds the log and recompiles when the log or the arena
+changes. `presentation/mission_tracks.rs` bakes one tube per leg, and a second, dim tube
+for where the craft would have gone when an impulse, a burn or a sphere entry cut the leg
+short. Would-be paths have a toggle in the Controls window.
+
+A track is drawn in the frame of its reference body: the nearest body that every leg's
+primary is or descends from. A leg about another body is placed where that body is,
+relative to the reference, at the instant of the leg nearest the clock. A leg in flight is
+therefore drawn about its primary now, a leg still to come joins the leg before it, and a
+leg already flown joins the leg after it. The join between a leg in flight and its
+neighbors opens as its primary moves.
+
 ## Not built
 
 | Piece | Notes |
 |---|---|
-| Clock | Set any instant, scrub both ways, one control surface. The analytic branch of `advance_simulation` already supports the jump. |
-| Timeline | An animation-editor strip: one row per craft, keyframes from `Track::keyframes`, issues marked on their events. In `em-ui`, not egui. |
-| Track rendering | Actual legs strong, would-be continuations dim and optional. Legs must be drawn about where the primary is at each sample's time, which `chain_path.rs` does not do. |
+| Timeline | An animation-editor strip: one row per craft, keyframes from `Track::keyframes`, issues marked on their events, and the scrub head. In `em-ui`, not egui. |
 | Maneuver editor | Writes events to the log. Never writes the arena. |
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |

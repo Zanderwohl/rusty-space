@@ -4,20 +4,17 @@ use bevy_egui::egui::Ui;
 use crate::sim::world::SimMetrics;
 use crate::body::universe::save::ViewSettings;
 use crate::foundations::time::JD_SECONDS_PER_JULIAN_DAY;
-use crate::gui::common;
 use crate::gui::menu::UiState;
-use crate::sim::SimTime;
 use crate::gui::settings::{Settings, UiTheme};
 use crate::util::format;
-use crate::util::format::format_duration;
 
 pub fn control_window(
     mut contexts: EguiContexts,
     settings: Res<Settings>,
     ui_state: Res<UiState>,
-    mut time: ResMut<SimTime>,
     view_settings: ResMut<ViewSettings>,
     perf_metrics: Res<SimMetrics>,
+    mut mission_view: ResMut<crate::missions::MissionView>,
 ) {
     if !settings.windows.controls {
         return;
@@ -35,16 +32,16 @@ pub fn control_window(
     egui::Window::new("Controls")
         .vscroll(true)
         .show(ctx, |ui| {
-            planetarium_controls(&mut time, ui, &ui_state, view_settings, &perf_metrics);
+            planetarium_controls(ui, &ui_state, view_settings, &perf_metrics, &mut mission_view);
     });
 }
 
 pub fn planetarium_controls(
-    time: &mut ResMut<SimTime>,
     ui: &mut Ui,
     ui_state: &UiState,
     mut view_settings: ResMut<ViewSettings>,
     perf_metrics: &SimMetrics,
+    mission_view: &mut crate::missions::MissionView,
 ) {
     ui.horizontal(|ui| {
         ui.label("File:");
@@ -55,46 +52,7 @@ pub fn planetarium_controls(
     });
     ui.label("Press Esc for menu");
     ui.separator();
-    ui.horizontal(|ui| {
-        if time.playing {
-            if ui.button("Pause").clicked() {
-                time.playing = false;
-            }
-        } else {
-            if ui.button("Play").clicked() {
-                time.playing = true;
-            }
-        }
-        if time.seconds_only {
-            ui.label(format!("Time: {:.1}s", time.time.to_j2000_seconds()));
-        } else {
-            ui.label(format!("Time: {}", format_duration(time.time.to_j2000_seconds().round() as i64)));
-        }
-    });
-    let gui_speed_current = time.gui_speed;
-    ui.horizontal(|ui| {
-        if time.seconds_only {
-            ui.label(format!("Simulation speed: {:.1}s / s", gui_speed_current));
-        } else {
-            ui.label(format!("Simulation speed: {} / s", format_duration(gui_speed_current.round() as i64)));
-        }
-    });
-    common::stepper(ui, "", &mut time.gui_speed);
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut time.seconds_only, "Display as seconds");
-    });
-    ui.horizontal(|ui| {
-        if ui.button("1 year").clicked() { time.gui_speed = JD_SECONDS_PER_JULIAN_DAY * 365.2425; } // https://www.grc.nasa.gov/www/k-12/Numbers/Math/Mathematical_Thinking/calendar_calculations.htm
-        if ui.button("1 day").clicked() { time.gui_speed = JD_SECONDS_PER_JULIAN_DAY; }
-        if ui.button("1 hour").clicked() { time.gui_speed = 60.0 * 60.0; }
-        if ui.button("1 minute").clicked() { time.gui_speed = 60.0; }
-        if ui.button("1 second").clicked() { time.gui_speed = 1.0; }
-    });
-
-    ui.separator();
-
     // Scale controls
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label("Distance Scale");
         ui.checkbox(&mut view_settings.logarithmic_distance_scale, "Logarithmic");
@@ -144,6 +102,8 @@ pub fn planetarium_controls(
         ui.checkbox(&mut view_settings.show_spheres_of_influence, "");
         ui.checkbox(&mut view_settings.show_child_spheres_of_influence, "Children");
     });
+
+    ui.checkbox(&mut mission_view.show_would_be, "Would-be craft paths");
 
     for (tag_name, tag_state) in &mut view_settings.tags {
         ui.horizontal(|ui| {

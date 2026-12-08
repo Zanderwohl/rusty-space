@@ -15,7 +15,8 @@ use crate::camera::Freecam;
 pub use crate::gui::planetarium::focused_body::FocusedBodyState;
 pub use crate::gui::planetarium::focused_body::{HoverState, HoveredTrajectoryMarkerKind, TrajectoryHitData};
 pub use crate::gui::planetarium::windows::mission_clock::{MissionClockMode, MissionClockSettings, format_sim_time_for_mode};
-use crate::presentation::{self, TrajectoryMaterialPlugin, BodyWireframeMaterialPlugin, OccluderMaterialPlugin, BodyPointMaterialPlugin, StarfieldMaterialPlugin, LocalStarfieldMaterialPlugin, SoiPointsMaterialPlugin, SoiRingMaterialPlugin, SoiMeshes, EncounterMarkerMaterialPlugin, EncounterMarkerMesh, EncounterMarker, FlightPlans, ChainLeg, TrajectoryMesh, BodyPointMesh, SoiPointsMesh, SoiRingMesh, FocusedTrajectoryMarker, StarLightingFrameCache};
+use crate::presentation::{self, TrajectoryMaterialPlugin, BodyWireframeMaterialPlugin, OccluderMaterialPlugin, BodyPointMaterialPlugin, StarfieldMaterialPlugin, LocalStarfieldMaterialPlugin, SoiPointsMaterialPlugin, SoiRingMaterialPlugin, SoiMeshes, EncounterMarkerMaterialPlugin, EncounterMarkerMesh, EncounterMarker, FlightPlans, ChainLeg, TrackLeg, TrackMeshes, TrajectoryMesh, BodyPointMesh, SoiPointsMesh, SoiRingMesh, FocusedTrajectoryMarker, StarLightingFrameCache};
+use crate::missions::{self, MissionView, Missions};
 use crate::gui::menu::escape::{EscapeMenuPlugin, EscMenuContext, EscMenuState, UnsavedChanges};
 
 mod windows;
@@ -48,6 +49,9 @@ impl Plugin for PlanetariumUI {
             .init_resource::<SoiMeshes>()
             .init_resource::<EncounterMarkerMesh>()
             .init_resource::<FlightPlans>()
+            .init_resource::<Missions>()
+            .init_resource::<MissionView>()
+            .init_resource::<TrackMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()
             .init_resource::<windows::body_panel::BodyPickerState>()
             .add_message::<CalculateTrajectory>()
@@ -168,6 +172,22 @@ impl Plugin for PlanetariumUI {
                     .after(world::sync_transforms),
                 presentation::update_chain_leg_thickness
                     .after(presentation::update_chain_legs),
+            ).in_set(PlanetariumUISet))
+            // Craft tracks compiled from the mission log
+            .add_systems(Update, (
+                missions::load_demo_missions
+                    .after(world::advance_simulation),
+                missions::recompile_missions
+                    .after(missions::load_demo_missions),
+                presentation::rebuild_track_legs
+                    .after(missions::recompile_missions),
+                presentation::place_track_legs
+                    .after(presentation::rebuild_track_legs)
+                    .after(world::sync_transforms),
+                presentation::sync_track_materials,
+                presentation::draw_craft_markers
+                    .after(missions::recompile_missions)
+                    .after(world::sync_transforms),
             ).in_set(PlanetariumUISet))
             // Celestial reference markers (Point of Aries, etc.)
             .add_systems(Update, (
@@ -300,6 +320,7 @@ fn cleanup_planetarium(
         With<SoiRingMesh>,
         With<EncounterMarker>,
         With<ChainLeg>,
+        With<TrackLeg>,
     )>>,
     mut system: ResMut<SimSystem>,
     mut body_entities: ResMut<BodyEntities>,
@@ -314,8 +335,10 @@ fn cleanup_planetarium(
     mut camera: Query<(&mut PlanetariumCamera, &mut Freecam)>,
     mut next_esc_state: ResMut<NextState<EscMenuState>>,
     mut unsaved: ResMut<UnsavedChanges>,
+    mut missions: ResMut<Missions>,
 ) {
     next_esc_state.set(EscMenuState::Closed);
+    *missions = Missions::default();
     unsaved.0 = false;
     // Despawn orphaned presentation entities that aren't children of SimulationObject
     for entity in &orphans {

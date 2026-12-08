@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use em_foundations::time::Instant;
+use em_foundations::time::{Instant, TimeDelta};
 use em_sim::id::BodyId;
 use em_sim::propagate;
 use em_sim::system::System;
@@ -70,11 +70,37 @@ pub fn advance_simulation(
     metrics.newtonian_bodies = system.newtonian_count();
     metrics.step_size_seconds = sim_time.step;
 
+    // Fully analytic: no intermediate state matters, so the clock moves by any amount in
+    // either direction and the arena is evaluated at wherever it lands.
+    if !settings.simulation.newtonian || system.newtonian_count() == 0 {
+        let target = if sim_time.playing {
+            sim_time.time + TimeDelta::from_seconds(sim_time.gui_speed * time.delta_secs_f64())
+        } else {
+            sim_time.time
+        };
+        sim_time.previous_times.clear();
+        sim_time.accumulated_time = 0.0;
+        sim_time.time = target;
+        metrics.steps = 0;
+        if !system.is_dirty() && system.time() == target {
+            metrics.propagation_ms = 0.0;
+            return;
+        }
+        sim_time.begin_frame();
+        propagate::evaluate_at(system, target);
+        sim_time.step_completed();
+        metrics.analytic_jump = true;
+        metrics.propagation_ms = started.elapsed().as_secs_f64() * 1000.0;
+        sim_time.end_frame();
+        return;
+    }
+
     // Queue whole steps for the elapsed real time; partial steps accumulate, so a low
-    // `gui_speed` creeps forward instead of stalling.
+    // `gui_speed` creeps forward instead of stalling. Integration only runs forward.
     if sim_time.playing {
         let step = sim_time.step;
-        sim_time.accumulated_time += sim_time.gui_speed * time.delta_secs_f64();
+        sim_time.accumulated_time =
+            (sim_time.accumulated_time + sim_time.gui_speed * time.delta_secs_f64()).max(0.0);
 
         let full_steps = (sim_time.accumulated_time / step).floor() as usize;
         if full_steps > 0 {
@@ -109,19 +135,6 @@ pub fn advance_simulation(
     }
 
     sim_time.begin_frame();
-
-    // Fully analytic: jump straight to the target instant, however far away.
-    if !settings.simulation.newtonian || system.newtonian_count() == 0 {
-        propagate::evaluate_at(system, target);
-        sim_time.time = target;
-        sim_time.previous_times.clear();
-        sim_time.step_completed();
-        metrics.steps = 0;
-        metrics.analytic_jump = true;
-        metrics.propagation_ms = started.elapsed().as_secs_f64() * 1000.0;
-        sim_time.end_frame();
-        return;
-    }
 
     // Integration in play: the intervening times matter and must be walked.
     metrics.analytic_jump = false;

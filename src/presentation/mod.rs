@@ -17,6 +17,7 @@ pub use em_render::{
 mod labels;
 mod reticle;
 mod local_starfield;
+mod mission_tracks;
 mod rotation;
 mod chain_path;
 mod encounter_marker;
@@ -88,6 +89,14 @@ pub use soi::{
     SoiPointsMesh,
     SoiRingMesh,
     SoiLink,
+};
+pub use mission_tracks::{
+    draw_craft_markers,
+    place_track_legs,
+    rebuild_track_legs,
+    sync_track_materials,
+    TrackLeg,
+    TrackMeshes,
 };
 pub use chain_path::{
     spawn_chain_legs,

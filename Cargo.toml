@@ -47,6 +47,7 @@ strip = true
 [dependencies]
 em-foundations = { path = "crates/em-foundations" }
 em-sim = { path = "crates/em-sim", features = ["bevy"] }
+em-mission = { path = "crates/em-mission" }
 em-render = { path = "crates/em-render" }
 em-ui = { path = "crates/em-ui" }
 
