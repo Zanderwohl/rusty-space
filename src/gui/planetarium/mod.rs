@@ -104,6 +104,7 @@ impl Plugin for PlanetariumUI {
                 presentation::adjust_lights,
                 input::handle_go_to_shortcut,
                 input::handle_revolve_frame_shortcut,
+                windows::maneuver::sync_targets,
                 (undo::record_mission_edits, undo::undo_shortcuts)
                     .chain()
                     .before(missions::recompile_missions),

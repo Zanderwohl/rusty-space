@@ -32,7 +32,7 @@ pub fn line_frame(
     body: BodyIndex,
     primary: BodyIndex,
 ) -> LineFrame {
-    match settings.frames.position(focused.is_focused(&system.info(body).id)) {
+    match settings.frames.position(focused.is_selected(&system.info(body).id)) {
         PositionReference::Primary => LineFrame::Own,
         PositionReference::Parent => system.parent(primary).map_or(LineFrame::Own, LineFrame::Body),
         PositionReference::Ecliptic => LineFrame::Ecliptic,

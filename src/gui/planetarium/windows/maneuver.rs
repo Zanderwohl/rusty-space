@@ -314,12 +314,46 @@ pub fn maneuver_gizmo(
     }
 }
 
-/// Bodies a transfer from about `primary` can aim at: the others orbiting it.
-fn transfer_targets(system: &System, primary: em_sim::id::BodyIndex, time: Instant) -> Vec<String> {
+/// Bodies a transfer by `craft` from about `primary` can aim at: the others orbiting it,
+/// craft included.
+fn transfer_targets(
+    system: &System,
+    craft: CraftId,
+    primary: em_sim::id::BodyIndex,
+    time: Instant,
+) -> Vec<String> {
+    let own = install::body_name(craft);
     influence::children_at(system, primary, time)
-        .filter(|&body| !install::is_craft(system, body))
         .map(|body| system.name(body).to_string())
+        .filter(|body| *body != own)
         .collect()
+}
+
+/// What the focused craft is aimed at: the transfer target while the Transfer operation is
+/// chosen, and every craft one of its events docks with.
+pub fn sync_targets(
+    panel: Res<ManeuverPanel>,
+    missions: Res<Missions>,
+    mut focused: ResMut<FocusedBodyState>,
+) {
+    let mut targets = Vec::new();
+    if let Some(craft) = focused_craft(&focused, &missions) {
+        if panel.operation == Operation::Transfer {
+            targets.extend(panel.target.clone());
+        }
+        let drafted = missions.draft().filter(|draft| draft.craft == craft);
+        for event in missions.log().for_craft(craft).chain(drafted) {
+            if let EventKind::Dock { target } = event.kind {
+                targets.push(install::body_name(target));
+            }
+        }
+        targets.sort();
+        targets.dedup();
+    }
+    // Compared first, so that systems watching the focus do not run every frame.
+    if focused.targets != targets {
+        focused.targets = targets;
+    }
 }
 
 /// The node an operation asks for, as an event. `None` when it has no solution.
@@ -599,7 +633,7 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
             let targets = track
                 .leg_at(from)
                 .and_then(|leg| system.index_of(leg.primary))
-                .map(|primary| transfer_targets(system, primary, from))
+                .map(|primary| transfer_targets(system, track.craft, primary, from))
                 .unwrap_or_default();
             if panel.target.as_ref().is_none_or(|target| !targets.contains(target)) {
                 panel.target = targets.first().cloned();
@@ -618,5 +652,63 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
     }
     if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone()) {
         panel.no_solution = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use em_mission::OrbitElements;
+    use em_sim::presets::soi_test;
+
+    use super::*;
+    use crate::missions::recompile;
+
+    fn deploy(missions: &mut Missions, name: &str) -> CraftId {
+        let craft = CraftId::new();
+        missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
+            name: name.into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(7.0e6, 0.0),
+        });
+        craft
+    }
+
+    #[test]
+    fn the_focused_crafts_targets_are_its_transfer_target_and_what_it_docks_with() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut missions = Missions::default();
+        let ship = deploy(&mut missions, "Ship");
+        let station = deploy(&mut missions, "Station");
+        missions.insert_event(ship, Instant::from_seconds_since_j2000(600.0), EventKind::Dock { target: station });
+        recompile(&mut system, &mut missions);
+
+        let mut world = World::new();
+        world.insert_resource(missions);
+        world.insert_resource(ManeuverPanel {
+            operation: Operation::Transfer,
+            target: Some("Luna".into()),
+            ..Default::default()
+        });
+        world.insert_resource(FocusedBodyState {
+            current_body_id: Some(install::body_name(ship)),
+            ..Default::default()
+        });
+        world.run_system_once(sync_targets).unwrap();
+        let focused = world.resource::<FocusedBodyState>();
+        assert!(focused.is_selected("Luna"));
+        assert!(focused.is_selected(&install::body_name(station)));
+        assert!(!focused.is_selected("Earth"));
+
+        // The station does not target the ship back.
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some(install::body_name(station));
+        world.run_system_once(sync_targets).unwrap();
+        assert_eq!(world.resource::<FocusedBodyState>().targets, ["Luna"]);
+
+        // A body that is not a craft has no targets.
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some("Earth".into());
+        world.run_system_once(sync_targets).unwrap();
+        assert!(world.resource::<FocusedBodyState>().targets.is_empty());
     }
 }

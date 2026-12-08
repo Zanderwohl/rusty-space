@@ -4,6 +4,9 @@ use bevy::math::DVec3;
 #[derive(Resource, Default)]
 pub struct FocusedBodyState {
     pub current_body_id: Option<String>,
+    /// Bodies the focused craft is aimed at: the Maneuver window's transfer target, and
+    /// the craft it docks with. They are drawn as the focused body is.
+    pub targets: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,12 @@ pub struct HoverState {
 impl FocusedBodyState {
     pub fn is_focused(&self, body_id: &str) -> bool {
         self.current_body_id.as_deref() == Some(body_id)
+    }
+
+    /// The focused body or one of its targets: what the show/hide panel's Selected row,
+    /// the orange color and the focused frame apply to.
+    pub fn is_selected(&self, body_id: &str) -> bool {
+        self.is_focused(body_id) || self.targets.iter().any(|target| target == body_id)
     }
 }
 

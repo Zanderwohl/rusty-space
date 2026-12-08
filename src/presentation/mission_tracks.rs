@@ -71,7 +71,7 @@ const SELECTED_CRAFT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70
 
 /// The color of what is drawn over the view for a craft, matching its track.
 pub(super) fn overlay_color(focused: &FocusedBodyState, craft: CraftId) -> egui::Color32 {
-    if focused.is_focused(&em_mission::install::body_name(craft)) { SELECTED_CRAFT_COLOR } else { CRAFT_COLOR }
+    if focused.is_selected(&em_mission::install::body_name(craft)) { SELECTED_CRAFT_COLOR } else { CRAFT_COLOR }
 }
 
 #[derive(Component)]
@@ -189,7 +189,7 @@ fn bodies_print(system: &System, track: &Track, frame: Frame) -> u64 {
 pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, body: &str) -> bool {
     view.show_trajectories
         || view.body_in_any_trajectory_tag(body)
-        || (focused.is_focused(body) && view.show_selected_trajectories)
+        || (focused.is_selected(body) && view.show_selected_trajectories)
 }
 
 impl TrackMeshes {
@@ -365,7 +365,7 @@ pub fn place_track_legs(
     });
 
     for (leg, mut transform, mut visibility, mut material) in legs.iter_mut() {
-        let looks = state.looks(focused.is_focused(&leg.body));
+        let looks = state.looks(focused.is_selected(&leg.body));
         let wanted = if leg.would_be {
             &looks.would_be
         } else {
@@ -525,7 +525,7 @@ pub(crate) fn craft_frame(
     focused: &FocusedBodyState,
     now: Instant,
 ) -> Frame {
-    let is_focused = focused.is_focused(&em_mission::install::body_name(track.craft));
+    let is_focused = focused.is_selected(&em_mission::install::body_name(track.craft));
     track_frame(system, track, settings.frames.position(is_focused), now)
 }
 

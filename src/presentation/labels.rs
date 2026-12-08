@@ -43,7 +43,7 @@ pub fn label_bodies(
                 continue;
             }
             let body_info = system.0.info(index);
-            let selected_match = focused_body_state.is_focused(&body_info.id);
+            let selected_match = focused_body_state.is_selected(&body_info.id);
             let should_show = view_settings.show_labels
                 || view_settings.body_in_any_visible_tag(&body_info.id)
                 || (selected_match && view_settings.show_selected_labels)

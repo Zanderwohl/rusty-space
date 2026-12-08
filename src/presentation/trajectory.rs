@@ -327,7 +327,7 @@ pub fn build_trajectory_meshes(
         let motive = system.0.motive(body_index);
 
         // Check visibility conditions
-        let selected_match = focused_body_state.is_focused(&info.id);
+        let selected_match = focused_body_state.is_selected(&info.id);
         let should_show = cache.valid
             && !cache.local_points.is_empty()
             && (

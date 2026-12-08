@@ -153,7 +153,11 @@ Selected, Craft, Primary, All, and one per tag in the universe. A craft's track 
 shown when All is on, when a tag holding its body is on, or when it is selected and Selected
 is on. The name is the label of the craft's body, drawn as every body's is. A craft's track,
 its diamond and the rings on its track are pale green, and orange while it is selected; a
-selected body's orbit line is orange too. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
+selected body's orbit line is orange too. The focused craft's targets count as selected
+with it: the Maneuver window's transfer target while the Transfer operation is chosen, and
+every craft one of its events docks with (`sync_targets` in `windows/maneuver.rs`). They get
+the Selected row, the orange color and the focused frame. The transfer target list offers
+the other craft about the same primary as well as its moons. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
 Primary holds the selected body's primary and every body above that one. Both start with
 names and paths on, and their members are not saved. A track that is hidden cannot be hovered.
 
