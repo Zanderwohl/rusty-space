@@ -254,6 +254,14 @@ fn separation_conserves_momentum_and_docking_rejoins() {
     assert!(!probe.exists_at(seconds(1_061.0)));
     assert_eq!(kinds(ship), [KeyframeKind::Deploy, KeyframeKind::Separate, KeyframeKind::Docked]);
     assert_eq!(ship.mass_at(seconds(1_061.0)), Some(2_000.0));
+
+    // Docking conserves momentum: the joined craft has what the two had between them.
+    let ship_before = ship.legs[1].local_state_at(join).unwrap().1;
+    let probe_before = probe.legs[0].local_state_at(join).unwrap().1;
+    let joined = ship.legs[2].local_state_at(join).unwrap().1;
+    let momentum = 2_000.0 * joined - 1_500.0 * ship_before - 500.0 * probe_before;
+    assert!(momentum.length() < 1e-3, "{momentum:?}");
+    assert!((joined - ship_before).length() > 0.1, "the host's velocity changed");
 }
 
 #[test]

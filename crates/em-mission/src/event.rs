@@ -91,7 +91,8 @@ pub enum EventKind {
         delta_v: DVec3,
         frame: BurnFrame,
     },
-    /// This craft joins `target` and stops existing. `target` gains its mass.
+    /// This craft joins `target` and stops existing. `target` gains its mass and continues
+    /// from the pair's center of mass with their combined momentum.
     Dock { target: CraftId },
     /// The craft stops existing.
     End,

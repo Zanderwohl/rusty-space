@@ -331,9 +331,19 @@ fn apply(
                 return Err(Reason::DockOutOfRange { distance_m, speed_m_s });
             }
 
-            // The host keeps its orbit. A new leg records the mass it now has.
+            // The pair continues from its center of mass with its combined momentum.
+            let host_share = host.mass_kg / (host.mass_kg + arriving_mass);
+            let joined_position =
+                host_coast.position + (position - host_position) * (1.0 - host_share);
+            let joined_velocity =
+                host_coast.velocity + (velocity - host_velocity) * (1.0 - host_share);
             host.mass_kg += arriving_mass;
-            host.push_coast(system, host_coast.primary, host_coast.position, host_coast.velocity, time)?;
+            if let Err(reason) =
+                host.push_coast(system, host_coast.primary, joined_position, joined_velocity, time)
+            {
+                host.mass_kg -= arriving_mass;
+                return Err(reason);
+            }
             host.keyframe(time, KeyframeKind::Docked, id);
 
             let builder = builders.get_mut(&event.craft).ok_or(Reason::CraftMissing)?;
