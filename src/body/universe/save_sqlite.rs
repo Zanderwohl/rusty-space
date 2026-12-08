@@ -16,6 +16,7 @@ use crate::body::motive::kepler_motive::{
     MeanAnomalyAtEpoch, TrueAnomalyAtEpoch, MeanAnomalyAtJ2000,
 };
 use crate::body::motive::{Motive, MotiveSelection, TransitionEvent};
+use em_sim::motive::Lifetime;
 use crate::body::universe::save::{
     UniverseFileContents, UniverseFileTime, UniversePhysics, ViewSettings,
     SomeBody, CompoundMotiveEntry,
@@ -742,6 +743,16 @@ fn load_motive(conn: &Connection, body_id: &str) -> Result<Motive, SqliteSaveErr
         )));
     }
 
+    let (from, until): (Option<f64>, Option<f64>) = conn.query_row(
+        "SELECT exists_from_seconds, exists_until_seconds FROM bodies WHERE id = ?1",
+        [body_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    motive.set_lifetime(Lifetime {
+        from: from.map(Instant::from_seconds_since_j2000),
+        until: until.map(Instant::from_seconds_since_j2000),
+    });
+
     Ok(motive)
 }
 
@@ -890,6 +901,15 @@ fn load_keplerian(conn: &Connection, motive_id: i64) -> Result<KeplerMotive, Sql
 }
 
 fn save_motive(conn: &Connection, body_id: &str, motive: &Motive) -> Result<(), SqliteSaveError> {
+    let lifetime = motive.lifetime();
+    conn.execute(
+        "UPDATE bodies SET exists_from_seconds = ?1, exists_until_seconds = ?2 WHERE id = ?3",
+        params![
+            lifetime.from.map(|t| t.to_j2000_seconds()),
+            lifetime.until.map(|t| t.to_j2000_seconds()),
+            body_id
+        ],
+    )?;
     for (time, event, selection) in motive.iter_events() {
         let time_seconds = time.to_j2000_seconds();
         let time_key = bitfutz::f64::to_u64(time_seconds) as i64;
@@ -1076,5 +1096,39 @@ fn serialize_transition_event(event: &TransitionEvent) -> &'static str {
         TransitionEvent::SOIChange => "SOIChange",
         TransitionEvent::Impulse => "Impulse",
         TransitionEvent::Release => "Release",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lifetime that is not stored leaves a body existing at every instant after a reload.
+    #[test]
+    fn a_body_lifetime_survives_a_save_and_load() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrations::run_migrations(&conn).unwrap();
+
+        let lifetime = Lifetime {
+            from: Some(Instant::from_seconds_since_j2000(1.25e9)),
+            until: None,
+        };
+        let body = |id: &str, lifetime: Lifetime| {
+            let mut motive = Motive::fixed(bevy::math::DVec3::ZERO);
+            motive.set_lifetime(lifetime);
+            SomeBody::CompoundMotiveEntry(CompoundMotiveEntry {
+                info: BodyInfo { id: id.into(), ..Default::default() },
+                motive,
+                appearance: Appearance::Empty,
+                rotation: None,
+            })
+        };
+        save_bodies(&conn, &[body("late", lifetime), body("always", Lifetime::ALWAYS)]).unwrap();
+
+        for loaded in load_bodies(&conn).unwrap() {
+            let SomeBody::CompoundMotiveEntry(entry) = loaded else { panic!("wrong entry kind") };
+            let expected = if entry.info.id == "late" { lifetime } else { Lifetime::ALWAYS };
+            assert_eq!(entry.motive.lifetime(), expected, "{}", entry.info.id);
+        }
     }
 }

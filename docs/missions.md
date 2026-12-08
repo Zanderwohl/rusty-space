@@ -5,8 +5,8 @@ times. Nothing is synchronized in real time: players exchange events, and every 
 computes trajectories from the same events. Tracks are never exchanged. A player can move the clock to any
 instant, add a mission in the past, and see what it changes.
 
-**Status: partly built.** The engine-free layer is `crates/em-mission`, with a Lambert solver
-in `em_foundations::kepler::lambert`. The app compiles a log held in `missions::Missions` and
+**Status: partly built.** The engine-free layers are `em_sim::flight` and
+`crates/em-mission`, with a Lambert solver in `em_foundations::kepler::lambert`. The app compiles a log held in `missions::Missions` and
 draws the tracks and a timeline strip, but the only log is the hard-coded one in
 `src/missions/demo.rs`: there is no maneuver editor, no persistence and no exchange between
 players.
@@ -24,7 +24,13 @@ players.
 - **Lifetimes.** `em_sim::motive::Lifetime` is the span a body exists over. Outside it
   `propagate::state_at` returns `None` and `System::exists` is false; the state columns
   then hold whatever was last written, so a reader of them checks `exists` first. Any
-  body can have a lifetime. The SQLite save does not store one yet.
+  body can have a lifetime, and the SQLite save stores it.
+- **Flight mechanics** are `em_sim::flight`. A `Flight` builds one craft's `Path` (legs,
+  keyframes, end) from requests applied in time order: deploy, impulse, burn, separate,
+  dock, end. It follows each coast to its sphere-of-influence crossings and impacts.
+  `em-mission` holds what a player authors and exchanges: the log, the ids, the order
+  events apply in, and which craft each event names. Its `Track` is a `Path` with the
+  craft's id and name.
 - **An event** is a request at a simulation time: deploy, impulse, burn, separate, dock, end.
   It stores what the player asked for, never the resulting orbit.
 - **The log** is the set of events plus the ids of removed events. Both only grow, so merging
@@ -128,8 +134,6 @@ moving toward.
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
 | Maneuver editor | Writes events to the log. Never writes the arena. |
-| Mission mechanics in `em-sim` | Lifetimes, the burn integrator and the sampled motion kind are there. Separation, docking and the replay of events still live in `em_mission::compile`. |
-| Lifetimes in saves | The SQLite format stores no lifetime, so only craft have one in practice. |
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

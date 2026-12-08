@@ -320,6 +320,17 @@ pub static MIGRATIONS: &[Migration] = &[
             -- SQLite cannot drop columns directly; keep columns for rollback compatibility.
         "#,
     },
+    // Version 7 -> 8: seconds since J2000; NULL is unbounded on that side.
+    Migration {
+        description: "Add body lifetime columns",
+        up: r#"
+            ALTER TABLE bodies ADD COLUMN exists_from_seconds REAL;
+            ALTER TABLE bodies ADD COLUMN exists_until_seconds REAL;
+        "#,
+        down: r#"
+            -- SQLite cannot drop columns directly; keep columns for rollback compatibility.
+        "#,
+    },
 ];
 
 /// Get the current program version (number of migrations available)
