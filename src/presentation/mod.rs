@@ -90,6 +90,7 @@ pub use soi::{
     SoiRingMesh,
     SoiLink,
 };
+pub(crate) use mission_tracks::drawn_position;
 pub use mission_tracks::{
     draw_craft_markers,
     place_track_legs,

@@ -57,6 +57,7 @@ impl Plugin for PlanetariumUI {
             .init_resource::<timeline::StripRows>()
             .init_resource::<TrackMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()
+            .init_resource::<windows::maneuver::ManeuverPanel>()
             .init_resource::<windows::body_panel::BodyPickerState>()
             .add_message::<CalculateTrajectory>()
             .configure_sets(Update, (
@@ -78,6 +79,7 @@ impl Plugin for PlanetariumUI {
                 (
                     windows::mission_clock::mission_clock_widget,
                     windows::controls::control_window,
+                    windows::maneuver::maneuver_window,
                     windows::body_panel::viewer_window,
                     windows::body_panel::editor_window,
                     windows::settings::settings_window,
@@ -193,6 +195,11 @@ impl Plugin for PlanetariumUI {
                     .after(world::sync_transforms),
                 presentation::sync_track_materials,
                 presentation::draw_craft_markers
+                    .after(missions::recompile_missions)
+                    .after(world::sync_transforms),
+                windows::maneuver::maneuver_keys
+                    .before(missions::recompile_missions),
+                windows::maneuver::maneuver_gizmo
                     .after(missions::recompile_missions)
                     .after(world::sync_transforms),
             ).in_set(PlanetariumUISet))

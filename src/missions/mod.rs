@@ -9,7 +9,9 @@ use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use em_foundations::time::Instant;
-use em_mission::{Compiled, CraftId, Issue, MissionLog, Options, Track, compile, install};
+use em_mission::{
+    AuthorId, Compiled, CraftId, Event, EventId, Issue, MissionLog, Options, Track, compile, install,
+};
 use em_sim::propagate;
 
 use crate::sim::SimTime;
@@ -27,6 +29,16 @@ pub struct Missions {
     fingerprint: u64,
     track_revision: u64,
     demo_tried: bool,
+    draft: Option<Draft>,
+    author: AuthorId,
+}
+
+/// An event being edited. It compiles with the log but joins it only on commit, so a drag
+/// does not leave a removed id in the log for every frame it lasted.
+struct Draft {
+    event: Event,
+    /// The logged event this one takes the place of.
+    replaces: Option<EventId>,
 }
 
 impl Default for Missions {
@@ -39,6 +51,8 @@ impl Default for Missions {
             fingerprint: 0,
             track_revision: 0,
             demo_tried: false,
+            draft: None,
+            author: AuthorId::new(),
         }
     }
 }
@@ -65,6 +79,86 @@ impl Missions {
     /// Changes whenever the tracks do. Never repeats, across [`Self::clear`] included.
     pub fn track_revision(&self) -> u64 {
         self.track_revision
+    }
+
+    /// The impulse event behind `craft`'s keyframe at `time`, if there is one.
+    pub fn impulse_at(&self, craft: CraftId, time: Instant) -> Option<EventId> {
+        self.tracks().get(&craft)?.keyframes.iter().find_map(|keyframe| {
+            (keyframe.time == time && keyframe.kind == em_mission::KeyframeKind::Impulse)
+                .then(|| keyframe.event.map(EventId::from_u128))
+                .flatten()
+        })
+    }
+
+    /// Who events made on this machine are attributed to.
+    pub fn author(&self) -> AuthorId {
+        self.author
+    }
+
+    pub fn draft(&self) -> Option<&Event> {
+        self.draft.as_ref().map(|draft| &draft.event)
+    }
+
+    /// Start editing a new event. Any draft in progress is committed first.
+    pub fn draft_new(&mut self, event: Event) {
+        self.commit_draft();
+        self.draft = Some(Draft { event, replaces: None });
+        self.log_revision += 1;
+    }
+
+    /// Start editing a logged event. The draft takes a new id, because a changed event is a
+    /// removal and a replacement. `false` when `id` is not in the log.
+    pub fn draft_existing(&mut self, id: EventId) -> bool {
+        if self.draft.as_ref().is_some_and(|draft| draft.event.id == id) {
+            return true;
+        }
+        self.commit_draft();
+        let Some(original) = self.log.get(id) else { return false };
+        let event = Event { id: EventId::new(), ..original.clone() };
+        self.draft = Some(Draft { event, replaces: Some(id) });
+        self.log_revision += 1;
+        true
+    }
+
+    /// The tracks are recompiled before the next frame draws.
+    pub fn edit_draft(&mut self) -> Option<&mut Event> {
+        self.log_revision += 1;
+        self.draft.as_mut().map(|draft| &mut draft.event)
+    }
+
+    pub fn commit_draft(&mut self) {
+        let Some(draft) = self.draft.take() else { return };
+        // An untouched copy of a logged event changes nothing worth a removal.
+        let unchanged = draft.replaces.and_then(|id| self.log.get(id)).is_some_and(|original| {
+            (original.time, &original.kind) == (draft.event.time, &draft.event.kind)
+        });
+        if !unchanged {
+            if let Some(replaced) = draft.replaces {
+                self.log.remove(replaced);
+            }
+            self.log.insert(draft.event);
+        }
+        self.log_revision += 1;
+    }
+
+    /// Drop the draft, and remove the logged event it was editing.
+    pub fn delete_draft(&mut self) {
+        let Some(draft) = self.draft.take() else { return };
+        if let Some(replaced) = draft.replaces {
+            self.log.remove(replaced);
+        }
+        self.log_revision += 1;
+    }
+
+    /// The log with the draft applied: what the tracks are compiled from.
+    fn working_log(&self) -> std::borrow::Cow<'_, MissionLog> {
+        let Some(draft) = &self.draft else { return std::borrow::Cow::Borrowed(&self.log) };
+        let mut log = self.log.clone();
+        if let Some(replaced) = draft.replaces {
+            log.remove(replaced);
+        }
+        log.insert(draft.event.clone());
+        std::borrow::Cow::Owned(log)
     }
 
     pub fn clear(&mut self) {
@@ -138,7 +232,7 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     if missions.compiled_from == Some(from) {
         return;
     }
-    let compiled = compile(&system.0, &missions.log, &Options::default());
+    let compiled = compile(&system.0, &missions.working_log(), &Options::default());
     missions.compiled_from = Some(from);
 
     // The generation also moves on edits that change no track, every frame while the body
@@ -200,4 +294,55 @@ fn fingerprint(compiled: &Compiled) -> u64 {
         format!("{:?}", issue.reason).hash(&mut hasher);
     }
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::math::DVec3;
+    use em_mission::{BurnFrame, EventKind};
+
+    use super::*;
+
+    fn impulse(missions: &Missions, speed: f64) -> Event {
+        Event {
+            id: EventId::new(),
+            author: missions.author(),
+            craft: CraftId::from_u128(1),
+            time: Instant::J2000,
+            kind: EventKind::Impulse {
+                delta_v: DVec3::X * speed,
+                frame: BurnFrame::Orbital,
+                exhaust_velocity_m_s: None,
+            },
+        }
+    }
+
+    /// An edit is a removal and a replacement, but looking at an event must not be one.
+    #[test]
+    fn a_draft_joins_the_log_on_commit_and_replaces_only_when_changed() {
+        let mut missions = Missions::default();
+        let first = impulse(&missions, 10.0);
+        missions.draft_new(first.clone());
+        assert!(missions.log().is_empty());
+        assert_eq!(missions.working_log().len(), 1);
+        missions.commit_draft();
+        assert_eq!(missions.log().get(first.id), Some(&first));
+
+        assert!(missions.draft_existing(first.id));
+        assert_ne!(missions.draft().unwrap().id, first.id);
+        assert_eq!(missions.working_log().len(), 1);
+        missions.commit_draft();
+        assert!(missions.log().get(first.id).is_some());
+
+        assert!(missions.draft_existing(first.id));
+        let edited = missions.draft().unwrap().id;
+        missions.edit_draft().unwrap().time = Instant::from_seconds_since_j2000(60.0);
+        missions.commit_draft();
+        assert!(missions.log().get(first.id).is_none());
+        assert_eq!(missions.log().get(edited).unwrap().time, Instant::from_seconds_since_j2000(60.0));
+
+        assert!(missions.draft_existing(edited));
+        missions.delete_draft();
+        assert!(missions.log().is_empty() && missions.draft().is_none());
+    }
 }

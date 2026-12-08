@@ -1,0 +1,534 @@
+//! Editing impulses: a node on the path with a handle each way along the orbital axes, and a
+//! window that sets the same numbers and plans a node from a goal.
+//!
+//! Both edit the draft event in [`Missions`]. The tracks recompile from it every frame it
+//! changes, so the path after the node follows the edit.
+
+use bevy::math::{DMat3, DVec3};
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, egui};
+use em_foundations::time::{Instant, TimeDelta};
+use em_mission::{
+    BurnFrame, CraftId, Event, EventId, EventKind, KeyframeKind, Track, install, plan,
+};
+use em_sim::crossing::BodyPath;
+use em_sim::flight::maneuver::{self, Apsis};
+use em_sim::system::System;
+use em_sim::{burn, influence, propagate};
+
+use crate::body::universe::save::ViewSettings;
+use crate::camera::{Freecam, PlanetariumCamera};
+use crate::gui::planetarium::input::egui_wants_keyboard;
+use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings, format_sim_time_for_mode};
+use crate::missions::Missions;
+use crate::presentation::drawn_position;
+use crate::presentation::render_space::ToRender;
+use crate::sim::SimTime;
+use crate::sim::world::SimSystem;
+
+const HANDLE_REACH_PX: f32 = 62.0;
+const HANDLE_RADIUS_PX: f32 = 8.0;
+/// A handle pulled this far changes its component by [`PULL_RATE_M_S2`]. The rate grows with
+/// the square of the pull, so a short pull is fine and a long one is fast.
+const PULL_UNIT_PX: f32 = 40.0;
+const PULL_RATE_M_S2: f64 = 20.0;
+/// The node pulled [`PULL_UNIT_PX`] moves along the path by this fraction of an orbit a
+/// second.
+const SLIDE_ORBITS_PER_SECOND: f64 = 1.0 / 30.0;
+/// The slide rate for a leg with no period.
+const OPEN_LEG_SLIDE_SECONDS: f64 = 3_600.0;
+
+/// Prograde, normal, outward: one color an axis, filled toward positive.
+const AXIS_COLORS: [egui::Color32; 3] = [
+    egui::Color32::from_rgb(140, 220, 90),
+    egui::Color32::from_rgb(200, 120, 240),
+    egui::Color32::from_rgb(90, 200, 240),
+];
+const AXIS_NAMES: [&str; 3] = ["Prograde", "Normal", "Radial"];
+const NODE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Circularize,
+    ChangeApoapsis,
+    ChangePeriapsis,
+    Transfer,
+}
+
+impl Operation {
+    const ALL: [Self; 4] =
+        [Self::Circularize, Self::ChangeApoapsis, Self::ChangePeriapsis, Self::Transfer];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Circularize => "Circularize",
+            Self::ChangeApoapsis => "Change apoapsis",
+            Self::ChangePeriapsis => "Change periapsis",
+            Self::Transfer => "Transfer to",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Periapsis,
+    Apoapsis,
+    Clock,
+}
+
+impl Place {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Periapsis => "At periapsis",
+            Self::Apoapsis => "At apoapsis",
+            Self::Clock => "At the clock",
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct ManeuverPanel {
+    operation: Operation,
+    place: Place,
+    /// Above the primary's surface.
+    altitude_km: f64,
+    target: Option<String>,
+    no_solution: bool,
+}
+
+impl Default for ManeuverPanel {
+    fn default() -> Self {
+        Self {
+            operation: Operation::Circularize,
+            place: Place::Apoapsis,
+            altitude_km: 500.0,
+            target: None,
+            no_solution: false,
+        }
+    }
+}
+
+fn focused_craft(focused: &FocusedBodyState, missions: &Missions) -> Option<CraftId> {
+    let id = focused.current_body_id.as_deref()?;
+    missions.tracks().keys().copied().find(|craft| install::body_name(*craft) == id)
+}
+
+fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec3, frame: BurnFrame) -> Event {
+    Event {
+        id: EventId::new(),
+        author: missions.author(),
+        craft,
+        time,
+        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None },
+    }
+}
+
+/// Position and velocity relative to the primary just before `time`, so an impulse already
+/// at `time` is not counted.
+fn state_before(track: &Track, time: Instant) -> Option<(DVec3, DVec3)> {
+    let leg = track.legs.iter().rev().find(|leg| leg.start < time).or(track.legs.first())?;
+    leg.local_state_at(time)
+}
+
+/// The draft impulse's change of velocity in the orbital frame. An impulse given in
+/// simulation axes is converted and stays converted.
+fn orbital_delta_v(kind: &EventKind, basis: DMat3) -> Option<DVec3> {
+    let EventKind::Impulse { delta_v, frame, .. } = kind else { return None };
+    Some(match frame {
+        BurnFrame::Orbital => *delta_v,
+        BurnFrame::Inertial => basis.transpose() * *delta_v,
+    })
+}
+
+fn set_orbital_delta_v(missions: &mut Missions, wanted: DVec3) {
+    if let Some(Event { kind: EventKind::Impulse { delta_v, frame, .. }, .. }) = missions.edit_draft() {
+        *delta_v = wanted;
+        *frame = BurnFrame::Orbital;
+    }
+}
+
+pub fn maneuver_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut contexts: EguiContexts,
+    mut missions: ResMut<Missions>,
+    focused: Res<FocusedBodyState>,
+    sim_time: Res<SimTime>,
+) {
+    let add = keys.just_pressed(KeyCode::KeyN);
+    let delete = keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace);
+    let done = keys.just_pressed(KeyCode::Enter);
+    if !(add || delete || done) || egui_wants_keyboard(&mut contexts) {
+        return;
+    }
+    if add {
+        if let Some(craft) = focused_craft(&focused, &missions) {
+            let event = new_impulse(&missions, craft, sim_time.time, DVec3::ZERO, BurnFrame::Orbital);
+            missions.draft_new(event);
+        }
+    } else if missions.draft().is_some() {
+        if delete {
+            missions.delete_draft();
+        } else {
+            missions.commit_draft();
+        }
+    }
+}
+
+pub fn maneuver_gizmo(
+    mut missions: ResMut<Missions>,
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
+    view_settings: Res<ViewSettings>,
+    time: Res<Time>,
+    mut contexts: EguiContexts,
+    cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let Ok((camera, camera_transform, freecam)) = cameras.single() else { return };
+    let Some(draft) = missions.draft().cloned() else { return };
+    let Some(track) = missions.tracks().get(&draft.craft) else { return };
+    let Some((position, velocity)) = state_before(track, draft.time) else { return };
+    let Some(basis) = burn::orbital_basis(position, velocity) else { return };
+    let Some(delta_v) = orbital_delta_v(&draft.kind, basis) else { return };
+    let Some(node) = drawn_position(&system.0, track, draft.time, sim_time.time) else { return };
+    let slide_seconds = track
+        .leg_at(draft.time)
+        .and_then(|leg| leg.period())
+        .map_or(OPEN_LEG_SLIDE_SECONDS, |period| period.to_seconds() * SLIDE_ORBITS_PER_SECOND);
+    let earliest = track.start();
+
+    let scale = view_settings.distance_factor();
+    // The camera's `GlobalTransform` is a frame stale until `PostUpdate`.
+    let camera_global = GlobalTransform::from(*camera_transform);
+    let project = |point: DVec3| {
+        let world = point.to_render_relative(scale, freecam.bevy_pos);
+        camera.world_to_viewport(&camera_global, world).ok().map(|at| egui::pos2(at.x, at.y))
+    };
+    let Some(center) = project(node) else { return };
+    // Far enough along each axis to give a direction on screen at any zoom.
+    let range_m = f64::from(node.to_render_relative(scale, freecam.bevy_pos).length()) / scale;
+    let screen_axis = |axis: DVec3| {
+        let tip = project(node + axis * range_m * 0.2)?;
+        let along = tip - center;
+        (along.length() > 2.0).then(|| along.normalized())
+    };
+
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("maneuver_gizmo"),
+    ));
+    let dt = f64::from(time.delta_secs());
+    let pull_rate = |pull_px: f32| {
+        let units = f64::from(pull_px / PULL_UNIT_PX);
+        units * units.abs()
+    };
+    let grab = |index: usize, at: egui::Pos2, radius: f32| {
+        egui::Area::new(egui::Id::new(("maneuver_handle", index)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at - egui::Vec2::splat(radius))
+            .show(ctx, |ui| ui.allocate_response(egui::Vec2::splat(2.0 * radius), egui::Sense::drag()))
+            .inner
+    };
+
+    let mut wanted = delta_v;
+    for (axis, color) in AXIS_COLORS.iter().enumerate() {
+        let Some(direction) = screen_axis(basis.col(axis)) else { continue };
+        for (side, sign) in [1.0_f32, -1.0].into_iter().enumerate() {
+            let outward = direction * sign;
+            let rest = center + outward * HANDLE_REACH_PX;
+            let response = grab(axis * 2 + side, rest, HANDLE_RADIUS_PX);
+            let pull = response
+                .dragged()
+                .then(|| response.interact_pointer_pos())
+                .flatten()
+                .map_or(0.0, |pointer| (pointer - rest).dot(outward));
+            if pull != 0.0 {
+                wanted[axis] += f64::from(sign) * pull_rate(pull) * PULL_RATE_M_S2 * dt;
+            }
+            let at = rest + outward * pull;
+            painter.line_segment([center + outward * 10.0, at], egui::Stroke::new(1.5, *color));
+            if sign > 0.0 {
+                painter.circle_filled(at, HANDLE_RADIUS_PX, *color);
+            } else {
+                painter.circle_stroke(at, HANDLE_RADIUS_PX - 1.0, egui::Stroke::new(2.0, *color));
+            }
+            if response.hovered() || response.dragged() {
+                painter.text(
+                    at + egui::vec2(0.0, -HANDLE_RADIUS_PX - 3.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{} {:+.1} m/s", AXIS_NAMES[axis], wanted[axis]),
+                    egui::FontId::proportional(12.0),
+                    *color,
+                );
+            }
+        }
+    }
+
+    let middle = grab(6, center, HANDLE_RADIUS_PX);
+    let mut wanted_time = draft.time;
+    if let (true, Some(pointer)) = (middle.dragged(), middle.interact_pointer_pos()) {
+        let along = screen_axis(basis.col(0)).unwrap_or(egui::Vec2::X);
+        let slid = pull_rate((pointer - center).dot(along)) * slide_seconds * dt;
+        wanted_time = draft.time + TimeDelta::from_seconds(slid);
+        if let Some(earliest) = earliest {
+            wanted_time = wanted_time.max(earliest);
+        }
+    }
+    painter.circle_stroke(center, HANDLE_RADIUS_PX, egui::Stroke::new(2.0, NODE_COLOR));
+    painter.text(
+        center + egui::vec2(0.0, HANDLE_RADIUS_PX + 4.0),
+        egui::Align2::CENTER_TOP,
+        format!("{:.1} m/s", wanted.length()),
+        egui::FontId::proportional(12.0),
+        NODE_COLOR,
+    );
+
+    if wanted != delta_v {
+        set_orbital_delta_v(&mut missions, wanted);
+    }
+    if wanted_time != draft.time
+        && let Some(event) = missions.edit_draft()
+    {
+        event.time = wanted_time;
+    }
+}
+
+/// Bodies a transfer from about `primary` can aim at: the others orbiting it.
+fn transfer_targets(system: &System, primary: em_sim::id::BodyIndex, time: Instant) -> Vec<String> {
+    influence::children_at(system, primary, time)
+        .filter(|&body| !install::is_craft(system, body))
+        .map(|body| system.name(body).to_string())
+        .collect()
+}
+
+/// The node an operation asks for, as an event. `None` when it has no solution.
+fn plan_node(
+    panel: &ManeuverPanel,
+    missions: &Missions,
+    system: &System,
+    track: &Track,
+    now: Instant,
+) -> Option<Event> {
+    let from = track.start().map_or(now, |start| now.max(start));
+    let leg = track.leg_at(from)?;
+    let primary = system.index_of(leg.primary)?;
+    let apsis_radius = system.radius(primary) + panel.altitude_km * 1_000.0;
+    let orbital = |time: Instant, delta_v: DVec3| {
+        new_impulse(missions, track.craft, time, delta_v, BurnFrame::Orbital)
+    };
+    match panel.operation {
+        Operation::Circularize => {
+            let time = match panel.place {
+                Place::Periapsis => maneuver::next_apsis(track, from, Apsis::Periapsis)?,
+                Place::Apoapsis => maneuver::next_apsis(track, from, Apsis::Apoapsis)?,
+                Place::Clock => from,
+            };
+            Some(orbital(time, maneuver::circularize(track, time)?))
+        }
+        Operation::ChangeApoapsis => {
+            let time = maneuver::next_apsis(track, from, Apsis::Periapsis)?;
+            Some(orbital(time, maneuver::set_opposite_apsis(track, time, apsis_radius)?))
+        }
+        Operation::ChangePeriapsis => {
+            let time = maneuver::next_apsis(track, from, Apsis::Apoapsis)?;
+            Some(orbital(time, maneuver::set_opposite_apsis(track, time, apsis_radius)?))
+        }
+        Operation::Transfer => {
+            let target = system.by_name(panel.target.as_deref()?)?;
+            let mu = system.gravitational_constant() * system.mass(primary);
+            let here = leg.local_state_at(from)?.0.length();
+            let there = propagate::local_state_at(system, target, from)?.0.length();
+            // A Hohmann transfer's flight time, to center the search on.
+            let mean = 0.5 * (here + there);
+            let hohmann = std::f64::consts::PI * (mean * mean * mean / mu).sqrt();
+            let window = leg.period().map_or(hohmann, |period| period.to_seconds());
+            let transfer = plan::cheapest(
+                system,
+                track,
+                &BodyPath::new(system, target),
+                (from, from + TimeDelta::from_seconds(window)),
+                (TimeDelta::from_seconds(0.5 * hohmann), TimeDelta::from_seconds(1.5 * hohmann)),
+                32,
+            )?;
+            Some(new_impulse(
+                missions,
+                track.craft,
+                transfer.depart,
+                transfer.departure_delta_v,
+                BurnFrame::Inertial,
+            ))
+        }
+    }
+}
+
+pub fn maneuver_window(
+    mut contexts: EguiContexts,
+    mut missions: ResMut<Missions>,
+    mut panel: ResMut<ManeuverPanel>,
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
+    focused: Res<FocusedBodyState>,
+    clock: Res<MissionClockSettings>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let Some(craft) =
+        missions.draft().map(|draft| draft.craft).or_else(|| focused_craft(&focused, &missions))
+    else {
+        return;
+    };
+    let Some(track) = missions.tracks().get(&craft).cloned() else { return };
+    let draft = missions.draft().cloned();
+    let now = sim_time.time;
+
+    egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
+        ui.strong(&track.name);
+
+        let impulses: Vec<(Instant, EventId)> = track
+            .keyframes
+            .iter()
+            .filter(|keyframe| keyframe.kind == KeyframeKind::Impulse)
+            .filter_map(|keyframe| Some((keyframe.time, EventId::from_u128(keyframe.event?))))
+            .collect();
+        for (time, id) in impulses {
+            let selected = draft.as_ref().is_some_and(|draft| draft.id == id);
+            let label = format_sim_time_for_mode(clock.mode, time);
+            if ui.selectable_label(selected, label).clicked() && !selected {
+                missions.draft_existing(id);
+            }
+        }
+        if ui.button("Add node").clicked() {
+            let event = new_impulse(&missions, craft, now, DVec3::ZERO, BurnFrame::Orbital);
+            missions.draft_new(event);
+        }
+
+        if let Some(draft) = &draft {
+            ui.separator();
+            node_editor(ui, &mut missions, &track, draft, clock.mode);
+        }
+
+        ui.separator();
+        planner(ui, &mut panel, &system.0, &track, now);
+        if ui.button("Create node").clicked() {
+            let planned = plan_node(&panel, &missions, &system.0, &track, now);
+            panel.no_solution = planned.is_none();
+            if let Some(event) = planned {
+                missions.draft_new(event);
+            }
+        }
+        if panel.no_solution {
+            ui.colored_label(egui::Color32::from_rgb(230, 90, 80), "No solution");
+        }
+    });
+}
+
+fn node_editor(
+    ui: &mut egui::Ui,
+    missions: &mut Missions,
+    track: &Track,
+    draft: &Event,
+    mode: crate::gui::planetarium::MissionClockMode,
+) {
+    let basis = state_before(track, draft.time)
+        .and_then(|(position, velocity)| burn::orbital_basis(position, velocity));
+    let delta_v = basis.and_then(|basis| orbital_delta_v(&draft.kind, basis));
+
+    egui::Grid::new("maneuver_node").num_columns(2).show(ui, |ui| {
+        if let Some(delta_v) = delta_v {
+            let mut wanted = delta_v;
+            for axis in 0..3 {
+                ui.colored_label(AXIS_COLORS[axis], AXIS_NAMES[axis]);
+                ui.add(egui::DragValue::new(&mut wanted[axis]).speed(0.1).suffix(" m/s"));
+                ui.end_row();
+            }
+            ui.label("Total");
+            ui.label(format!("{:.1} m/s", wanted.length()));
+            ui.end_row();
+            if wanted != delta_v {
+                set_orbital_delta_v(missions, wanted);
+            }
+        }
+
+        ui.label("Time");
+        ui.label(format_sim_time_for_mode(mode, draft.time));
+        ui.end_row();
+        if let Some(start) = track.start() {
+            let mut after_start = (draft.time - start).to_seconds();
+            let before = after_start;
+            ui.label("After start");
+            ui.add(egui::DragValue::new(&mut after_start).speed(1.0).range(0.0..=f64::MAX).suffix(" s"));
+            ui.end_row();
+            if after_start != before
+                && let Some(event) = missions.edit_draft()
+            {
+                event.time = start + TimeDelta::from_seconds(after_start);
+            }
+        }
+    });
+
+    ui.horizontal(|ui| {
+        if ui.button("Done").clicked() {
+            missions.commit_draft();
+        }
+        if ui.button("Delete").clicked() {
+            missions.delete_draft();
+        }
+    });
+}
+
+fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track: &Track, now: Instant) {
+    let before = (panel.operation, panel.place, panel.altitude_km, panel.target.clone());
+    egui::ComboBox::from_id_salt("maneuver_operation")
+        .selected_text(panel.operation.label())
+        .show_ui(ui, |ui| {
+            for operation in Operation::ALL {
+                ui.selectable_value(&mut panel.operation, operation, operation.label());
+            }
+        });
+
+    match panel.operation {
+        Operation::Circularize => {
+            egui::ComboBox::from_id_salt("maneuver_place")
+                .selected_text(panel.place.label())
+                .show_ui(ui, |ui| {
+                    for place in [Place::Periapsis, Place::Apoapsis, Place::Clock] {
+                        ui.selectable_value(&mut panel.place, place, place.label());
+                    }
+                });
+        }
+        Operation::ChangeApoapsis | Operation::ChangePeriapsis => {
+            ui.horizontal(|ui| {
+                ui.label("Altitude");
+                ui.add(
+                    egui::DragValue::new(&mut panel.altitude_km)
+                        .speed(10.0)
+                        .range(0.0..=f64::MAX)
+                        .suffix(" km"),
+                );
+            });
+        }
+        Operation::Transfer => {
+            let from = track.start().map_or(now, |start| now.max(start));
+            let targets = track
+                .leg_at(from)
+                .and_then(|leg| system.index_of(leg.primary))
+                .map(|primary| transfer_targets(system, primary, from))
+                .unwrap_or_default();
+            if panel.target.as_ref().is_none_or(|target| !targets.contains(target)) {
+                panel.target = targets.first().cloned();
+            }
+            let name = |id: &str| {
+                system.by_name(id).map_or(id.to_string(), |body| system.info(body).display_name().to_string())
+            };
+            egui::ComboBox::from_id_salt("maneuver_target")
+                .selected_text(panel.target.as_deref().map(name).unwrap_or_default())
+                .show_ui(ui, |ui| {
+                    for target in &targets {
+                        ui.selectable_value(&mut panel.target, Some(target.clone()), name(target));
+                    }
+                });
+        }
+    }
+    if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone()) {
+        panel.no_solution = false;
+    }
+}

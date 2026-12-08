@@ -92,7 +92,7 @@ pub fn handle_revolve_frame_shortcut(
     }
 }
 
-fn egui_wants_keyboard(contexts: &mut EguiContexts) -> bool {
+pub(crate) fn egui_wants_keyboard(contexts: &mut EguiContexts) -> bool {
     contexts
         .ctx_mut()
         .is_ok_and(|ctx| ctx.egui_wants_keyboard_input())

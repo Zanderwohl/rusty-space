@@ -8,6 +8,7 @@
 //! A craft is a point mass that attracts nothing. Meters, meters a second, kilograms,
 //! newtons; simulation space.
 
+pub mod maneuver;
 mod path;
 mod search;
 

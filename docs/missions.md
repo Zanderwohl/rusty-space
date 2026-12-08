@@ -5,11 +5,11 @@ times. Nothing is synchronized in real time: players exchange events, and every 
 computes trajectories from the same events. Tracks are never exchanged. A player can move the clock to any
 instant, add a mission in the past, and see what it changes.
 
-**Status: partly built.** The engine-free layers are `em_sim::flight` and
-`crates/em-mission`, with a Lambert solver in `em_foundations::kepler::lambert`. The app compiles a log held in `missions::Missions` and
-draws the tracks and a timeline strip, but the only log is the hard-coded one in
-`src/missions/demo.rs`: there is no maneuver editor, no persistence and no exchange between
-players.
+**Status: partly built.** The engine-free layers are `em_sim::flight` and `crates/em-mission`,
+with a Lambert solver in `em_foundations::kepler::lambert`. The app compiles a log held in
+`missions::Missions` and draws the tracks and a timeline strip, and has a maneuver editor for
+impulses. The log starts as the hard-coded one in `src/missions/demo.rs`: there is no persistence
+and no exchange between players.
 
 ## Model
 
@@ -128,12 +128,34 @@ parent.
 In play the view pages when the head comes within a tenth of the width of the edge it is
 moving toward.
 
+**Maneuver editor.** `gui/planetarium/windows/maneuver.rs` edits impulses in two ways, both
+writing one draft event held in `Missions`. The draft compiles with the log, so the path
+after the node follows the edit, and it joins the log when the edit is finished. A changed
+event is logged as a removal and a replacement under a new id; the draft keeps a drag from
+adding one of each per frame.
+
+- **Node.** The impulse being edited is drawn on its path with a handle each way along
+  prograde, normal and radial. Pulling a handle changes that component at a rate that grows
+  with the square of the pull, and pulling the node itself slides it along the path. The
+  axes are those of `BurnFrame::Orbital` just before the impulse.
+- **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
+  selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
+  circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
+  transfer to another body about the same primary (`em_mission::plan::cheapest`).
+
+| Input | Effect |
+|---|---|
+| `N` | Add a node for the selected craft at the clock. |
+| Click an impulse mark on the timeline | Edit that impulse. |
+| `Enter` | Finish the edit. |
+| `Delete` | Remove the impulse. |
+
 ## Not built
 
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
-| Maneuver editor | Writes events to the log. Never writes the arena. |
+| Maneuver editor, the rest | Finite burns, separation, docking and deploy have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

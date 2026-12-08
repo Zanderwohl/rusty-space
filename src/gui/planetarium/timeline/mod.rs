@@ -1,5 +1,5 @@
 //! The mission timeline: a strip along the bottom with a ruler, a row per craft and the
-//! scrub head. It reads [`Missions`] and writes only the clock. `docs/missions.md` has the
+//! scrub head. It reads [`Missions`], sets the clock, and picks the impulse to edit. `docs/missions.md` has the
 //! design.
 //!
 //! The strip is Bevy UI, but its pointer handling is worked out from the window's cursor
@@ -97,7 +97,7 @@ pub fn timeline_input(
     mut hover: ResMut<TrackHover>,
     mut focused: ResMut<FocusedBodyState>,
     rows: Res<StripRows>,
-    missions: Res<Missions>,
+    mut missions: ResMut<Missions>,
     settings: Res<Settings>,
     system: Res<SimSystem>,
     time: Res<Time>,
@@ -205,6 +205,9 @@ pub fn timeline_input(
             } else if let Some(keyframe) = &hover.0 {
                 if can_set_clock {
                     sim_time.time = keyframe.time;
+                }
+                if let Some(node) = missions.impulse_at(keyframe.craft, keyframe.time) {
+                    missions.draft_existing(node);
                 }
             } else {
                 timeline.drag = Some(Drag::Pan);

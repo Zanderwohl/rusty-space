@@ -318,7 +318,7 @@ pub fn draw_craft_markers(
 
 /// Where a point of a track at `time` is drawn with the clock at `now`: on its leg's tube,
 /// which is not where the craft was in space unless `time` is `now`.
-fn drawn_position(system: &System, track: &Track, time: Instant, now: Instant) -> Option<DVec3> {
+pub(crate) fn drawn_position(system: &System, track: &Track, time: Instant, now: Instant) -> Option<DVec3> {
     let leg = track.leg_at(time).or(track.legs.last())?;
     let placed = TrackLeg {
         craft: track.craft,
