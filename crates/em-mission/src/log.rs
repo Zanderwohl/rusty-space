@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::Event;
+use crate::event::{Event, EventKind};
 use crate::id::{CraftId, EventId};
 
 /// Every event anyone has added, and the ids of those since removed.
@@ -75,6 +75,32 @@ impl MissionLog {
             a.time.cmp(&b.time).then(a.kind.rank().cmp(&b.kind.rank())).then(a.id.cmp(&b.id))
         });
         events
+    }
+
+    /// `craft` and every craft tied to it by a separation or a docking, directly or through
+    /// others. No event of a craft outside the family can change a track inside it.
+    pub fn family(&self, craft: CraftId) -> BTreeSet<CraftId> {
+        let ties: Vec<(CraftId, CraftId)> = self
+            .events
+            .values()
+            .filter_map(|event| match &event.kind {
+                EventKind::Separate { child, .. } => Some((event.craft, *child)),
+                EventKind::Dock { target } => Some((event.craft, *target)),
+                _ => None,
+            })
+            .collect();
+        let mut family = BTreeSet::from([craft]);
+        loop {
+            let before = family.len();
+            for (a, b) in &ties {
+                if family.contains(a) || family.contains(b) {
+                    family.extend([*a, *b]);
+                }
+            }
+            if family.len() == before {
+                return family;
+            }
+        }
     }
 
     pub fn for_craft(&self, craft: CraftId) -> impl Iterator<Item = &Event> {

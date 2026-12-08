@@ -11,7 +11,7 @@
 //! still compiles. That is what happens to later events when an earlier one is inserted
 //! underneath them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use em_foundations::kepler::state;
 use em_sim::flight::{Burn, Flight, Refusal};
@@ -65,10 +65,25 @@ pub struct Compiled {
 }
 
 pub fn compile(system: &System, log: &MissionLog, options: &Options) -> Compiled {
+    replay(system, options, log.in_order())
+}
+
+/// [`compile`] for one [`MissionLog::family`] alone. Its tracks and issues are the ones the
+/// whole log gives for those craft.
+pub fn compile_family(
+    system: &System,
+    log: &MissionLog,
+    options: &Options,
+    family: &BTreeSet<CraftId>,
+) -> Compiled {
+    let events = log.in_order().into_iter().filter(|event| family.contains(&event.craft)).collect();
+    replay(system, options, events)
+}
+
+fn replay(system: &System, options: &Options, events: Vec<&Event>) -> Compiled {
     let mut builders: BTreeMap<CraftId, Craft> = BTreeMap::new();
     let mut issues = Vec::new();
 
-    let events = log.in_order();
     for instant in events.chunk_by(|a, b| a.time == b.time) {
         let creates = |event: &&Event| {
             matches!(event.kind, EventKind::Deploy { .. } | EventKind::Separate { .. })

@@ -38,7 +38,7 @@ pub mod plan;
 mod track;
 
 pub use em_sim::burn::BurnTable;
-pub use compile::{Compiled, Issue, Options, Reason, compile};
+pub use compile::{Compiled, Issue, Options, Reason, compile, compile_family};
 pub use event::{BurnFrame, Event, EventKind, OrbitElements};
 pub use id::{AuthorId, CraftId, EventId};
 pub use log::MissionLog;

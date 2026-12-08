@@ -134,6 +134,17 @@ impl Path {
         Some(self.leg_at(time)?.mass_at(time))
     }
 
+    /// Position and velocity relative to the primary just before `time`: whatever starts a
+    /// leg at `time` has not applied yet. `None` outside the path's span.
+    pub fn local_state_before(&self, time: Instant) -> Option<(DVec3, DVec3)> {
+        let first = self.legs.first()?;
+        if time < first.start || self.end.is_some_and(|end| time > end) {
+            return None;
+        }
+        let leg = self.legs.iter().rev().find(|leg| leg.start < time).unwrap_or(first);
+        leg.local_state_at(time)
+    }
+
     /// The path as a body's motive: a timeline event per leg, and the span as the lifetime.
     /// `None` when the path has no legs or a leg's primary is not in `system`.
     pub fn motive(&self, system: &System) -> Option<Motive> {

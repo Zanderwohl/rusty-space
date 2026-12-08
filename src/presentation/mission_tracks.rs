@@ -6,6 +6,8 @@
 //! is then about its primary now, a leg to come joins the leg before it, and a leg already
 //! flown joins the leg after it. `docs/missions.md` has the rest.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
@@ -96,6 +98,8 @@ pub struct TrackMeshes {
     would_be: Handle<TrajectoryMaterial>,
     /// Track revision and view scale the meshes were baked at.
     built: Option<(u64, f64)>,
+    /// `Missions::track_print` of each craft whose legs are baked.
+    baked: BTreeMap<CraftId, u64>,
 }
 
 impl TrackMeshes {
@@ -119,7 +123,7 @@ pub fn rebuild_track_legs(
     system: Res<SimSystem>,
     view_settings: Res<ViewSettings>,
     mut state: ResMut<TrackMeshes>,
-    existing: Query<Entity, With<TrackLeg>>,
+    existing: Query<(Entity, &TrackLeg)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
@@ -128,7 +132,22 @@ pub fn rebuild_track_legs(
     if state.built == Some(key) {
         return;
     }
+    let rescaled = state.built.is_none_or(|(_, baked_at)| baked_at != scale);
     state.built = Some(key);
+    // A dragged maneuver node changes one craft's track a frame, so the others keep theirs.
+    let stale = |craft: CraftId| rescaled || state.baked.get(&craft).copied() != missions.track_print(craft);
+    let stale: BTreeSet<CraftId> = state
+        .baked
+        .keys()
+        .chain(missions.tracks().keys())
+        .copied()
+        .filter(|craft| stale(*craft))
+        .collect();
+    state.baked = missions
+        .tracks()
+        .keys()
+        .filter_map(|craft| Some((*craft, missions.track_print(*craft)?)))
+        .collect();
 
     if state.in_flight == Handle::default() {
         let material = |brightness, dash_period, dash_fill| TrajectoryMaterial {
@@ -151,11 +170,13 @@ pub fn rebuild_track_legs(
         state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS, DOT_PERIOD, DOT_FILL));
     }
 
-    for entity in &existing {
-        commands.entity(entity).despawn();
+    for (entity, leg) in &existing {
+        if stale.contains(&leg.craft) {
+            commands.entity(entity).despawn();
+        }
     }
 
-    for track in missions.tracks().values() {
+    for track in missions.tracks().values().filter(|track| stale.contains(&track.craft)) {
         let Some(reference) = reference_body(&system.0, track) else { continue };
         for (index, leg) in track.legs.iter().enumerate() {
             let mut spawn = |points: Vec<DVec3>, would_be: bool| {

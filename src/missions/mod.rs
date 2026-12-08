@@ -26,7 +26,12 @@ pub struct Missions {
     compiled: Compiled,
     /// Log revision and arena generation the tracks were compiled from.
     compiled_from: Option<(u64, u32)>,
-    fingerprint: u64,
+    /// Bumped by an edit to the draft alone, which recompiles only the draft's family.
+    draft_revision: u64,
+    compiled_draft: u64,
+    /// A hash of each track, to tell which changed.
+    track_prints: BTreeMap<CraftId, u64>,
+    issues_print: u64,
     track_revision: u64,
     demo_tried: bool,
     draft: Option<Draft>,
@@ -48,7 +53,10 @@ impl Default for Missions {
             log_revision: 0,
             compiled: Compiled { tracks: BTreeMap::new(), issues: Vec::new() },
             compiled_from: None,
-            fingerprint: 0,
+            draft_revision: 0,
+            compiled_draft: 0,
+            track_prints: BTreeMap::new(),
+            issues_print: 0,
             track_revision: 0,
             demo_tried: false,
             draft: None,
@@ -81,13 +89,23 @@ impl Missions {
         self.track_revision
     }
 
-    /// The impulse event behind `craft`'s keyframe at `time`, if there is one.
+    /// `craft`'s impulse events in time order, the draft included, whether or not they
+    /// applied.
+    pub fn impulses(&self, craft: CraftId) -> Vec<Event> {
+        self.working_log()
+            .for_craft(craft)
+            .filter(|event| matches!(event.kind, em_mission::EventKind::Impulse { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// `craft`'s impulse event at `time`, if there is one.
     pub fn impulse_at(&self, craft: CraftId, time: Instant) -> Option<EventId> {
-        self.tracks().get(&craft)?.keyframes.iter().find_map(|keyframe| {
-            (keyframe.time == time && keyframe.kind == em_mission::KeyframeKind::Impulse)
-                .then(|| keyframe.event.map(EventId::from_u128))
-                .flatten()
-        })
+        self.impulses(craft).iter().find(|event| event.time == time).map(|event| event.id)
+    }
+
+    pub fn applied(&self, event: EventId) -> bool {
+        !self.issues().iter().any(|issue| issue.event == event)
     }
 
     /// Who events made on this machine are attributed to.
@@ -114,24 +132,37 @@ impl Missions {
         }
         self.commit_draft();
         let Some(original) = self.log.get(id) else { return false };
-        let event = Event { id: EventId::new(), ..original.clone() };
+        let event = Event { id: EventId::new(), author: self.author, ..original.clone() };
         self.draft = Some(Draft { event, replaces: Some(id) });
         self.log_revision += 1;
         true
     }
 
-    /// The tracks are recompiled before the next frame draws.
+    /// The draft's craft, and any tied to it, are recompiled before the next frame draws.
     pub fn edit_draft(&mut self) -> Option<&mut Event> {
-        self.log_revision += 1;
-        self.draft.as_mut().map(|draft| &mut draft.event)
+        let draft = self.draft.as_mut()?;
+        self.draft_revision += 1;
+        Some(&mut draft.event)
+    }
+
+    /// Changes when this craft's track does. `None` for a craft with no track.
+    pub fn track_print(&self, craft: CraftId) -> Option<u64> {
+        self.track_prints.get(&craft).copied()
     }
 
     pub fn commit_draft(&mut self) {
         let Some(draft) = self.draft.take() else { return };
         // An untouched copy of a logged event changes nothing worth a removal.
-        let unchanged = draft.replaces.and_then(|id| self.log.get(id)).is_some_and(|original| {
-            (original.time, &original.kind) == (draft.event.time, &draft.event.kind)
-        });
+        let unchanged = match draft.replaces.and_then(|id| self.log.get(id)) {
+            Some(original) => {
+                (original.time, &original.kind) == (draft.event.time, &draft.event.kind)
+            }
+            // A new node nobody pulled would only split the leg it sits on.
+            None => matches!(
+                draft.event.kind,
+                em_mission::EventKind::Impulse { delta_v, .. } if delta_v == bevy::math::DVec3::ZERO
+            ),
+        };
         if !unchanged {
             if let Some(replaced) = draft.replaces {
                 self.log.remove(replaced);
@@ -162,7 +193,11 @@ impl Missions {
     }
 
     pub fn clear(&mut self) {
-        *self = Self { track_revision: self.track_revision + 1, ..Default::default() };
+        *self = Self {
+            track_revision: self.track_revision + 1,
+            author: self.author,
+            ..Default::default()
+        };
     }
 }
 
@@ -228,42 +263,86 @@ pub fn mark_craft_entities(
 }
 
 pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Missions>) {
+    let missions = &mut *missions;
     let from = (missions.log_revision, system.0.generation());
-    if missions.compiled_from == Some(from) {
+    let whole = missions.compiled_from != Some(from);
+    if !whole && missions.compiled_draft == missions.draft_revision {
         return;
     }
-    let compiled = compile(&system.0, &missions.working_log(), &Options::default());
     missions.compiled_from = Some(from);
+    missions.compiled_draft = missions.draft_revision;
+
+    // An edit to the draft can only change its own craft and those tied to it, and a drag
+    // makes one every frame.
+    let family = match (&missions.draft, whole) {
+        (Some(draft), false) => Some(missions.log.family(draft.event.craft)),
+        _ => None,
+    };
+    let working = missions.working_log().into_owned();
+    let options = Options::default();
+    let recompiled: Vec<CraftId> = match &family {
+        Some(family) => {
+            let part = em_mission::compile_family(&system.0, &working, &options, family);
+            let compiled = &mut missions.compiled;
+            compiled.tracks.retain(|craft, _| !family.contains(craft));
+            compiled.issues.retain(|issue| {
+                working.get(issue.event).is_some_and(|event| !family.contains(&event.craft))
+            });
+            compiled.tracks.extend(part.tracks);
+            compiled.issues.extend(part.issues);
+            family.iter().copied().collect()
+        }
+        None => {
+            missions.compiled = compile(&system.0, &working, &options);
+            missions.track_prints.retain(|craft, _| missions.compiled.tracks.contains_key(craft));
+            missions.compiled.tracks.keys().copied().collect()
+        }
+    };
+
+    let mut changed = std::collections::BTreeSet::new();
+    for craft in recompiled {
+        let print = missions.compiled.tracks.get(&craft).map(track_print);
+        let before = match print {
+            Some(print) => missions.track_prints.insert(craft, print),
+            None => missions.track_prints.remove(&craft),
+        };
+        if before != print {
+            changed.insert(craft);
+        }
+    }
+    let issues_print = issues_print(&missions.compiled.issues);
+    let first = missions.track_revision == 0;
+    let same = changed.is_empty() && issues_print == missions.issues_print && !first;
+    // A loaded universe replaces the arena, and the craft with it.
+    let arena_replaced = missions.compiled.tracks.values().any(|track| !track.legs.is_empty())
+        && !system.0.indices().any(|i| install::is_craft(&system.0, i));
+    if same && !arena_replaced {
+        return;
+    }
+    if issues_print != missions.issues_print || first {
+        for issue in &missions.compiled.issues {
+            warn!("mission event {:?} did not apply: {:?}", issue.event, issue.reason);
+        }
+    }
+    missions.issues_print = issues_print;
 
     // The generation also moves on edits that change no track, every frame while the body
-    // editor is open or a chain is being solved.
-    let fingerprint = fingerprint(&compiled);
-    let same_tracks = fingerprint == missions.fingerprint && missions.track_revision > 0;
-    // A loaded universe replaces the arena, and the craft with it.
-    let arena_replaced = compiled.tracks.values().any(|track| !track.legs.is_empty())
-        && !system.0.indices().any(|i| install::is_craft(&system.0, i));
-    if same_tracks && !arena_replaced {
-        return;
-    }
-
-    install::sync(&mut system.0, &compiled.tracks);
+    // editor is open or a chain is being solved, so tracks that did not change are left.
+    install::sync_changed(&mut system.0, &missions.compiled.tracks, |craft| {
+        arena_replaced || changed.contains(&craft)
+    });
     // Places the new bodies this frame, and brings the derived columns in line with them.
     let time = system.0.time();
     propagate::evaluate_at(&mut system.0, time);
     // Installing moved the generation; without this the next frame would compile again.
     missions.compiled_from = Some((missions.log_revision, system.0.generation()));
-    for issue in &compiled.issues {
-        warn!("mission event {:?} did not apply: {:?}", issue.event, issue.reason);
-    }
-    missions.compiled = compiled;
-    missions.fingerprint = fingerprint;
-    if !same_tracks {
+    if !same {
         missions.track_revision += 1;
     }
 }
 
-/// Covers everything a view draws from.
-fn fingerprint(compiled: &Compiled) -> u64 {
+/// Covers everything a view draws from one track.
+fn track_print(track: &Track) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let state = |hasher: &mut std::collections::hash_map::DefaultHasher, leg: &em_mission::Leg, time| {
         if let Some((position, velocity)) = leg.local_state_at(time) {
@@ -272,24 +351,26 @@ fn fingerprint(compiled: &Compiled) -> u64 {
             }
         }
     };
-    for (craft, track) in &compiled.tracks {
-        craft.hash(&mut hasher);
-        track.name.hash(&mut hasher);
-        track.end.hash(&mut hasher);
-        for leg in &track.legs {
-            (leg.start, leg.end, leg.primary).hash(&mut hasher);
-            leg.mass_kg.to_bits().hash(&mut hasher);
-            state(&mut hasher, leg, leg.start);
-            if let Some(end) = leg.end {
-                state(&mut hasher, leg, end);
-            }
-        }
-        for keyframe in &track.keyframes {
-            (keyframe.time, keyframe.event).hash(&mut hasher);
-            format!("{:?}", keyframe.kind).hash(&mut hasher);
+    track.name.hash(&mut hasher);
+    track.end.hash(&mut hasher);
+    for leg in &track.legs {
+        (leg.start, leg.end, leg.primary).hash(&mut hasher);
+        leg.mass_kg.to_bits().hash(&mut hasher);
+        state(&mut hasher, leg, leg.start);
+        if let Some(end) = leg.end {
+            state(&mut hasher, leg, end);
         }
     }
-    for issue in &compiled.issues {
+    for keyframe in &track.keyframes {
+        (keyframe.time, keyframe.event).hash(&mut hasher);
+        format!("{:?}", keyframe.kind).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn issues_print(issues: &[Issue]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for issue in issues {
         issue.event.hash(&mut hasher);
         format!("{:?}", issue.reason).hash(&mut hasher);
     }
@@ -344,5 +425,58 @@ mod tests {
         assert!(missions.draft_existing(edited));
         missions.delete_draft();
         assert!(missions.log().is_empty() && missions.draft().is_none());
+    }
+
+    /// A dragged node edits the draft every frame. Only its craft may be recompiled and
+    /// rebaked, and the result must match a compile of the whole log.
+    #[test]
+    fn a_draft_edit_changes_only_its_own_crafts_track() {
+        use bevy::ecs::system::RunSystemOnce;
+        use em_sim::presets::soi_test;
+        use em_sim::system::System;
+
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let mut missions = Missions::default();
+        *missions.edit() = demo::log(&system, Instant::J2000).expect("Earth and Luna are present");
+        let mut world = World::new();
+        world.insert_resource(SimSystem(system));
+        world.insert_resource(missions);
+        world.run_system_once(recompile_missions).unwrap();
+
+        let (craft, start, prints) = {
+            let missions = world.resource::<Missions>();
+            let track = missions.tracks().values().find(|track| track.name == "Selene").unwrap();
+            let prints: BTreeMap<CraftId, u64> =
+                missions.tracks().keys().map(|c| (*c, missions.track_print(*c).unwrap())).collect();
+            (track.craft, track.start().unwrap(), prints)
+        };
+        let mut missions = world.resource_mut::<Missions>();
+        let node = Event {
+            craft,
+            time: start + em_foundations::time::TimeDelta::from_seconds(120.0),
+            ..impulse(&missions, 0.0)
+        };
+        missions.draft_new(node);
+        world.run_system_once(recompile_missions).unwrap();
+        let revision = world.resource::<Missions>().track_revision();
+
+        let mut missions = world.resource_mut::<Missions>();
+        let Some(Event { kind: EventKind::Impulse { delta_v, .. }, .. }) = missions.edit_draft() else {
+            panic!("the draft is an impulse");
+        };
+        *delta_v = DVec3::X * 25.0;
+        world.run_system_once(recompile_missions).unwrap();
+
+        let missions = world.resource::<Missions>();
+        assert_eq!(missions.track_revision(), revision + 1);
+        for (other, print) in &prints {
+            assert_eq!(missions.track_print(*other) == Some(*print), *other != craft);
+        }
+        let whole = compile(&world.resource::<SimSystem>().0, &missions.working_log(), &Options::default());
+        assert_eq!(missions.issues(), whole.issues);
+        for (craft, track) in missions.tracks() {
+            assert_eq!(track.keyframes, whole.tracks[craft].keyframes);
+        }
     }
 }

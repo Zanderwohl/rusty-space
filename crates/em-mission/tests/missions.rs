@@ -612,3 +612,62 @@ fn a_burn_to_exactly_escape_speed_still_gives_a_track() {
     assert!(kinds(track).contains(&KeyframeKind::SoiExit(system.id(earth))), "{:?}", kinds(track));
 }
 
+
+/// The app recompiles one family while a maneuver node is dragged. A family's tracks must
+/// be the ones the whole log gives.
+#[test]
+fn a_family_compiles_to_the_tracks_the_whole_log_gives() {
+    let system = system();
+    let other = CraftId::from_u128(12);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
+        separate(2, seconds(1_000.0), 1.0),
+        prograde(3, PROBE, seconds(2_000.0), 50.0),
+        deploy(4, other, seconds(0.0), 1_000.0, LEO_RADIUS + 1.0e5),
+        prograde(5, other, seconds(500.0), 20.0),
+        // Refused: no such craft.
+        prograde(6, CraftId::from_u128(13), seconds(10.0), 1.0),
+    ]);
+    let family = log.family(PROBE);
+    assert_eq!(family, [SHIP, PROBE].into());
+    assert_eq!(log.family(other), [other].into());
+
+    let whole = compile(&system, &log, &Options::default());
+    let part = em_mission::compile_family(&system, &log, &Options::default(), &family);
+    assert_eq!(part.tracks.keys().collect::<Vec<_>>(), [&SHIP, &PROBE]);
+    assert!(part.issues.is_empty(), "{:?}", part.issues);
+    for (craft, track) in &part.tracks {
+        let all = &whole.tracks[craft];
+        assert_eq!(track.keyframes, all.keyframes);
+        for time in [1_500.0, 2_500.0, 9_000.0].map(seconds) {
+            assert_eq!(track.local_state_at(time), all.local_state_at(time));
+        }
+    }
+}
+
+/// A periapsis planned below the surface is flown, and the craft ends where it meets the
+/// surface.
+#[test]
+fn a_periapsis_set_below_the_surface_ends_the_craft_at_impact() {
+    use em_sim::flight::maneuver::set_opposite_apsis;
+
+    let system = system();
+    let earth = system.by_name("Earth").unwrap();
+    let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS)]);
+    let at = seconds(600.0);
+    let track = &compile(&system, &log, &Options::default()).tracks[&SHIP];
+    let delta_v = set_opposite_apsis(track, at, system.radius(earth) - 2.0e5).unwrap();
+    log.insert(event(2, SHIP, at, EventKind::Impulse {
+        delta_v,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+    }));
+
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track).last(), Some(&KeyframeKind::Impact(system.id(earth))));
+    let end = track.end.expect("the craft is gone");
+    let height = track.local_state_at(end).unwrap().0.length() - system.radius(earth);
+    assert!(height.abs() < 100.0, "ended {height} m from the surface");
+}

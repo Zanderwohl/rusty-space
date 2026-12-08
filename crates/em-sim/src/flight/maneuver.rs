@@ -7,7 +7,7 @@
 use em_foundations::time::Instant;
 use glam::DVec3;
 
-use super::path::{Motion, Path};
+use super::path::{Leg, Motion, Path};
 use crate::burn;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,10 +16,19 @@ pub enum Apsis {
     Apoapsis,
 }
 
-/// The next passage through `apsis` after `from`, on the coast in force then. `None` on a
-/// burn, for the apoapsis of an open arc, and when the leg ends first.
+/// The first passage through `apsis` after `from` that the craft flies. A leg that ends
+/// before reaching the apsis is passed over for the legs after it. `None` when no coast
+/// from `from` on reaches one.
 pub fn next_apsis(path: &Path, from: Instant, apsis: Apsis) -> Option<Instant> {
-    let leg = path.leg_at(from)?;
+    path.leg_at(from)?;
+    path.legs
+        .iter()
+        .filter(|leg| leg.end.is_none_or(|end| end > from))
+        .find_map(|leg| apsis_on(leg, from.max(leg.start), apsis))
+}
+
+/// The passage after `from` on this leg, if the leg lasts that long.
+fn apsis_on(leg: &Leg, from: Instant, apsis: Apsis) -> Option<Instant> {
     let Motion::Coast { arc, mu } = &leg.motion else { return None };
     let periapsis = arc.time_at_periapsis_passage(*mu);
     let time = if arc.is_open() {
@@ -56,10 +65,12 @@ pub fn set_opposite_apsis(path: &Path, at: Instant, radius_m: f64) -> Option<DVe
     orbital(position, velocity, along_track(position, velocity)? * speed)
 }
 
-/// Position and velocity relative to the primary just before `at`, and the primary's mu.
+/// Position and velocity relative to the primary at `at`, and the primary's mu.
+///
+/// After everything already at `at` has applied, because an impulse added there applies
+/// after it too.
 fn coast_state(path: &Path, at: Instant) -> Option<(DVec3, DVec3, f64)> {
-    // The leg that ends at `at`, where one does: an impulse already there starts a new leg.
-    let leg = path.legs.iter().rev().find(|leg| leg.start < at).or(path.legs.first())?;
+    let leg = path.leg_at(at)?;
     let Motion::Coast { mu, .. } = &leg.motion else { return None };
     let (position, velocity) = leg.local_state_at(at)?;
     Some((position, velocity, *mu))
@@ -145,6 +156,21 @@ mod tests {
         assert!((apoapsis - 42.0e6).abs() < 1.0, "{apoapsis}");
     }
 
+    /// A second node planned from the same instant must see the orbit the first one left.
+    #[test]
+    fn planning_reads_the_state_after_an_impulse_already_there() {
+        let system = system();
+        let options = Options::default();
+        let mut flight = ellipse(&system);
+        let at = next_apsis(flight.path(), Instant::J2000, Apsis::Apoapsis).unwrap();
+        let delta_v = circularize(flight.path(), at).unwrap();
+        flight.impulse(&system, &options, at, delta_v, BurnFrame::Orbital, None, None).unwrap();
+        let again = circularize(flight.path(), at).unwrap();
+        assert!(again.length() < 1e-6, "{again:?}");
+        // The leg that ended at the node is passed over for the circle after it.
+        assert!(next_apsis(flight.path(), Instant::J2000, Apsis::Apoapsis).is_some());
+    }
+
     #[test]
     fn apsides_come_in_order_and_after_the_instant_asked() {
         let system = system();
@@ -153,6 +179,7 @@ mod tests {
         let apoapsis = next_apsis(path, Instant::J2000, Apsis::Apoapsis).unwrap();
         let periapsis = next_apsis(path, Instant::J2000, Apsis::Periapsis).unwrap();
         assert!(Instant::J2000 < apoapsis && apoapsis < periapsis);
+        assert!(next_apsis(path, Instant::J2000 - TimeDelta::from_seconds(1.0), Apsis::Apoapsis).is_none());
         let later = next_apsis(path, apoapsis, Apsis::Apoapsis).unwrap();
         assert!(((later - apoapsis).to_seconds() - (periapsis - Instant::J2000).to_seconds()).abs() < 1e-3);
     }

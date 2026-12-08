@@ -8,9 +8,7 @@ use bevy::math::{DMat3, DVec3};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{
-    BurnFrame, CraftId, Event, EventId, EventKind, KeyframeKind, Track, install, plan,
-};
+use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind, Motion, Track, install, plan};
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
 use em_sim::system::System;
@@ -90,10 +88,12 @@ impl Place {
 pub struct ManeuverPanel {
     operation: Operation,
     place: Place,
-    /// Above the primary's surface.
+    /// Above the primary's surface. Negative is below it, where the craft ends at impact.
     altitude_km: f64,
     target: Option<String>,
     no_solution: bool,
+    /// The craft and draft `no_solution` was about.
+    shown: Option<(CraftId, Option<EventId>)>,
 }
 
 impl Default for ManeuverPanel {
@@ -104,6 +104,7 @@ impl Default for ManeuverPanel {
             altitude_km: 500.0,
             target: None,
             no_solution: false,
+            shown: None,
         }
     }
 }
@@ -123,11 +124,9 @@ fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec
     }
 }
 
-/// Position and velocity relative to the primary just before `time`, so an impulse already
-/// at `time` is not counted.
-fn state_before(track: &Track, time: Instant) -> Option<(DVec3, DVec3)> {
-    let leg = track.legs.iter().rev().find(|leg| leg.start < time).or(track.legs.first())?;
-    leg.local_state_at(time)
+/// An impulse inside a burn or outside the craft's span would not apply.
+fn can_add_node(track: &Track, time: Instant) -> bool {
+    track.leg_at(time).is_some_and(|leg| matches!(leg.motion, Motion::Coast { .. }))
 }
 
 /// The draft impulse's change of velocity in the orbital frame. An impulse given in
@@ -155,13 +154,15 @@ pub fn maneuver_keys(
     sim_time: Res<SimTime>,
 ) {
     let add = keys.just_pressed(KeyCode::KeyN);
-    let delete = keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace);
+    let delete = keys.just_pressed(KeyCode::Delete);
     let done = keys.just_pressed(KeyCode::Enter);
     if !(add || delete || done) || egui_wants_keyboard(&mut contexts) {
         return;
     }
     if add {
-        if let Some(craft) = focused_craft(&focused, &missions) {
+        if let Some(craft) = focused_craft(&focused, &missions)
+            && missions.tracks().get(&craft).is_some_and(|track| can_add_node(track, sim_time.time))
+        {
             let event = new_impulse(&missions, craft, sim_time.time, DVec3::ZERO, BurnFrame::Orbital);
             missions.draft_new(event);
         }
@@ -187,7 +188,7 @@ pub fn maneuver_gizmo(
     let Ok((camera, camera_transform, freecam)) = cameras.single() else { return };
     let Some(draft) = missions.draft().cloned() else { return };
     let Some(track) = missions.tracks().get(&draft.craft) else { return };
-    let Some((position, velocity)) = state_before(track, draft.time) else { return };
+    let Some((position, velocity)) = track.local_state_before(draft.time) else { return };
     let Some(basis) = burn::orbital_basis(position, velocity) else { return };
     let Some(delta_v) = orbital_delta_v(&draft.kind, basis) else { return };
     let Some(node) = drawn_position(&system.0, track, draft.time, sim_time.time) else { return };
@@ -213,10 +214,15 @@ pub fn maneuver_gizmo(
         (along.length() > 2.0).then(|| along.normalized())
     };
 
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::new("maneuver_gizmo"),
-    ));
+    // Under every window, so a window over the node takes the pointer. The painter's layer is
+    // an area because egui draws a bare layer after every area of its order.
+    let gizmo_id = egui::Id::new("maneuver_gizmo");
+    egui::Area::new(gizmo_id)
+        .order(egui::Order::Background)
+        .interactable(false)
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |_| {});
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, gizmo_id));
     let dt = f64::from(time.delta_secs());
     let pull_rate = |pull_px: f32| {
         let units = f64::from(pull_px / PULL_UNIT_PX);
@@ -224,7 +230,9 @@ pub fn maneuver_gizmo(
     };
     let grab = |index: usize, at: egui::Pos2, radius: f32| {
         egui::Area::new(egui::Id::new(("maneuver_handle", index)))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Background)
+            // A handle follows its node off the edge of the window.
+            .constrain(false)
             .fixed_pos(at - egui::Vec2::splat(radius))
             .show(ctx, |ui| ui.allocate_response(egui::Vec2::splat(2.0 * radius), egui::Sense::drag()))
             .inner
@@ -312,9 +320,20 @@ fn plan_node(
     let from = track.start().map_or(now, |start| now.max(start));
     let leg = track.leg_at(from)?;
     let primary = system.index_of(leg.primary)?;
-    let apsis_radius = system.radius(primary) + panel.altitude_km * 1_000.0;
     let orbital = |time: Instant, delta_v: DVec3| {
         new_impulse(missions, track.craft, time, delta_v, BurnFrame::Orbital)
+    };
+    // The burn point stays an apsis, so the target has to be on the far side of it.
+    let opposite = |burn_at: Apsis| {
+        let time = maneuver::next_apsis(track, from, burn_at)?;
+        let at = track.leg_at(time)?;
+        let here = at.local_state_at(time)?.0.length();
+        let target = system.radius(system.index_of(at.primary)?) + panel.altitude_km * 1_000.0;
+        let reachable = match burn_at {
+            Apsis::Periapsis => target >= here,
+            Apsis::Apoapsis => target > 0.0 && target <= here,
+        };
+        reachable.then(|| maneuver::set_opposite_apsis(track, time, target)).flatten().map(|dv| orbital(time, dv))
     };
     match panel.operation {
         Operation::Circularize => {
@@ -325,14 +344,8 @@ fn plan_node(
             };
             Some(orbital(time, maneuver::circularize(track, time)?))
         }
-        Operation::ChangeApoapsis => {
-            let time = maneuver::next_apsis(track, from, Apsis::Periapsis)?;
-            Some(orbital(time, maneuver::set_opposite_apsis(track, time, apsis_radius)?))
-        }
-        Operation::ChangePeriapsis => {
-            let time = maneuver::next_apsis(track, from, Apsis::Apoapsis)?;
-            Some(orbital(time, maneuver::set_opposite_apsis(track, time, apsis_radius)?))
-        }
+        Operation::ChangeApoapsis => opposite(Apsis::Periapsis),
+        Operation::ChangePeriapsis => opposite(Apsis::Apoapsis),
         Operation::Transfer => {
             let target = system.by_name(panel.target.as_deref()?)?;
             let mu = system.gravitational_constant() * system.mass(primary);
@@ -361,6 +374,19 @@ fn plan_node(
     }
 }
 
+/// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
+enum Action {
+    Select(EventId),
+    Add,
+    DeltaV(DVec3),
+    Time(Instant),
+    Done,
+    Delete,
+    Plan,
+}
+
+const REFUSED_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 90, 80);
+
 pub fn maneuver_window(
     mut contexts: EguiContexts,
     mut missions: ResMut<Missions>,
@@ -376,59 +402,94 @@ pub fn maneuver_window(
     else {
         return;
     };
-    let Some(track) = missions.tracks().get(&craft).cloned() else { return };
-    let draft = missions.draft().cloned();
     let now = sim_time.time;
+    let shown = Some((craft, missions.draft().map(|draft| draft.id)));
+    if panel.shown != shown {
+        panel.shown = shown;
+        panel.no_solution = false;
+    }
 
-    egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
-        ui.strong(&track.name);
+    let mut actions = Vec::new();
+    {
+        let missions = &*missions;
+        let Some(track) = missions.tracks().get(&craft) else { return };
+        let draft = missions.draft();
+        egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
+            ui.strong(&track.name);
 
-        let impulses: Vec<(Instant, EventId)> = track
-            .keyframes
-            .iter()
-            .filter(|keyframe| keyframe.kind == KeyframeKind::Impulse)
-            .filter_map(|keyframe| Some((keyframe.time, EventId::from_u128(keyframe.event?))))
-            .collect();
-        for (time, id) in impulses {
-            let selected = draft.as_ref().is_some_and(|draft| draft.id == id);
-            let label = format_sim_time_for_mode(clock.mode, time);
-            if ui.selectable_label(selected, label).clicked() && !selected {
+            for event in missions.impulses(craft) {
+                let selected = draft.is_some_and(|draft| draft.id == event.id);
+                let mut label = egui::RichText::new(format_sim_time_for_mode(clock.mode, event.time));
+                if !missions.applied(event.id) {
+                    label = label.color(REFUSED_COLOR);
+                }
+                if ui.selectable_label(selected, label).clicked() && !selected {
+                    actions.push(Action::Select(event.id));
+                }
+            }
+            if ui.add_enabled(can_add_node(track, now), egui::Button::new("Add node")).clicked() {
+                actions.push(Action::Add);
+            }
+
+            if let Some(draft) = draft {
+                ui.separator();
+                if !missions.applied(draft.id) {
+                    ui.colored_label(REFUSED_COLOR, "Did not apply");
+                }
+                node_editor(ui, &mut actions, track, draft, clock.mode);
+            }
+
+            ui.separator();
+            planner(ui, &mut panel, &system.0, track, now);
+            if ui.button("Create node").clicked() {
+                actions.push(Action::Plan);
+            }
+            if panel.no_solution {
+                ui.colored_label(REFUSED_COLOR, "No solution");
+            }
+        });
+    }
+
+    for action in actions {
+        match action {
+            Action::Select(id) => {
                 missions.draft_existing(id);
             }
-        }
-        if ui.button("Add node").clicked() {
-            let event = new_impulse(&missions, craft, now, DVec3::ZERO, BurnFrame::Orbital);
-            missions.draft_new(event);
-        }
-
-        if let Some(draft) = &draft {
-            ui.separator();
-            node_editor(ui, &mut missions, &track, draft, clock.mode);
-        }
-
-        ui.separator();
-        planner(ui, &mut panel, &system.0, &track, now);
-        if ui.button("Create node").clicked() {
-            let planned = plan_node(&panel, &missions, &system.0, &track, now);
-            panel.no_solution = planned.is_none();
-            if let Some(event) = planned {
+            Action::Add => {
+                let event = new_impulse(&missions, craft, now, DVec3::ZERO, BurnFrame::Orbital);
                 missions.draft_new(event);
             }
+            Action::DeltaV(wanted) => set_orbital_delta_v(&mut missions, wanted),
+            Action::Time(time) => {
+                if let Some(event) = missions.edit_draft() {
+                    event.time = time;
+                }
+            }
+            Action::Done => missions.commit_draft(),
+            Action::Delete => missions.delete_draft(),
+            Action::Plan => {
+                let planned = missions
+                    .tracks()
+                    .get(&craft)
+                    .and_then(|track| plan_node(&panel, &missions, &system.0, track, now));
+                panel.no_solution = planned.is_none();
+                if let Some(event) = planned {
+                    missions.draft_new(event);
+                }
+            }
         }
-        if panel.no_solution {
-            ui.colored_label(egui::Color32::from_rgb(230, 90, 80), "No solution");
-        }
-    });
+    }
 }
 
 fn node_editor(
     ui: &mut egui::Ui,
-    missions: &mut Missions,
+    actions: &mut Vec<Action>,
     track: &Track,
     draft: &Event,
     mode: crate::gui::planetarium::MissionClockMode,
 ) {
-    let basis = state_before(track, draft.time)
+    let basis = track
+        .local_state_before(draft.time)
         .and_then(|(position, velocity)| burn::orbital_basis(position, velocity));
     let delta_v = basis.and_then(|basis| orbital_delta_v(&draft.kind, basis));
 
@@ -444,7 +505,7 @@ fn node_editor(
             ui.label(format!("{:.1} m/s", wanted.length()));
             ui.end_row();
             if wanted != delta_v {
-                set_orbital_delta_v(missions, wanted);
+                actions.push(Action::DeltaV(wanted));
             }
         }
 
@@ -457,20 +518,18 @@ fn node_editor(
             ui.label("After start");
             ui.add(egui::DragValue::new(&mut after_start).speed(1.0).range(0.0..=f64::MAX).suffix(" s"));
             ui.end_row();
-            if after_start != before
-                && let Some(event) = missions.edit_draft()
-            {
-                event.time = start + TimeDelta::from_seconds(after_start);
+            if after_start != before {
+                actions.push(Action::Time(start + TimeDelta::from_seconds(after_start)));
             }
         }
     });
 
     ui.horizontal(|ui| {
         if ui.button("Done").clicked() {
-            missions.commit_draft();
+            actions.push(Action::Done);
         }
         if ui.button("Delete").clicked() {
-            missions.delete_draft();
+            actions.push(Action::Delete);
         }
     });
 }
@@ -496,12 +555,18 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
                 });
         }
         Operation::ChangeApoapsis | Operation::ChangePeriapsis => {
+            let from = track.start().map_or(now, |start| now.max(start));
+            let radius_km = track
+                .leg_at(from)
+                .and_then(|leg| system.index_of(leg.primary))
+                .map_or(0.0, |primary| system.radius(primary) / 1_000.0);
             ui.horizontal(|ui| {
                 ui.label("Altitude");
                 ui.add(
                     egui::DragValue::new(&mut panel.altitude_km)
                         .speed(10.0)
-                        .range(0.0..=f64::MAX)
+                        // Down to just above the primary's center.
+                        .range(1.0 - radius_km..=f64::MAX)
                         .suffix(" km"),
                 );
             });

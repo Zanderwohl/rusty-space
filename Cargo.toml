@@ -25,6 +25,15 @@ opt-level = 3
 [profile.dev.package.lc-galaxy]
 opt-level = 3
 
+# Orbit propagation and the crossing searches behind a compiled mission. Unoptimized, compiling
+# the three-craft demo log takes 130 ms, and a dragged maneuver node compiles every frame.
+[profile.dev.package.em-foundations]
+opt-level = 3
+[profile.dev.package.em-sim]
+opt-level = 3
+[profile.dev.package.em-mission]
+opt-level = 3
+
 [profile.release]
 lto = true
 opt-level = 3

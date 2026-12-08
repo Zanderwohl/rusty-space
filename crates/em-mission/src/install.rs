@@ -39,6 +39,15 @@ pub fn is_craft(system: &System, i: BodyIndex) -> bool {
 /// Advances the system's generation even when nothing differs, so call it only when the
 /// tracks have changed.
 pub fn sync(system: &mut System, tracks: &BTreeMap<CraftId, Track>) {
+    sync_changed(system, tracks, |_| true);
+}
+
+/// [`sync`], rewriting an existing body only where `changed` says its track differs.
+pub fn sync_changed(
+    system: &mut System,
+    tracks: &BTreeMap<CraftId, Track>,
+    changed: impl Fn(CraftId) -> bool,
+) {
     let wanted: BTreeMap<BodyId, &Track> = tracks
         .values()
         .filter(|track| !track.legs.is_empty())
@@ -55,6 +64,9 @@ pub fn sync(system: &mut System, tracks: &BTreeMap<CraftId, Track>) {
     }
 
     for (id, track) in wanted {
+        if system.index_of(id).is_some() && !changed(track.craft) {
+            continue;
+        }
         let Some(motive) = track.motive(system) else { continue };
         let mass = track.legs[0].mass_kg;
         match system.index_of(id) {

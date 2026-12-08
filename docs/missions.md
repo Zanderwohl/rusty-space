@@ -74,7 +74,14 @@ instant. With Newtonian bodies the clock only runs forward: the reverse button, 
 the typed instant are off.
 
 **Tracks.** `missions::Missions` holds the log and recompiles whenever the log or the arena's
-generation changes. Views rebuild only when the compiled tracks differ.
+generation changes. An edit to the maneuver draft alone recompiles only the draft's family:
+its craft and every craft tied to it by a separation or a docking
+(`MissionLog::family`, `compile_family`). `Missions` keeps a hash of each track, and only a
+craft whose hash changed has its body rewritten and its tubes rebaked. The timeline strip
+still rebuilds every row when any track changes.
+
+Compiling the three-craft demo log takes 130 ms unoptimized and 29 ms at `opt-level = 3`, so
+the dev profile optimizes `em-foundations`, `em-sim` and `em-mission`.
 `presentation/mission_tracks.rs` bakes one tube per leg, and a second tube for where the
 craft would have gone when an impulse, a burn or a sphere entry cut the leg short. The leg
 the craft is on at the clock's instant is solid. Every other leg, flown or to come, is
@@ -137,11 +144,19 @@ adding one of each per frame.
 - **Node.** The impulse being edited is drawn on its path with a handle each way along
   prograde, normal and radial. Pulling a handle changes that component at a rate that grows
   with the square of the pull, and pulling the node itself slides it along the path. The
-  axes are those of `BurnFrame::Orbital` just before the impulse.
+  axes are those of `BurnFrame::Orbital` just before the impulse. The handles are under the
+  egui windows, so a window over the node takes the pointer.
 - **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
   circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
-  transfer to another body about the same primary (`em_mission::plan::cheapest`).
+  transfer to another body about the same primary (`em_mission::plan::cheapest`). The
+  planner reads the state after any event already at the instant it picks, and looks for an
+  apsis on later legs when the current one has none left. An altitude may be negative: the
+  craft then ends where it meets the surface. A target on the near side of the burn point,
+  such as an apoapsis below it, has no solution.
+- **Refused impulses.** The list is read from the log, so an impulse that did not apply is
+  listed in red and can be selected, moved or deleted. A node is added only on a coast leg,
+  and a new node with no change of velocity is dropped when the edit finishes.
 
 | Input | Effect |
 |---|---|
@@ -159,7 +174,7 @@ adding one of each per frame.
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
-| Incremental compile | `compile` redoes every craft. An edit at time T only needs the craft it touches, from T on. |
+| Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
 | Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
 | Long low-thrust burns | A burn is refused when 20,000 steps cannot cover it at a usable step: about two days in low Earth orbit. |
