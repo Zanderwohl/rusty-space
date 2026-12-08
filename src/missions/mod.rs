@@ -148,6 +148,33 @@ impl Missions {
         self.track_revision
     }
 
+    /// A logged event, or the draft.
+    pub fn event(&self, id: EventId) -> Option<&Event> {
+        self.draft().filter(|draft| draft.id == id).or_else(|| self.log.get(id))
+    }
+
+    /// Add an event to the log. An edit in progress is finished first.
+    pub fn insert_event(&mut self, craft: CraftId, time: Instant, kind: em_mission::EventKind) -> EventId {
+        self.commit_draft();
+        let event = Event { id: EventId::new(), author: self.author, craft, time, kind };
+        let id = event.id;
+        self.log.insert(event);
+        self.log_revision += 1;
+        self.changed_by_player();
+        id
+    }
+
+    /// Remove a logged event, or drop the draft when `id` is the draft's.
+    pub fn delete_event(&mut self, id: EventId) {
+        let drafted = |draft: &Draft| draft.event.id == id || draft.replaces == Some(id);
+        if self.draft.as_ref().is_some_and(drafted) {
+            self.delete_draft();
+        } else if self.log.remove(id) {
+            self.log_revision += 1;
+            self.changed_by_player();
+        }
+    }
+
     /// `craft`'s impulse events in time order, the draft included, whether or not they
     /// applied.
     pub fn impulses(&self, craft: CraftId) -> Vec<Event> {
@@ -156,11 +183,6 @@ impl Missions {
             .filter(|event| matches!(event.kind, em_mission::EventKind::Impulse { .. }))
             .cloned()
             .collect()
-    }
-
-    /// `craft`'s impulse event at `time`, if there is one.
-    pub fn impulse_at(&self, craft: CraftId, time: Instant) -> Option<EventId> {
-        self.impulses(craft).iter().find(|event| event.time == time).map(|event| event.id)
     }
 
     pub fn applied(&self, event: EventId) -> bool {
@@ -272,6 +294,35 @@ pub struct HoveredKeyframe {
     pub craft: CraftId,
     pub time: Instant,
     pub name: &'static str,
+    /// The authored event behind it. `None` for what the rules produced: a sphere
+    /// crossing, an impact, a burn's end.
+    pub event: Option<EventId>,
+}
+
+/// The keyframe last clicked on the timeline.
+#[derive(Resource, Default)]
+pub struct SelectedKeyframe(pub Option<HoveredKeyframe>);
+
+/// A menu open at an instant of a craft's track.
+pub struct TrackMenuAt {
+    /// Window pixels.
+    pub screen: Vec2,
+    pub craft: CraftId,
+    pub time: Instant,
+    /// The authored event the menu is about. `None` offers events to add at `time`.
+    pub event: Option<EventId>,
+    /// Frames left in which a press outside does not close it: the press that opened it
+    /// can reach egui a frame late.
+    pub fresh: u8,
+}
+
+#[derive(Resource, Default)]
+pub struct TrackMenu(pub Option<TrackMenuAt>);
+
+impl TrackMenu {
+    pub fn open(&mut self, screen: Vec2, craft: CraftId, time: Instant, event: Option<EventId>) {
+        self.0 = Some(TrackMenuAt { screen, craft, time, event, fresh: 2 });
+    }
 }
 
 #[derive(Resource, Default)]

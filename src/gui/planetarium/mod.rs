@@ -53,6 +53,8 @@ impl Plugin for PlanetariumUI {
             .init_resource::<Missions>()
             .init_resource::<MissionView>()
             .init_resource::<TrackHover>()
+            .init_resource::<crate::missions::SelectedKeyframe>()
+            .init_resource::<crate::missions::TrackMenu>()
             .init_resource::<timeline::Timeline>()
             .init_resource::<timeline::StripRows>()
             .init_resource::<TrackMeshes>()
@@ -80,6 +82,8 @@ impl Plugin for PlanetariumUI {
                     windows::mission_clock::mission_clock_widget,
                     windows::controls::control_window,
                     windows::maneuver::maneuver_window,
+                    windows::event::event_window,
+                    windows::event::track_menu,
                     windows::body_panel::viewer_window,
                     windows::body_panel::editor_window,
                     windows::settings::settings_window,
@@ -195,6 +199,9 @@ impl Plugin for PlanetariumUI {
                     .after(world::sync_transforms),
                 presentation::sync_track_materials,
                 presentation::draw_craft_markers
+                    .after(missions::recompile_missions)
+                    .after(world::sync_transforms),
+                presentation::hover_tracks
                     .after(missions::recompile_missions)
                     .after(world::sync_transforms),
                 windows::maneuver::maneuver_keys

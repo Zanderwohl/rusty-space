@@ -72,6 +72,8 @@ pub struct Mark {
     /// Seconds since J2000.
     pub time: f64,
     pub name: &'static str,
+    /// The authored event behind the mark, if it has one.
+    pub event: Option<em_mission::EventId>,
     glyph: Entity,
     count: Entity,
 }
@@ -379,7 +381,7 @@ pub fn rebuild_rows(
         }
 
         let mut marks = Vec::new();
-        let mut mark = |commands: &mut Commands, time: f64, shape, filled, color, name| {
+        let mut mark = |commands: &mut Commands, time: f64, shape, filled, color, name, event| {
             let glyph = spawn_glyph(commands, area, shape, filled, color);
             let count = commands
                 .spawn((
@@ -388,18 +390,20 @@ pub fn rebuild_rows(
                     ChildOf(area),
                 ))
                 .id();
-            marks.push(Mark { time, name, glyph, count });
+            marks.push(Mark { time, name, event, glyph, count });
         };
         for keyframe in &track.keyframes {
             if let Some((shape, filled, color, name)) = glyph_of(keyframe.kind) {
-                mark(&mut commands, keyframe.time.to_j2000_seconds(), shape, filled, color, name);
+                let event = keyframe.event.map(em_mission::EventId::from_u128);
+                mark(&mut commands, keyframe.time.to_j2000_seconds(), shape, filled, color, name, event);
             }
         }
         for issue in missions.issues() {
-            if let Some(event) = missions.log().get(issue.event)
+            if let Some(event) = missions.event(issue.event)
                 && event.craft == track.craft
             {
-                mark(&mut commands, event.time.to_j2000_seconds(), Shape::Diamond, true, ISSUE_COLOR, "Did not apply");
+                let time = event.time.to_j2000_seconds();
+                mark(&mut commands, time, Shape::Diamond, true, ISSUE_COLOR, "Did not apply", Some(event.id));
             }
         }
         marks.sort_by(|a, b| a.time.total_cmp(&b.time));

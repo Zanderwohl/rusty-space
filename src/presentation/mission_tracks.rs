@@ -453,6 +453,17 @@ fn open_reach(system: &System, leg: &Leg, from: Instant) -> Instant {
 
 /// Positions about the leg's primary from `from` to `to`, meters.
 fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
+    sample_timed(leg, from, to).into_iter().map(|(_, position)| position).collect()
+}
+
+/// The stretch of `leg` its tube is baked from, as instants and positions about its
+/// primary.
+pub(super) fn flown_samples(system: &System, leg: &Leg) -> Vec<(Instant, DVec3)> {
+    let (from, to) = flown_span(system, leg);
+    sample_timed(leg, from, to)
+}
+
+fn sample_timed(leg: &Leg, from: Instant, to: Instant) -> Vec<(Instant, DVec3)> {
     let span = to - from;
     if !span.is_finite() || span.to_seconds() <= 0.0 {
         return Vec::new();
@@ -493,7 +504,7 @@ fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
         }
         points = refined;
     }
-    points.into_iter().map(|(_, position)| position).collect()
+    points
 }
 
 /// Distance along the polyline to each point, in the units of the points.

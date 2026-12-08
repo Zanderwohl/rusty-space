@@ -125,12 +125,28 @@ parent.
 | Wheel | Zoom about the instant under the cursor. The view stores `log10(seconds per pixel)` and eases toward a target, so a notch is the same factor at every scale. Range 0.01 s to 10 years a pixel. |
 | Shift-wheel, or drag a row | Pan. |
 | Drag the ruler or the head | Scrub the clock. |
-| Click a mark | Set the clock to it. |
+| Click a mark | Set the clock to it and select it. An impulse opens in the maneuver editor. Anything else is shown in the Event window. |
+| Right-click a mark with an event behind it | A menu with Delete, and Edit for an impulse. |
+| Right-click elsewhere on a row | A menu that adds a maneuver or ends the craft at the instant under the cursor. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
 | Double-click a row | Fit that craft. |
 | Click a row's name | Select the craft. The name of the selected craft is orange. |
 | `<>` button | Fit every craft. |
 | `v` button | Collapse to the ruler. |
+
+**Causes and effects.** A keyframe with an authored event behind it is a cause: a deploy, an
+impulse, a burn's start, a separation, a docking, an end. It can be deleted, from the menu or
+the Event window. The keyframe a separation leaves on the released craft, and the one a
+docking leaves on the host, lead to the same event. A sphere crossing, an impact and a
+burn's end are effects of the rules. They have no event, so they can be selected and read
+but not removed.
+
+**Track hover.** `presentation/track_hover.rs` finds the flown leg nearest the pointer in
+the 3D view, within 7 px on screen. It shows the craft's name with the last time the craft
+passed that point and the next time it will. A closed coast passes a point once a period
+for as long as the leg lasts. A right-click there, with the mouse moved less than 4 px since
+the press, opens the same add menu at the next pass, or at the last one if there is no next.
+A right drag still turns the camera.
 
 In play the view pages when the head comes within a tenth of the width of the edge it is
 moving toward.
@@ -185,7 +201,7 @@ does not store the log.
 
 | Piece | Notes |
 |---|---|
-| Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
+| Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
 | Maneuver editor, the rest | Finite burns, separation, docking and deploy have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

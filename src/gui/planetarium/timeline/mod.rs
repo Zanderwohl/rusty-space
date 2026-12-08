@@ -15,7 +15,7 @@ use em_ui::timeline::View;
 use crate::foundations::time::Instant;
 use crate::gui::planetarium::FocusedBodyState;
 use crate::gui::settings::Settings;
-use crate::missions::{HoveredKeyframe, Missions, TrackHover};
+use crate::missions::{HoveredKeyframe, Missions, SelectedKeyframe, TrackHover, TrackMenu};
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
@@ -95,6 +95,8 @@ pub fn timeline_input(
     mut timeline: ResMut<Timeline>,
     mut sim_time: ResMut<SimTime>,
     mut hover: ResMut<TrackHover>,
+    mut selected: ResMut<SelectedKeyframe>,
+    mut menu: ResMut<TrackMenu>,
     mut focused: ResMut<FocusedBodyState>,
     rows: Res<StripRows>,
     mut missions: ResMut<Missions>,
@@ -170,6 +172,7 @@ pub fn timeline_input(
                 craft: row.craft,
                 time: Instant::from_seconds_since_j2000(nearest.time),
                 name: nearest.name,
+                event: nearest.event,
             })
         });
     if hover.0 != hovered {
@@ -206,8 +209,12 @@ pub fn timeline_input(
                 if can_set_clock {
                     sim_time.time = keyframe.time;
                 }
-                if let Some(node) = missions.impulse_at(keyframe.craft, keyframe.time) {
-                    missions.draft_existing(node);
+                selected.0 = Some(*keyframe);
+                let impulse = keyframe.event.and_then(|id| missions.event(id)).is_some_and(|event| {
+                    matches!(event.kind, em_mission::EventKind::Impulse { .. })
+                });
+                if let (true, Some(id)) = (impulse, keyframe.event) {
+                    missions.draft_existing(id);
                 }
             } else {
                 timeline.drag = Some(Drag::Pan);
@@ -216,6 +223,23 @@ pub fn timeline_input(
     }
     if !buttons.pressed(MouseButton::Left) {
         timeline.drag = None;
+    }
+
+    // On a mark with an event behind it the menu is about that event. Anywhere else on a
+    // row it offers events to add at the instant under the cursor.
+    if buttons.just_pressed(MouseButton::Right)
+        && let Some(at) = over.filter(|at| at.x >= 0.0)
+        && let Some(row) = row_at(at)
+        && let Some(screen) = window.cursor_position()
+    {
+        let craft = rows.0[row].craft;
+        match hover.0.filter(|keyframe| keyframe.event.is_some()) {
+            Some(keyframe) => menu.open(screen, craft, keyframe.time, keyframe.event),
+            None => {
+                let time = Instant::from_seconds_since_j2000(timeline.view.time_at(at.x, width));
+                menu.open(screen, craft, time, None);
+            }
+        }
     }
 
     if let Some(at) = cursor {
@@ -261,7 +285,14 @@ pub fn claim_pointer_over_strip(
         });
 }
 
-pub fn reset_timeline(mut timeline: ResMut<Timeline>, mut hover: ResMut<TrackHover>) {
+pub fn reset_timeline(
+    mut timeline: ResMut<Timeline>,
+    mut hover: ResMut<TrackHover>,
+    mut selected: ResMut<SelectedKeyframe>,
+    mut menu: ResMut<TrackMenu>,
+) {
     *timeline = Timeline::default();
     hover.0 = None;
+    selected.0 = None;
+    menu.0 = None;
 }

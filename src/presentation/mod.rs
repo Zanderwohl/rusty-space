@@ -18,6 +18,7 @@ mod labels;
 mod reticle;
 mod local_starfield;
 mod mission_tracks;
+mod track_hover;
 mod rotation;
 mod chain_path;
 mod encounter_marker;
@@ -91,6 +92,7 @@ pub use soi::{
     SoiLink,
 };
 pub(crate) use mission_tracks::drawn_position;
+pub use track_hover::hover_tracks;
 pub use mission_tracks::{
     draw_craft_markers,
     place_track_legs,

@@ -114,7 +114,7 @@ fn focused_craft(focused: &FocusedBodyState, missions: &Missions) -> Option<Craf
     missions.tracks().keys().copied().find(|craft| install::body_name(*craft) == id)
 }
 
-fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec3, frame: BurnFrame) -> Event {
+pub(super) fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec3, frame: BurnFrame) -> Event {
     Event {
         id: EventId::new(),
         author: missions.author(),
@@ -125,7 +125,7 @@ fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec
 }
 
 /// An impulse inside a burn or outside the craft's span would not apply.
-fn can_add_node(track: &Track, time: Instant) -> bool {
+pub(super) fn can_add_node(track: &Track, time: Instant) -> bool {
     track.leg_at(time).is_some_and(|leg| matches!(leg.motion, Motion::Coast { .. }))
 }
 
