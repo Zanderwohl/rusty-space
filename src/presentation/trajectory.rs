@@ -365,6 +365,18 @@ pub fn build_trajectory_meshes(
             *visibility = Visibility::Visible;
         }
 
+        let color = if selected_match {
+            super::mission_tracks::SELECTED_PATH_COLOR
+        } else {
+            TrajectoryMaterial::default().base_color
+        };
+        // Guarded: an unchanged uniform must not be uploaded again.
+        if materials.get(&material_handle.0).is_some_and(|m| m.base_color != color)
+            && let Some(mut material) = materials.get_mut(&material_handle.0)
+        {
+            material.base_color = color;
+        }
+
         // Update trajectory transform every frame:
         // - translation anchors the mesh at the primary focus
         // - rotation applies current perifocal->reference orientation

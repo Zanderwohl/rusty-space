@@ -88,9 +88,14 @@ impl TrackLeg {
     }
 }
 
-/// One material per look a leg can have. A leg changes look by taking another handle.
-#[derive(Resource, Default)]
-pub struct TrackMeshes {
+/// Linear color of a craft's track. Paler than a body's orbit line.
+const CRAFT_TRACK_COLOR: LinearRgba = LinearRgba::new(0.42, 0.9, 0.6, 1.0);
+/// Linear color of the selected thing's path, craft or body.
+pub(super) const SELECTED_PATH_COLOR: LinearRgba = LinearRgba::new(1.0, 0.55, 0.12, 1.0);
+
+/// One material per look a leg can have, in one color.
+#[derive(Default)]
+struct Looks {
     /// Solid: the leg in flight.
     in_flight: Handle<TrajectoryMaterial>,
     /// Dashed: a flown leg, or one to come.
@@ -99,6 +104,28 @@ pub struct TrackMeshes {
     idle_hovered: Handle<TrajectoryMaterial>,
     /// Dotted.
     would_be: Handle<TrajectoryMaterial>,
+}
+
+impl Looks {
+    fn all(&self) -> [&Handle<TrajectoryMaterial>; 5] {
+        [&self.in_flight, &self.idle, &self.in_flight_hovered, &self.idle_hovered, &self.would_be]
+    }
+
+    fn flown(&self, in_flight: bool, hovered: bool) -> &Handle<TrajectoryMaterial> {
+        match (in_flight, hovered) {
+            (true, false) => &self.in_flight,
+            (false, false) => &self.idle,
+            (true, true) => &self.in_flight_hovered,
+            (false, true) => &self.idle_hovered,
+        }
+    }
+}
+
+/// A leg changes look or color by taking another handle.
+#[derive(Resource, Default)]
+pub struct TrackMeshes {
+    plain: Looks,
+    selected: Looks,
     /// View scale the meshes were baked at.
     built: Option<f64>,
     /// `Missions::track_print`, [`Frame`] and [`track_turn`] of each craft whose legs are
@@ -122,17 +149,8 @@ pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, craft
 }
 
 impl TrackMeshes {
-    fn materials(&self) -> [&Handle<TrajectoryMaterial>; 5] {
-        [&self.in_flight, &self.idle, &self.in_flight_hovered, &self.idle_hovered, &self.would_be]
-    }
-
-    fn flown(&self, in_flight: bool, hovered: bool) -> &Handle<TrajectoryMaterial> {
-        match (in_flight, hovered) {
-            (true, false) => &self.in_flight,
-            (false, false) => &self.idle,
-            (true, true) => &self.in_flight_hovered,
-            (false, true) => &self.idle_hovered,
-        }
+    fn looks(&self, selected: bool) -> &Looks {
+        if selected { &self.selected } else { &self.plain }
     }
 }
 
@@ -174,25 +192,33 @@ pub fn rebuild_track_legs(
         .collect();
     let frame_of = |craft: CraftId| wanted.get(&craft).map(|(_, frame, _)| *frame);
 
-    if state.in_flight == Handle::default() {
-        let material = |brightness, dash_period, dash_fill| TrajectoryMaterial {
-            base_color: LinearRgba::new(1.0, 0.55, 0.12, 1.0),
-            front: brightness,
-            back: brightness,
-            distance_dim: 1.0,
-            // Baked flat, so the shader's range to each vertex is the range to the path.
-            base_tube_radius: 0.0,
-            min_angular_radius: ANGULAR_RADIUS,
-            near_fade_distance: 0.0,
-            dash_period,
-            dash_fill,
-            ..Default::default()
+    if state.plain.in_flight == Handle::default() {
+        let mut looks = |base_color| {
+            let mut material = |brightness, dash_period, dash_fill| {
+                materials.add(TrajectoryMaterial {
+                    base_color,
+                    front: brightness,
+                    back: brightness,
+                    distance_dim: 1.0,
+                    // Baked flat, so the shader's range to each vertex is the range to the path.
+                    base_tube_radius: 0.0,
+                    min_angular_radius: ANGULAR_RADIUS,
+                    near_fade_distance: 0.0,
+                    dash_period,
+                    dash_fill,
+                    ..Default::default()
+                })
+            };
+            Looks {
+                in_flight: material(ACTUAL_BRIGHTNESS, 0.0, 1.0),
+                idle: material(ACTUAL_BRIGHTNESS, DASH_PERIOD, DASH_FILL),
+                in_flight_hovered: material(HOVERED_BRIGHTNESS, 0.0, 1.0),
+                idle_hovered: material(HOVERED_BRIGHTNESS, DASH_PERIOD, DASH_FILL),
+                would_be: material(WOULD_BE_BRIGHTNESS, DOT_PERIOD, DOT_FILL),
+            }
         };
-        state.in_flight = materials.add(material(ACTUAL_BRIGHTNESS, 0.0, 1.0));
-        state.idle = materials.add(material(ACTUAL_BRIGHTNESS, DASH_PERIOD, DASH_FILL));
-        state.in_flight_hovered = materials.add(material(HOVERED_BRIGHTNESS, 0.0, 1.0));
-        state.idle_hovered = materials.add(material(HOVERED_BRIGHTNESS, DASH_PERIOD, DASH_FILL));
-        state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS, DOT_PERIOD, DOT_FILL));
+        state.plain = looks(CRAFT_TRACK_COLOR);
+        state.selected = looks(SELECTED_PATH_COLOR);
     }
 
     for (entity, leg) in &existing {
@@ -212,8 +238,8 @@ pub fn rebuild_track_legs(
                     drawn.points.iter().map(|(_, p)| p.to_render_scaled_f32(scale)).collect();
                 commands.spawn((
                     Mesh3d(meshes.add(tube(&points))),
-                    // `place_track_legs` picks among the flown looks before the leg is shown.
-                    MeshMaterial3d(if would_be { state.would_be.clone() } else { state.idle.clone() }),
+                    // `place_track_legs` picks the look before the leg is shown.
+                    MeshMaterial3d(state.plain.idle.clone()),
                     Transform::default(),
                     Visibility::Hidden,
                     // Moved by transform.
@@ -261,12 +287,15 @@ pub fn place_track_legs(
     });
 
     for (leg, mut transform, mut visibility, mut material) in legs.iter_mut() {
-        if !leg.would_be {
+        let looks = state.looks(focused.is_focused(&em_mission::install::body_name(leg.craft)));
+        let wanted = if leg.would_be {
+            &looks.would_be
+        } else {
             let hovered = hovered_leg == Some((leg.craft, leg.start));
-            let wanted = state.flown(leg.in_flight(now), hovered);
-            if material.0 != *wanted {
-                material.0 = wanted.clone();
-            }
+            looks.flown(leg.in_flight(now), hovered)
+        };
+        if material.0 != *wanted {
+            material.0 = wanted.clone();
         }
         let shown = craft_shown(&view_settings, &focused, leg.craft, true)
             && (!leg.would_be || view.show_would_be);
@@ -290,7 +319,7 @@ pub fn sync_track_materials(
 ) {
     let exposure = color_grading.global.exposure;
     let glow_gain = settings.display.glow.brightness_multiplier();
-    for handle in state.materials() {
+    for handle in state.plain.all().into_iter().chain(state.selected.all()) {
         let stale = materials
             .get(handle)
             .is_some_and(|m| m.exposure != exposure || m.glow_gain != glow_gain);
