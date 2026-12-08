@@ -285,17 +285,26 @@ pub fn timeline_input(
     timeline.view.advance(time.delta_secs(), width);
 }
 
-/// Lay an empty egui area over the strip. The camera and the body picker stand down when
-/// egui wants the pointer, and this makes that true over the strip without teaching each
-/// of them about Bevy UI.
+/// True while the pointer is over the strip. The camera, the body picker and the track
+/// hover stand down then. egui does not count a pointer that only hovers a background area
+/// as its own, so the wheel and the hover need this; the area below claims presses.
+#[derive(Resource, Default)]
+pub struct PointerOverStrip(pub bool);
+
+/// Lay an empty egui area over the strip, so that a press there is egui's.
 pub fn claim_pointer_over_strip(
     mut contexts: EguiContexts,
     timeline: Res<Timeline>,
     rows: Res<StripRows>,
+    mut over: ResMut<PointerOverStrip>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let screen = ctx.viewport_rect();
     let height = timeline.height(rows.0.len());
+    let is_over = ctx.pointer_latest_pos().is_some_and(|pointer| pointer.y >= screen.bottom() - height);
+    if over.0 != is_over {
+        over.0 = is_over;
+    }
     egui::Area::new("timeline_strip_pointer".into())
         .fixed_pos(egui::pos2(screen.left(), screen.bottom() - height))
         .order(egui::Order::Background)

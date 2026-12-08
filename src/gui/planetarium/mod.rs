@@ -21,6 +21,7 @@ use crate::gui::menu::escape::{EscapeMenuPlugin, EscMenuContext, EscMenuState, U
 
 mod windows;
 mod timeline;
+pub use timeline::PointerOverStrip;
 mod input;
 mod focused_body;
 
@@ -56,6 +57,7 @@ impl Plugin for PlanetariumUI {
             .init_resource::<missions::SelectedKeyframe>()
             .init_resource::<missions::TrackMenu>()
             .init_resource::<timeline::Timeline>()
+            .init_resource::<PointerOverStrip>()
             .init_resource::<timeline::StripRows>()
             .init_resource::<TrackMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()

@@ -74,6 +74,7 @@ pub fn hover_tracks(
     clock: Res<MissionClockSettings>,
     settings: Res<Settings>,
     focused: Res<FocusedBodyState>,
+    over_strip: Res<crate::gui::planetarium::PointerOverStrip>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut menu: ResMut<TrackMenu>,
@@ -100,7 +101,7 @@ pub fn hover_tracks(
     // The cursor is hidden while the camera has it. The release that ends a right click
     // arrives while it is still hidden.
     let hidden = !cursor_options.visible && !clicked;
-    if hidden || ctx.egui_wants_pointer_input() || menu.0.is_some() {
+    if hidden || ctx.egui_wants_pointer_input() || menu.0.is_some() || over_strip.0 {
         return;
     }
 

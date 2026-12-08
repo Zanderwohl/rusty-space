@@ -424,6 +424,7 @@ fn revolve_around(
     system: Res<SimSystem>,
     mut egui_ctx: EguiContexts,
     sim_time: Res<SimTime>,
+    over_strip: Option<Res<crate::gui::planetarium::PointerOverStrip>>,
 ) {
     if let Ok((window, mut cursor_options)) = primary_window.single_mut() {
         for (mut cam_t, mut pcam, mut fcam) in camera.iter_mut() {
@@ -448,7 +449,8 @@ fn revolve_around(
                         };
 
                         let egui_wants_pointer = egui_ctx.ctx_mut()
-                            .is_ok_and(|ctx| ctx.egui_wants_pointer_input());
+                            .is_ok_and(|ctx| ctx.egui_wants_pointer_input())
+                            || over_strip.as_ref().is_some_and(|over| over.0);
 
                         let min_distance = ORBIT_ZOOM_MIN_RADIUS_MULT * scaled_radius;
                         let max_distance = ORBIT_ZOOM_MAX_LY * LIGHT_YEAR_M * view_settings.distance_factor();

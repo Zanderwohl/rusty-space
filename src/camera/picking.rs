@@ -82,6 +82,7 @@ pub fn update_hover_target(
     sim_time: Res<SimTime>,
     focused_body_state: Res<FocusedBodyState>,
     mut egui_ctx: EguiContexts,
+    over_strip: Option<Res<crate::gui::planetarium::PointerOverStrip>>,
     mut hover_state: ResMut<HoverState>,
 ) {
     let hovered = pick_hover_target(
@@ -95,6 +96,7 @@ pub fn update_hover_target(
         &sim_time,
         &focused_body_state,
         &mut egui_ctx,
+        over_strip.is_some_and(|over| over.0),
     );
     hover_state.hovered_body_id = hovered.hovered_body_id;
     hover_state.hovered_marker_kind = hovered.hovered_marker_kind;
@@ -112,6 +114,7 @@ pub fn pick_body_on_click(
     view_settings: Res<ViewSettings>,
     sim_time: Res<SimTime>,
     mut egui_ctx: EguiContexts,
+    over_strip: Option<Res<crate::gui::planetarium::PointerOverStrip>>,
     time: Res<Time>,
     mut pick_state: Local<PickState>,
     mut focused_body_state: ResMut<FocusedBodyState>,
@@ -131,6 +134,7 @@ pub fn pick_body_on_click(
         &sim_time,
         &focused_body_state,
         &mut egui_ctx,
+        over_strip.is_some_and(|over| over.0),
     );
     if let Some(selected_id) = hovered.hovered_body_id {
         let info = system.0.by_name(&selected_id).map(|i| system.0.info(i));
@@ -163,10 +167,11 @@ fn pick_hover_target(
     sim_time: &SimTime,
     focused_body_state: &FocusedBodyState,
     egui_ctx: &mut EguiContexts,
+    over_strip: bool,
 ) -> HoverPickResult {
     let egui_wants_pointer = egui_ctx.ctx_mut()
         .is_ok_and(|ctx| ctx.egui_wants_pointer_input());
-    if egui_wants_pointer {
+    if egui_wants_pointer || over_strip {
         return HoverPickResult::default();
     }
 
