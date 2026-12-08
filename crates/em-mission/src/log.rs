@@ -40,6 +40,14 @@ impl MissionLog {
         true
     }
 
+    /// Put `event` in place of the one under its id. For a working copy that is compiled
+    /// and dropped: copies of a log that disagree about an id cannot merge.
+    pub fn overwrite(&mut self, event: Event) {
+        if !self.removed.contains(&event.id) {
+            self.events.insert(event.id, event);
+        }
+    }
+
     /// Remove an event for good. Recorded even if the event has not arrived yet.
     pub fn remove(&mut self, id: EventId) -> bool {
         self.removed.insert(id);

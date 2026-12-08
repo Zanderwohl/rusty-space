@@ -163,7 +163,7 @@ pub(super) fn baked_from(
 /// Changes when a body that `frame` draws `track` against moves differently. The track's
 /// own print covers only its legs about their primaries. Zero when every leg is drawn
 /// about its own primary, where no other body's path matters.
-fn bodies_print(system: &System, track: &Track, frame: Frame) -> u64 {
+pub(super) fn bodies_print(system: &System, track: &Track, frame: Frame) -> u64 {
     use std::hash::{Hash, Hasher};
     if track.legs.iter().all(|leg| frame.own(leg)) {
         return 0;
@@ -818,7 +818,7 @@ fn split_distance(from: f64, at: f64, step: f64) -> (f32, f32) {
 /// dashed materials: whole steps in red, the rest in green, the step in blue. These
 /// materials set `distance_dim`, so red is not read as an amplitude. Each segment has its
 /// own two rings, because the two segments at a point can differ in whole steps.
-fn tube(points: &[Vec3]) -> Mesh {
+pub(super) fn tube(points: &[Vec3]) -> Mesh {
     let segments = points.len().saturating_sub(1);
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(segments * 2 * TUBE_SIDES);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(segments * 2 * TUBE_SIDES);

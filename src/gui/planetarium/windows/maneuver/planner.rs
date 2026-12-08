@@ -9,11 +9,13 @@
 use bevy::math::DVec3;
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
+use em_mission::replan::{self, pole, surface_radius, track_before};
 use em_mission::{BurnFrame, BurnPlace, Event, EventKind, Goal, PlanePlace, Track, plan};
-use em_sim::crossing::BodyPath;
-use em_sim::flight::maneuver::{self, Apsis};
+use em_sim::burn;
+use em_sim::flight::maneuver;
 use em_sim::system::System;
-use em_sim::{burn, propagate};
+
+pub(super) use em_mission::replan::Planned;
 
 use super::candidates::{self, duration_text};
 use super::{AXIS_COLORS, AXIS_NAMES, Action, ManeuverPanel, REFUSED_COLOR, can_add_node, transfer_targets_from};
@@ -187,14 +189,6 @@ impl ManeuverPanel {
     }
 }
 
-/// An impulse an operation asks for, before it is an event.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Planned {
-    pub time: Instant,
-    pub delta_v: DVec3,
-    pub frame: BurnFrame,
-}
-
 /// What an impulse is planned against.
 pub(super) struct Base<'a> {
     /// The craft's track without the impulse being planned.
@@ -211,15 +205,9 @@ impl<'a> Base<'a> {
         Self { track, from: track.start().map_or(now, |start| now.max(start)), clock: now }
     }
 
-    /// For the impulse at `time`, with `before` from [`track_before`]. The search starts half
-    /// a revolution earlier, so "at apoapsis" finds the apoapsis passage nearest the impulse
-    /// wherever the clock is.
+    /// For the impulse at `time`, with `before` from [`replan::track_before`].
     fn for_node(before: &'a Track, time: Instant) -> Self {
-        let from = before.legs.last().map_or(time, |leg| match leg.period() {
-            Some(period) => (time - period * 0.5).max(leg.start),
-            None => leg.start,
-        });
-        Self { track: before, from, clock: time }
+        Self { track: before, from: replan::Base::for_node(before, time).from, clock: time }
     }
 
     fn at_time(&self, panel: &ManeuverPanel) -> Instant {
@@ -227,46 +215,17 @@ impl<'a> Base<'a> {
         self.track.start().map_or(time, |start| time.max(start))
     }
 
+    fn goal_base(&self, panel: &ManeuverPanel) -> replan::Base<'a> {
+        replan::Base { track: self.track, from: self.from, at_time: self.at_time(panel) }
+    }
+
     fn place_time(&self, panel: &ManeuverPanel) -> Option<Instant> {
-        match panel.place {
-            BurnPlace::Periapsis => maneuver::next_apsis(self.track, self.from, Apsis::Periapsis),
-            BurnPlace::Apoapsis => maneuver::next_apsis(self.track, self.from, Apsis::Apoapsis),
-            BurnPlace::Time => Some(self.at_time(panel)),
-        }
+        self.goal_base(panel).place_time(panel.place)
     }
 
     fn plane_change_time(&self, panel: &ManeuverPanel, system: &System) -> Option<Instant> {
-        let ascending = match panel.plane_place {
-            PlanePlace::Time => return Some(self.at_time(panel)),
-            PlanePlace::AscendingNode => true,
-            PlanePlace::DescendingNode => false,
-        };
-        let pole = pole(system, self.track, self.from)?;
-        maneuver::next_plane_crossing(self.track, self.from, pole, Some(ascending)).map(|(time, _)| time)
+        self.goal_base(panel).plane_time(system, panel.plane_place)
     }
-}
-
-/// `track` as it would be without the impulse at `time`: the legs before it, with the last
-/// left to coast on.
-fn track_before(track: &Track, time: Instant) -> Track {
-    let mut before = track.clone();
-    before.path.legs.retain(|leg| leg.start < time);
-    if let Some(last) = before.path.legs.last_mut() {
-        last.end = None;
-    }
-    before.path.keyframes.retain(|keyframe| keyframe.time < time);
-    before.path.end = None;
-    before
-}
-
-/// The rotation pole of the primary `track` is about at `time`, in simulation axes.
-fn pole(system: &System, track: &Track, time: Instant) -> Option<DVec3> {
-    let primary = system.index_of(track.leg_at(time)?.primary)?;
-    Some(em_mission::Plane::Equator.to_ecliptic(system, primary) * DVec3::Z)
-}
-
-fn surface_radius(system: &System, track: &Track, time: Instant) -> Option<f64> {
-    Some(system.radius(system.index_of(track.leg_at(time)?.primary)?))
 }
 
 /// The impulse the panel's operation asks for. `None` when it has no solution, and for
@@ -278,60 +237,7 @@ pub(super) fn plan(
     base: &Base,
     approach: Option<plan::Approach>,
 ) -> Option<Planned> {
-    let track = base.track;
-    let orbital = |time: Instant, delta_v: DVec3| Planned { time, delta_v, frame: BurnFrame::Orbital };
-    let set_apsis = |apsis: Apsis| {
-        let time = base.place_time(panel)?;
-        let radius = surface_radius(system, track, time)? + panel.altitude_km * 1_000.0;
-        Some(orbital(time, maneuver::set_apsis(track, time, apsis, radius)?))
-    };
-    match panel.operation {
-        Operation::Custom | Operation::Transfer => None,
-        Operation::Circularize => {
-            let time = base.place_time(panel)?;
-            Some(orbital(time, maneuver::circularize(track, time)?))
-        }
-        Operation::ChangeApoapsis => set_apsis(Apsis::Apoapsis),
-        Operation::ChangePeriapsis => set_apsis(Apsis::Periapsis),
-        Operation::ChangePlane => {
-            let time = base.plane_change_time(panel, system)?;
-            let opposite = match panel.opposite_altitude_km {
-                (true, altitude_km) => Some(surface_radius(system, track, time)? + altitude_km * 1_000.0),
-                (false, _) => None,
-            };
-            let delta_v = maneuver::change_plane(track, time, panel.plane_angle_deg.to_radians(), opposite)?;
-            Some(orbital(time, delta_v))
-        }
-        Operation::MatchPlane => {
-            let from = base.from;
-            let target = system.by_name(panel.target.as_deref()?)?;
-            let (position, velocity) = propagate::local_state_at(system, target, from)?;
-            let mut normal = position.cross(velocity).try_normalize()?;
-            // A target going around the other way shares a plane with the craft when their
-            // normals are opposite. Turning to its normal would reverse the craft's orbit.
-            let (position, velocity) = track.local_state_at(from)?;
-            if normal.dot(position.cross(velocity)) < 0.0 {
-                normal = -normal;
-            }
-            // The cheaper of the next crossing each way: the slower one, further out.
-            [true, false]
-                .into_iter()
-                .filter_map(|ascending| {
-                    let (time, _) = maneuver::next_plane_crossing(track, from, normal, Some(ascending))?;
-                    Some((time, maneuver::match_plane(track, time, normal)?))
-                })
-                .min_by(|a, b| a.1.length().total_cmp(&b.1.length()))
-                .map(|(time, delta_v)| orbital(time, delta_v))
-        }
-        Operation::MatchVelocity => {
-            let approach = approach?;
-            can_add_node(track, approach.time).then_some(Planned {
-                time: approach.time,
-                delta_v: approach.relative_velocity,
-                frame: BurnFrame::Inertial,
-            })
-        }
-    }
+    replan::impulse(system, &base.goal_base(panel), &panel.goal()?, approach)
 }
 
 /// What the planner reads and does not change.
@@ -647,16 +553,12 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
             if changed && panel.operation != Operation::Transfer {
                 let rewritten = match panel.operation {
                     Operation::Custom => Some(Planned { time: base.at_time(panel), ..current }),
-                    Operation::MatchVelocity => {
-                        let approach = panel.target.as_deref().and_then(|target| view.system.by_name(target)).and_then(
-                            |target| {
-                                let target = BodyPath::new(view.system, target);
-                                plan::closest_approach(view.system, base.track, &target, base.from)
-                            },
-                        );
+                    _ => {
+                        let approach = panel
+                            .goal()
+                            .and_then(|goal| replan::approach_for(view.system, &base.goal_base(panel), &goal));
                         plan(panel, view.system, &base, approach)
                     }
-                    _ => plan(panel, view.system, &base, None),
                 };
                 panel.no_solution = rewritten.is_none();
                 if let Some(rewritten) = rewritten {
@@ -667,6 +569,10 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         }
         _ => draft_planned(panel),
     };
+
+    if view.node.is_none() {
+        panel.draft_node = planned.map(|planned| (view.track.craft, planned, panel.goal()));
+    }
 
     ui.separator();
     let no_solution = match view.node {
@@ -792,7 +698,8 @@ mod tests {
     fn match_velocity_burns_the_relative_velocity_at_the_closest_approach() {
         let (system, missions, craft) = ship();
         let base = Base::for_draft(&missions.tracks()[&craft], Instant::J2000);
-        let panel = ManeuverPanel { operation: Operation::MatchVelocity, ..Default::default() };
+        let panel =
+            ManeuverPanel { operation: Operation::MatchVelocity, target: Some("Luna".into()), ..Default::default() };
         assert_eq!(plan(&panel, &system, &base, None), None);
         let approach = plan::Approach {
             time: Instant::from_seconds_since_j2000(500.0),

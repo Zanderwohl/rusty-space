@@ -63,6 +63,8 @@ impl Plugin for PlanetariumUI {
             .init_resource::<PointerOverStrip>()
             .init_resource::<timeline::StripRows>()
             .init_resource::<TrackMeshes>()
+            .init_resource::<missions::DraftPreview>()
+            .init_resource::<presentation::DraftMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()
             .init_resource::<windows::maneuver::ManeuverPanel>()
             .init_resource::<windows::body_panel::BodyPickerState>()
@@ -216,6 +218,13 @@ impl Plugin for PlanetariumUI {
                     .after(presentation::rebuild_track_legs)
                     .after(world::sync_transforms),
                 presentation::sync_track_materials,
+                windows::maneuver::compile_draft_preview
+                    .after(missions::recompile_missions),
+                presentation::rebuild_draft_legs
+                    .after(windows::maneuver::compile_draft_preview),
+                presentation::place_draft_legs
+                    .after(presentation::rebuild_draft_legs)
+                    .after(world::sync_transforms),
                 presentation::draw_craft_markers
                     .after(missions::recompile_missions)
                     .after(world::sync_transforms),
@@ -381,6 +390,7 @@ fn cleanup_planetarium(
         With<EncounterMarker>,
         With<ChainLeg>,
         With<TrackLeg>,
+        With<presentation::DraftLeg>,
     )>>,
     mut system: ResMut<SimSystem>,
     mut body_entities: ResMut<BodyEntities>,

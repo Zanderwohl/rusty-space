@@ -35,6 +35,9 @@ pub struct Missions {
     track_revision: u64,
     demo_tried: bool,
     draft: Option<Draft>,
+    /// Logged impulses after the draft, worked out again from their goals for the draft as
+    /// it is now. They compile in place of the logged ones while the draft is open.
+    replanned: Vec<Event>,
     author: AuthorId,
     /// Counts the changes a player made to the log, for the unsaved-changes prompt.
     authored: u64,
@@ -66,6 +69,7 @@ impl Default for Missions {
             track_revision: 0,
             demo_tried: false,
             draft: None,
+            replanned: Vec::new(),
             author: AuthorId::new(),
             authored: 0,
             saved: 0,
@@ -82,6 +86,7 @@ impl Missions {
     /// Not a player's edit: the unsaved-changes prompt is left alone. The tracks are
     /// recompiled before the next frame draws.
     pub fn replace_log(&mut self, log: MissionLog) {
+        self.replanned.clear();
         self.log_revision += 1;
         self.draft = None;
         self.demo_untouched = false;
@@ -294,6 +299,7 @@ impl Missions {
     /// The draft joins the log if it changes it. An untouched copy of a logged event, one
     /// with a number that is not finite, or a deploy that does not apply is dropped.
     pub fn commit_draft(&mut self) {
+        self.replanned.clear();
         let changes = self.draft_changes_log();
         let Some(draft) = self.draft.take() else { return };
         if changes {
@@ -308,6 +314,7 @@ impl Missions {
 
     /// Drop the draft and leave the log as it was.
     pub fn cancel_draft(&mut self) {
+        self.replanned.clear();
         if self.draft.take().is_some() {
             self.log_revision += 1;
         }
@@ -315,6 +322,7 @@ impl Missions {
 
     /// Drop the draft, and remove the logged event it was editing.
     pub fn delete_draft(&mut self) {
+        self.replanned.clear();
         let Some(draft) = self.draft.take() else { return };
         if let Some(replaced) = draft.replaces {
             self.log.remove(replaced);
@@ -329,14 +337,57 @@ impl Missions {
     }
 
     /// The log with the draft applied: what the tracks are compiled from.
-    fn working_log(&self) -> std::borrow::Cow<'_, MissionLog> {
+    pub fn working_log(&self) -> std::borrow::Cow<'_, MissionLog> {
         let Some(draft) = &self.draft else { return std::borrow::Cow::Borrowed(&self.log) };
         let mut log = self.log.clone();
         if let Some(replaced) = draft.replaces {
             log.remove(replaced);
         }
         log.insert(draft.event.clone());
+        for event in &self.replanned {
+            if log.get(event.id).is_some() {
+                log.overwrite(event.clone());
+            }
+        }
         std::borrow::Cow::Owned(log)
+    }
+
+    /// Work out again every impulse that has a goal, so that one after a change follows
+    /// it. With a draft open only its craft is done, and the results stay out of the log
+    /// until the draft is finished: a drag would otherwise replace them every frame.
+    fn replan(&mut self, system: &em_sim::system::System, whole: bool) {
+        self.replanned.clear();
+        let mut working = self.working_log().into_owned();
+        let crafts: Vec<CraftId> = match (&self.draft, whole) {
+            (Some(draft), false) => vec![draft.event.craft],
+            _ => working.created().into_iter().collect(),
+        };
+        let options = Options::default();
+        let rewritten: Vec<Event> = crafts
+            .into_iter()
+            .flat_map(|craft| em_mission::replan::replan(system, &mut working, &options, craft))
+            .collect();
+        if rewritten.is_empty() {
+            return;
+        }
+        match &mut self.draft {
+            Some(draft) => {
+                for event in rewritten {
+                    if event.id == draft.event.id {
+                        draft.event = event;
+                    } else {
+                        self.replanned.push(event);
+                    }
+                }
+            }
+            None => {
+                for event in rewritten {
+                    self.log.remove(event.id);
+                    self.log.insert(Event { id: EventId::new(), ..event });
+                }
+                self.log_revision += 1;
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -443,6 +494,19 @@ pub fn mark_craft_entities(
     }
 }
 
+/// The track the Maneuver window's Draft would give its craft, with the later impulses
+/// worked out again. The Draft is in no log, so no other track or body follows it.
+#[derive(Resource, Default)]
+pub struct DraftPreview(pub Option<DraftTrack>);
+
+pub struct DraftTrack {
+    pub track: Track,
+    /// The Draft's time. The track before it is the craft's own.
+    pub from: Instant,
+    /// Changes when the track does.
+    pub print: u64,
+}
+
 pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Missions>) {
     // Checked first, so that `SimSystem` is not marked changed on a frame with nothing to do.
     if missions.compiled_whole(&system.0) && missions.compiled_draft == missions.draft_revision {
@@ -452,11 +516,12 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
 }
 
 pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
-    let from = (missions.log_revision, system.generation());
     let whole = !missions.compiled_whole(system);
     if !whole && missions.compiled_draft == missions.draft_revision {
         return;
     }
+    missions.replan(system, whole);
+    let from = (missions.log_revision, system.generation());
     missions.compiled_from = Some(from);
     missions.compiled_draft = missions.draft_revision;
 
@@ -530,7 +595,7 @@ pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
 }
 
 /// Covers everything a view draws from one track.
-fn track_print(track: &Track) -> u64 {
+pub(crate) fn track_print(track: &Track) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let state = |hasher: &mut std::collections::hash_map::DefaultHasher, leg: &em_mission::Leg, time| {
         if let Some((position, velocity)) = leg.local_state_at(time) {
@@ -729,5 +794,61 @@ mod tests {
         assert!(missions.log().is_empty());
         missions.commit_draft();
         assert!(missions.log().is_empty());
+    }
+
+    /// A logged impulse circularizes at the apoapsis an earlier one raises. While the
+    /// earlier one is being edited the later one follows in the tracks and the log keeps
+    /// it as it was; when the edit is finished the log takes the new one, once.
+    #[test]
+    fn a_later_impulse_follows_an_edit_and_joins_the_log_when_it_ends() {
+        use em_mission::replan::{self, Base};
+        use em_mission::{BurnPlace, Goal};
+
+        let mut system = em_sim::system::System::from_contents(&em_sim::presets::soi_test()).unwrap();
+        let mut missions = Missions::default();
+        let craft = CraftId::new();
+        missions.insert_event(craft, Instant::J2000, em_mission::EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: em_mission::OrbitElements::circular(7.0e6, 0.0),
+        });
+        let impulse = |delta_v: DVec3, goal| em_mission::EventKind::Impulse {
+            delta_v,
+            frame: em_mission::BurnFrame::Orbital,
+            exhaust_velocity_m_s: None,
+            goal,
+            name: None,
+        };
+        let at = Instant::from_seconds_since_j2000(10.0);
+        let raise = missions.insert_event(craft, at, impulse(DVec3::X * 300.0, None));
+        recompile(&mut system, &mut missions);
+        let goal = Goal::Circularize { at: BurnPlace::Apoapsis };
+        let first = {
+            let base = Base { track: &missions.tracks()[&craft], from: at, at_time: at };
+            replan::impulse(&system, &base, &goal, None).unwrap()
+        };
+        let circle = missions.insert_event(craft, first.time, impulse(first.delta_v, Some(goal)));
+        recompile(&mut system, &mut missions);
+        assert!(missions.log().get(circle).is_some(), "planning it again changed nothing");
+
+        assert!(missions.draft_existing(raise));
+        if let Some(Event { kind: em_mission::EventKind::Impulse { delta_v, .. }, .. }) = missions.edit_draft() {
+            *delta_v = DVec3::X * 600.0;
+        }
+        recompile(&mut system, &mut missions);
+        let later = missions.impulses(craft).into_iter().find(|event| event.id == circle).unwrap();
+        assert!(later.time > first.time);
+        assert_eq!(missions.log().get(circle).unwrap().time, first.time);
+
+        missions.commit_draft();
+        recompile(&mut system, &mut missions);
+        assert!(missions.log().get(circle).is_none());
+        let logged: Vec<Event> = missions.impulses(craft);
+        assert_eq!(logged.len(), 2);
+        assert!((logged[1].time - later.time).to_seconds().abs() < 1e-6);
+        let revision = missions.log_revision();
+        recompile(&mut system, &mut missions);
+        assert_eq!(missions.log_revision(), revision);
     }
 }

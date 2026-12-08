@@ -24,6 +24,9 @@ use crate::sim::world::SimSystem;
 
 mod candidates;
 mod planner;
+mod preview;
+
+pub use preview::compile_draft_preview;
 
 use planner::Operation;
 
@@ -47,6 +50,8 @@ const AXIS_COLORS: [egui::Color32; 3] = [
 ];
 const AXIS_NAMES: [&str; 3] = ["Prograde", "Normal", "Radial"];
 const NODE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
+/// The Draft's node, in the color of its path.
+const DRAFT_NODE_COLOR: egui::Color32 = egui::Color32::from_rgb(110, 170, 255);
 
 /// The planner's settings. With no impulse selected they describe the Draft, a node that is
 /// in no log until it is saved. With one selected they are the settings it was made from.
@@ -81,6 +86,9 @@ pub struct ManeuverPanel {
     custom_delta_v: DVec3,
     /// The impulse's name. `None` until one is typed, and the window then shows a default.
     name: Option<String>,
+    /// The Draft as the window last showed it: its craft, impulse and settings. `None`
+    /// while an impulse is selected or the window is not shown.
+    draft_node: Option<(CraftId, planner::Planned, Option<Goal>)>,
     /// The selected impulse the settings were read from. `None` for the Draft.
     loaded: Option<EventId>,
     /// The last change to the selected impulse's settings had no solution.
@@ -107,6 +115,7 @@ impl Default for ManeuverPanel {
             at_time: None,
             custom_delta_v: DVec3::ZERO,
             name: None,
+            draft_node: None,
             loaded: None,
             no_solution: false,
         }
@@ -186,20 +195,35 @@ pub fn maneuver_gizmo(
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let Ok((camera, camera_transform, freecam)) = cameras.single() else { return };
-    let Some(draft) = missions.draft().cloned() else { return };
-    let Some(track) = missions.tracks().get(&draft.craft) else { return };
-    let Some((position, velocity)) = track.local_state_before(draft.time) else { return };
+    // The selected impulse, or the Draft the window last showed.
+    let node = missions.draft().cloned();
+    let (craft, node_time) = match (&node, &panel.draft_node) {
+        (Some(node), _) => (node.craft, node.time),
+        (None, Some((craft, planned, _))) => (*craft, planned.time),
+        (None, None) => return,
+    };
+    let Some(track) = missions.tracks().get(&craft) else { return };
+    let Some((position, velocity)) = track.local_state_before(node_time) else { return };
     let Some(basis) = burn::orbital_basis(position, velocity) else { return };
-    let Some(delta_v) = orbital_delta_v(&draft.kind, basis) else { return };
-    let Some(node) = drawn_position(
+    let delta_v = match (&node, &panel.draft_node) {
+        (Some(node), _) => orbital_delta_v(&node.kind, basis),
+        (None, Some((_, planned, _))) => Some(match planned.frame {
+            BurnFrame::Orbital => planned.delta_v,
+            BurnFrame::Inertial => basis.transpose() * planned.delta_v,
+        }),
+        (None, None) => None,
+    };
+    let Some(delta_v) = delta_v else { return };
+    let node_color = if node.is_some() { NODE_COLOR } else { DRAFT_NODE_COLOR };
+    let Some(node_at) = drawn_position(
         &system.0,
         track,
-        draft.time,
+        node_time,
         crate::presentation::craft_frame(&system.0, track, &settings, &focused, sim_time.time),
         sim_time.time,
     ) else { return };
     let slide_seconds = track
-        .leg_at(draft.time)
+        .leg_at(node_time)
         .and_then(|leg| leg.period())
         .map_or(OPEN_LEG_SLIDE_SECONDS, |period| period.to_seconds() * SLIDE_ORBITS_PER_SECOND);
     let earliest = track.start();
@@ -211,11 +235,11 @@ pub fn maneuver_gizmo(
         let world = point.to_render_relative(scale, freecam.bevy_pos);
         camera.world_to_viewport(&camera_global, world).ok().map(|at| egui::pos2(at.x, at.y))
     };
-    let Some(center) = project(node) else { return };
+    let Some(center) = project(node_at) else { return };
     // Far enough along each axis to give a direction on screen at any zoom.
-    let range_m = f64::from(node.to_render_relative(scale, freecam.bevy_pos).length()) / scale;
+    let range_m = f64::from(node_at.to_render_relative(scale, freecam.bevy_pos).length()) / scale;
     let screen_axis = |axis: DVec3| {
-        let tip = project(node + axis * range_m * 0.2)?;
+        let tip = project(node_at + axis * range_m * 0.2)?;
         let along = tip - center;
         (along.length() > 2.0).then(|| along.normalized())
     };
@@ -279,32 +303,43 @@ pub fn maneuver_gizmo(
     }
 
     let middle = grab(6, center, HANDLE_RADIUS_PX);
-    let mut wanted_time = draft.time;
+    let mut wanted_time = node_time;
     if let (true, Some(pointer)) = (middle.dragged(), middle.interact_pointer_pos()) {
         let along = screen_axis(basis.col(0)).unwrap_or(egui::Vec2::X);
         let slid = pull_rate((pointer - center).dot(along)) * slide_seconds * dt;
-        wanted_time = draft.time + TimeDelta::from_seconds(slid);
+        wanted_time = node_time + TimeDelta::from_seconds(slid);
         if let Some(earliest) = earliest {
             wanted_time = wanted_time.max(earliest);
         }
     }
-    painter.circle_stroke(center, HANDLE_RADIUS_PX, egui::Stroke::new(2.0, NODE_COLOR));
+    painter.circle_stroke(center, HANDLE_RADIUS_PX, egui::Stroke::new(2.0, node_color));
     painter.text(
         center + egui::vec2(0.0, HANDLE_RADIUS_PX + 4.0),
         egui::Align2::CENTER_TOP,
         format!("{:.1} m/s", wanted.length()),
         egui::FontId::proportional(12.0),
-        NODE_COLOR,
+        node_color,
     );
 
+    if wanted == delta_v && wanted_time == node_time {
+        return;
+    }
+    // An impulse moved by hand no longer comes from its settings.
+    panel.operation = Operation::Custom;
+    if node.is_none() {
+        panel.custom_delta_v = wanted;
+        panel.at_time = Some(wanted_time);
+        panel.chosen = None;
+        return;
+    }
     if wanted != delta_v {
         set_orbital_delta_v(&mut missions, wanted);
-        panel.operation = Operation::Custom;
     }
-    if wanted_time != draft.time
-        && let Some(event) = missions.edit_draft()
+    if wanted_time != node_time
+        && let Some(Event { time, kind: EventKind::Impulse { goal, .. }, .. }) = missions.edit_draft()
     {
-        event.time = wanted_time;
+        *time = wanted_time;
+        *goal = None;
     }
 }
 
@@ -439,6 +474,7 @@ pub fn maneuver_window(
     clock: Res<MissionClockSettings>,
     approach: Res<ClosestApproach>,
 ) {
+    panel.draft_node = None;
     let Ok(ctx) = contexts.ctx_mut() else { return };
     // A deploy being edited has the Craft window.
     let impulse = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));

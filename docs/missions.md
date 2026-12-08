@@ -240,10 +240,26 @@ adding one of each per frame.
   again. Replay ignores the record. Changing a setting of a selected impulse works the
   impulse out again against the track as it would be without it, and "at periapsis", "at
   apoapsis" and the node places mean the passage nearest the impulse, wherever the clock
-  is. Changing an earlier event does not work a later impulse out again. Moving the node
+  is. Moving the node
   or its handles in the view makes the impulse Custom and drops the record. A selected
   transfer shows its target and keeps its impulse: candidates are searched for the Draft
   only.
+- **Later impulses follow.** Whenever the log or the draft changes, each impulse with kept
+  settings is worked out again, earliest first, against the track the ones before it leave
+  (`em_mission::replan`, called from `Missions::replan` before the compile). So raising an
+  apoapsis moves a later "circularize at apoapsis" to the new apoapsis. While an impulse is
+  being edited only its craft is done, and the later ones change in the tracks and stay as
+  they were in the log, which takes them when the edit is finished: a drag would otherwise
+  replace them every frame. A transfer keeps its candidate, and an impulse whose settings
+  have no solution any more is left as it is. Match velocity looks for its closest approach
+  from the start of the leg it is on. A change to one craft does not replan another craft
+  that targets it until the whole log is compiled again.
+- **The Draft in the view.** The Draft's node is drawn on the craft's track in blue with
+  the same handles as a selected impulse; pulling one makes the Draft Custom and pins its
+  time. When the Draft changes the velocity, the track it would give is drawn in blue from
+  the node on, through any change of primary, with the craft's later impulses worked out
+  again. That track is compiled apart from the others (`compile_draft_preview`,
+  `presentation/draft_track.rs`): no body, timeline row or other craft follows it.
 - **Names.** An impulse has an optional name, `name` on `EventKind::Impulse`, edited in the
   "Name" box above its time and shown in the list before its time. Until one is typed the
   box and the list show a default that is not stored: "Maneuver" and the impulse's number

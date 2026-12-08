@@ -28,6 +28,7 @@ mod star_cache;
 mod starfield;
 mod starfield_material;
 mod approach;
+mod draft_track;
 mod trajectory;
 mod trajectory_markers;
 mod line_frame;
@@ -96,6 +97,7 @@ pub use soi::{
 };
 pub(crate) use mission_tracks::{craft_frame, drawn_position};
 pub use track_hover::hover_tracks;
+pub use draft_track::{DRAFT_PATH_COLOR, DraftLeg, DraftMeshes, place_draft_legs, rebuild_draft_legs};
 pub use approach::{
     distance_text, draw_closest_approach, find_closest_approach, speed_text, ClosestApproach,
 };

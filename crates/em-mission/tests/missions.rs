@@ -906,3 +906,49 @@ fn a_deploy_is_oriented_to_the_plane_it_names() {
     assert!(normal(em_mission::Plane::Equator).dot(pole) > 1.0 - 1e-9);
     assert!(normal(em_mission::Plane::Ecliptic).dot(glam::DVec3::Z) > 1.0 - 1e-9);
 }
+
+/// An impulse at 10 s raises the apoapsis, and a second circularizes there, with that goal
+/// kept on it. When the first is made stronger, planning again moves the second to the new
+/// apoapsis and the craft still ends on a circle. Planning once more changes nothing.
+#[test]
+fn a_later_impulse_follows_a_change_to_an_earlier_one() {
+    use em_mission::replan::{self, Base, track_before};
+    use em_mission::{BurnPlace, Goal};
+
+    let system = system();
+    let options = Options::default();
+    let raise = |delta_v: f64| prograde(2, SHIP, seconds(10.0), delta_v);
+    let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS), raise(300.0)]);
+    let goal = Goal::Circularize { at: BurnPlace::Apoapsis };
+    let raised = compile(&system, &log, &options);
+    let first = {
+        let track = &raised.tracks[&SHIP];
+        let base = Base { track, from: seconds(10.0), at_time: seconds(10.0) };
+        replan::impulse(&system, &base, &goal, None).expect("the raised orbit has an apoapsis")
+    };
+    log.insert(event(3, SHIP, first.time, EventKind::Impulse {
+        delta_v: first.delta_v,
+        frame: first.frame,
+        exhaust_velocity_m_s: None,
+        goal: Some(goal),
+        name: None,
+    }));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+
+    log.overwrite(raise(600.0));
+    let rewritten = replan::replan(&system, &mut log, &options, SHIP);
+    assert_eq!(rewritten.len(), 1);
+    assert!(rewritten[0].time > first.time, "a higher apoapsis is reached later");
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+
+    let flown = compile(&system, &log, &options);
+    assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+    let track = &flown.tracks[&SHIP];
+    let after = rewritten[0].time + TimeDelta::from_seconds(1_000.0);
+    let (position, velocity) = track.local_state_at(after).unwrap();
+    let circular = (earth_mu(&system) / position.length()).sqrt();
+    assert!((velocity.length() - circular).abs() < 1e-3 && position.dot(velocity).abs() / position.length() < 1e-3);
+    // The track without the second impulse still has the raised ellipse's apoapsis there.
+    let before = track_before(track, rewritten[0].time);
+    assert_eq!(before.legs.len(), track.legs.len() - 1);
+}
