@@ -110,8 +110,8 @@ impl Default for ManeuverPanel {
 }
 
 fn focused_craft(focused: &FocusedBodyState, missions: &Missions) -> Option<CraftId> {
-    let id = focused.current_body_id.as_deref()?;
-    missions.tracks().keys().copied().find(|craft| install::body_name(*craft) == id)
+    let craft = install::craft_of(focused.current_body_id.as_deref()?)?;
+    missions.tracks().contains_key(&craft).then_some(craft)
 }
 
 pub(super) fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, delta_v: DVec3, frame: BurnFrame) -> Event {
@@ -314,8 +314,8 @@ pub fn maneuver_gizmo(
     }
 }
 
-/// Bodies a transfer by `craft` from about `primary` can aim at: the others orbiting it,
-/// craft included.
+/// Bodies a transfer by `craft` from about `primary` can aim at: the others orbiting it at
+/// `time`, craft included.
 fn transfer_targets(
     system: &System,
     craft: CraftId,
@@ -324,6 +324,8 @@ fn transfer_targets(
 ) -> Vec<String> {
     let own = install::body_name(craft);
     influence::children_at(system, primary, time)
+        // `children_at` also lists a craft before its deploy and after its end.
+        .filter(|&body| system.motive(body).exists_at(time))
         .map(|body| system.name(body).to_string())
         .filter(|body| *body != own)
         .collect()
@@ -334,13 +336,21 @@ fn transfer_targets(
 pub fn sync_targets(
     panel: Res<ManeuverPanel>,
     missions: Res<Missions>,
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
     mut focused: ResMut<FocusedBodyState>,
 ) {
     let mut targets = Vec::new();
     if let Some(craft) = focused_craft(&focused, &missions) {
-        if panel.operation == Operation::Transfer {
-            targets.extend(panel.target.clone());
-        }
+        // The panel checks its target only for the craft its window shows, which is another
+        // craft's while that craft has an impulse draft open.
+        let transfer = panel.target.as_ref().filter(|target| {
+            panel.operation == Operation::Transfer
+                && missions.tracks().get(&craft).is_some_and(|track| {
+                    transfer_targets_from(&system.0, track, sim_time.time).contains(target)
+                })
+        });
+        targets.extend(transfer.cloned());
         let drafted = missions.draft().filter(|draft| draft.craft == craft);
         for event in missions.log().for_craft(craft).chain(drafted) {
             if let EventKind::Dock { target } = event.kind {
@@ -350,10 +360,19 @@ pub fn sync_targets(
         targets.sort();
         targets.dedup();
     }
-    // Compared first, so that systems watching the focus do not run every frame.
     if focused.targets != targets {
         focused.targets = targets;
     }
+}
+
+/// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
+fn transfer_targets_from(system: &System, track: &Track, now: Instant) -> Vec<String> {
+    let from = track.start().map_or(now, |start| now.max(start));
+    track
+        .leg_at(from)
+        .and_then(|leg| system.index_of(leg.primary))
+        .map(|primary| transfer_targets(system, track.craft, primary, from))
+        .unwrap_or_default()
 }
 
 /// The node an operation asks for, as an event. `None` when it has no solution.
@@ -629,12 +648,7 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
             });
         }
         Operation::Transfer => {
-            let from = track.start().map_or(now, |start| now.max(start));
-            let targets = track
-                .leg_at(from)
-                .and_then(|leg| system.index_of(leg.primary))
-                .map(|primary| transfer_targets(system, track.craft, primary, from))
-                .unwrap_or_default();
+            let targets = transfer_targets_from(system, track, now);
             if panel.target.as_ref().is_none_or(|target| !targets.contains(target)) {
                 panel.target = targets.first().cloned();
             }
@@ -686,6 +700,8 @@ mod tests {
 
         let mut world = World::new();
         world.insert_resource(missions);
+        world.insert_resource(SimSystem(system));
+        world.insert_resource(SimTime::default());
         world.insert_resource(ManeuverPanel {
             operation: Operation::Transfer,
             target: Some("Luna".into()),
@@ -705,6 +721,11 @@ mod tests {
         world.resource_mut::<FocusedBodyState>().current_body_id = Some(install::body_name(station));
         world.run_system_once(sync_targets).unwrap();
         assert_eq!(world.resource::<FocusedBodyState>().targets, ["Luna"]);
+
+        // A target the focused craft cannot transfer to is left out.
+        world.resource_mut::<ManeuverPanel>().target = Some(install::body_name(station));
+        world.run_system_once(sync_targets).unwrap();
+        assert!(world.resource::<FocusedBodyState>().targets.is_empty());
 
         // A body that is not a craft has no targets.
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Earth".into());

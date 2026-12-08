@@ -517,7 +517,7 @@ pub(crate) fn track_frame(system: &System, track: &Track, reference: PositionRef
 }
 
 /// [`track_frame`] for the reference the settings give this craft: the focused one's when
-/// the craft is focused.
+/// the craft is focused or is the focused craft's target.
 pub(crate) fn craft_frame(
     system: &System,
     track: &Track,
@@ -525,8 +525,8 @@ pub(crate) fn craft_frame(
     focused: &FocusedBodyState,
     now: Instant,
 ) -> Frame {
-    let is_focused = focused.is_selected(&em_mission::install::body_name(track.craft));
-    track_frame(system, track, settings.frames.position(is_focused), now)
+    let selected = focused.is_selected(&em_mission::install::body_name(track.craft));
+    track_frame(system, track, settings.frames.position(selected), now)
 }
 
 /// Where the craft at `time` is, measured from what `frame` draws `leg` about.

@@ -106,6 +106,11 @@ impl Missions {
         self.log_revision
     }
 
+    /// True when the tracks were compiled from this log and this arena.
+    fn compiled_whole(&self, system: &em_sim::system::System) -> bool {
+        self.compiled_from == Some((self.log_revision, system.generation()))
+    }
+
     /// Changes whenever a player changes the log.
     pub fn authored(&self) -> u64 {
         self.authored
@@ -439,12 +444,16 @@ pub fn mark_craft_entities(
 }
 
 pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Missions>) {
+    // Checked first, so that `SimSystem` is not marked changed on a frame with nothing to do.
+    if missions.compiled_whole(&system.0) && missions.compiled_draft == missions.draft_revision {
+        return;
+    }
     recompile(&mut system.0, &mut missions);
 }
 
 pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
     let from = (missions.log_revision, system.generation());
-    let whole = missions.compiled_from != Some(from);
+    let whole = !missions.compiled_whole(system);
     if !whole && missions.compiled_draft == missions.draft_revision {
         return;
     }

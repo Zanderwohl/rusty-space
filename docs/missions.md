@@ -150,16 +150,18 @@ deploy saved before the plane existed reads as ecliptic.
 **Show and hide.** The panel on the left edge (`gui/planetarium/windows/show_hide_panel.rs`)
 decides which names and paths are drawn, for craft as for bodies. Its rows, from the top, are
 Selected, Craft, Primary, All, and one per tag in the universe. A craft's track and name are
-shown when All is on, when a tag holding its body is on, or when it is selected and Selected
-is on. The name is the label of the craft's body, drawn as every body's is. A craft's track,
-its diamond and the rings on its track are pale green, and orange while it is selected; a
-selected body's orbit line is orange too. The focused craft's targets count as selected
-with it: the Maneuver window's transfer target while the Transfer operation is chosen, and
-every craft one of its events docks with (`sync_targets` in `windows/maneuver.rs`). They get
-the Selected row, the orange color and the focused frame. The transfer target list offers
-the other craft about the same primary as well as its moons. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
-Primary holds the selected body's primary and every body above that one. Both start with
-names and paths on, and their members are not saved. A track that is hidden cannot be hovered.
+shown when All is on, when a tag holding its body is on, or when it is selected and Selected is
+on. The name is the label of the craft's body, drawn as every body's is. A craft's track, its
+diamond and the rings on its track are pale green, and orange while it is selected; a selected
+body's orbit line is orange too. The focused craft's targets count as selected with it: the
+Maneuver window's transfer target while the Transfer operation is chosen, and every craft one of
+its events docks with (`sync_targets` in `windows/maneuver.rs`). A transfer target counts only
+when the focused craft could transfer to it. They get the Selected row, the orange color and the
+focused frame. The transfer target list offers the other craft about the same primary that exist
+at that time, as well as its moons. Craft and Primary are tags the panel keeps: Craft holds
+every craft's body, and Primary holds the selected body's primary and every body above that one.
+Both start with names and paths on, and their members are not saved. A track that is hidden
+cannot be hovered.
 
 **Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
 math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall
@@ -223,7 +225,8 @@ adding one of each per frame.
   from 0.5 to 7.5 times the Hohmann time. For each pair it takes the cheapest of both ways
   round and every count of whole revolutions the time allows, up to 8, so a transfer may
   wait in its orbit for a target that is badly placed now. A transfer that passes below the
-  primary's surface is left out. The
+  primary's surface is left out. The waiting revolutions are not checked against the
+  primary's sphere or a moon's, so such a transfer can compile into a different flight. The
   planner reads the state after any event already at the instant it picks, and looks for an
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface. A target on the near side of the burn point,

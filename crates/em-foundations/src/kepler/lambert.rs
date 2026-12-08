@@ -83,15 +83,18 @@ impl Chord {
     }
 
     fn y(&self, z: f64) -> f64 {
-        self.r1 + self.r2 + self.a * (z * stumpff_s(z) - 1.0) / stumpff_c(z).sqrt()
+        self.y_from(z, stumpff_c(z), stumpff_s(z))
+    }
+
+    fn y_from(&self, z: f64, c: f64, s: f64) -> f64 {
+        self.r1 + self.r2 + self.a * (z * s - 1.0) / c.sqrt()
     }
 
     /// Flight time at `z`, times the root of `mu`. `None` where `y` is negative.
     fn time(&self, z: f64) -> Option<f64> {
-        let y = self.y(z);
-        (y >= 0.0).then(|| {
-            crate::math::powf(y / stumpff_c(z), 1.5) * stumpff_s(z) + self.a * y.sqrt()
-        })
+        let (c, s) = (stumpff_c(z), stumpff_s(z));
+        let y = self.y_from(z, c, s);
+        (y >= 0.0).then(|| crate::math::powf(y / c, 1.5) * s + self.a * y.sqrt())
     }
 
     fn velocities(&self, z: f64, from: DVec3, to: DVec3) -> Option<(DVec3, DVec3)> {
@@ -135,6 +138,10 @@ pub fn solve(
     }
     for _ in 0..200 {
         let mid = 0.5 * (low + high);
+        // The interval is one step of f64 wide, so further halving changes nothing.
+        if mid <= low || mid >= high {
+            break;
+        }
         match excess(mid) {
             Some(value) if value > 0.0 => high = mid,
             _ => low = mid,
@@ -166,14 +173,40 @@ pub fn solve_revolutions(
     revolutions: u32,
     branch: Branch,
 ) -> Option<(DVec3, DVec3)> {
-    let chord = Chord::new(mu, from, to, time_of_flight, way)?;
+    let [low, high] = solve_both_branches(mu, from, to, time_of_flight, way, revolutions);
+    match branch {
+        Branch::Low => low,
+        Branch::High => high,
+    }
+}
+
+/// How far the search for a flight time short enough narrows its interval before it gives
+/// up: 34 steps of the golden section leave 1e-7 of it. The time is flat at its minimum, so
+/// a shorter time further in differs by far less than that.
+const SHORTEST_STEPS: usize = 34;
+
+/// [`solve_revolutions`] for [`Branch::Low`] and [`Branch::High`], in that order. The two
+/// share the search for a point between them, which is most of the work when there is no
+/// solution.
+pub fn solve_both_branches(
+    mu: f64,
+    from: DVec3,
+    to: DVec3,
+    time_of_flight: f64,
+    way: Way,
+    revolutions: u32,
+) -> [Option<(DVec3, DVec3)>; 2] {
+    let Some(chord) = Chord::new(mu, from, to, time_of_flight, way) else { return [None, None] };
     if revolutions == 0 || revolutions > most_revolutions(mu, from, to, time_of_flight) {
-        return None;
+        return [None, None];
     }
     let wanted = mu.sqrt() * time_of_flight;
-    // In theory `y` is never negative for positive `z`. Rounding can make it so when the
-    // positions nearly coincide.
-    let time = |z: f64| chord.time(z).unwrap_or(f64::INFINITY);
+    // Flight time at `z` less the time asked for. Within about 1e-8 rad of an interval's
+    // end `stumpff_c` rounds to zero, and the time is then infinite or, the long way, not a
+    // number. Both count as too long.
+    let excess = |z: f64| {
+        chord.time(z).filter(|time| time.is_finite()).map_or(f64::INFINITY, |time| time - wanted)
+    };
 
     let n = revolutions as f64;
     let (start, end) = (
@@ -181,37 +214,77 @@ pub fn solve_revolutions(
         (std::f64::consts::TAU * (n + 1.0)).powi(2),
     );
     let margin = (end - start) * 1e-9;
-    let (mut low, mut high) = (start + margin, end - margin);
-    // Ternary search for the shortest flight time, which has one minimum on the interval.
-    for _ in 0..100 {
-        let third = (high - low) / 3.0;
-        let (left, right) = (low + third, high - third);
-        if time(left) < time(right) {
-            high = right;
-        } else {
-            low = left;
-        }
-    }
-    let shortest = 0.5 * (low + high);
-    if !(time(shortest) <= wanted) {
-        return None;
-    }
+    let (start, end) = (start + margin, end - margin);
 
-    // The time falls from `start` to `shortest` and rises from there to `end`.
-    let (mut falling, mut rising) = match branch {
-        Branch::Low => (start + margin, shortest),
-        Branch::High => (end - margin, shortest),
-    };
-    // `falling` holds the end where the time is above `wanted`.
-    for _ in 0..64 {
-        let mid = 0.5 * (falling + rising);
-        if time(mid) > wanted {
-            falling = mid;
+    // The time falls from `start` to one minimum and rises from there to `end`, so any
+    // point where it is short enough lies between the two solutions. Golden-section search
+    // toward the minimum finds one, or shows there is none. Each step reuses an inner point.
+    const SHRINK: f64 = 0.618_033_988_749_894_9;
+    let (mut low, mut high) = (start, end);
+    let mut left = high - SHRINK * (high - low);
+    let mut right = low + SHRINK * (high - low);
+    let (mut at_left, mut at_right) = (excess(left), excess(right));
+    let mut steps = 0;
+    while at_left.min(at_right) > 0.0 {
+        if steps == SHORTEST_STEPS {
+            return [None, None];
+        }
+        steps += 1;
+        if at_left < at_right {
+            (high, right, at_right) = (right, left, at_left);
+            left = high - SHRINK * (high - low);
+            at_left = excess(left);
         } else {
-            rising = mid;
+            (low, left, at_left) = (left, right, at_right);
+            right = low + SHRINK * (high - low);
+            at_right = excess(right);
         }
     }
-    chord.velocities(0.5 * (falling + rising), from, to)
+    let between = if at_left <= at_right { (left, at_left) } else { (right, at_right) };
+
+    [start, end].map(|far| chord.velocities(root(&excess, (far, excess(far)), between, wanted), from, to))
+}
+
+/// Where `excess` crosses zero between `above`, where it is positive, and `below`, where it
+/// is not. Each is a point and the value there. `scale` sets the tolerance on the value.
+///
+/// False position with the Illinois correction, after a few halvings: the function is steep
+/// near an interval's end, where a chord through the end point would barely move.
+fn root(excess: &impl Fn(f64) -> f64, above: (f64, f64), below: (f64, f64), scale: f64) -> f64 {
+    const HALVINGS: usize = 6;
+    let ((mut a, mut at_a), (mut b, mut at_b)) = (above, below);
+    let mut repeated = 0_i32;
+    for step in 0..80 {
+        if at_b == 0.0 {
+            return b;
+        }
+        let chord = b - at_b * (a - b) / (at_a - at_b);
+        let inside = chord > a.min(b) && chord < a.max(b);
+        let next = if step < HALVINGS || !inside { 0.5 * (a + b) } else { chord };
+        if next == a || next == b {
+            break;
+        }
+        let value = excess(next);
+        if value.abs() <= 1e-14 * scale {
+            return next;
+        }
+        // The end kept twice running has its value halved, or the chord would keep landing
+        // on the same side of the root.
+        if value > 0.0 {
+            (a, at_a) = (next, value);
+            if repeated > 0 {
+                at_b *= 0.5;
+            }
+            repeated = 1;
+        } else {
+            (b, at_b) = (next, value);
+            if repeated < 0 {
+                at_a *= 0.5;
+            }
+            repeated = -1;
+        }
+    }
+    if at_a.abs() < at_b.abs() { a } else { b }
 }
 
 #[cfg(test)]
@@ -311,14 +384,14 @@ mod tests {
     #[test]
     fn too_short_a_time_has_no_transfer_of_several_revolutions() {
         let (from, to) = (DVec3::new(7.0e6, 1.0e6, 2.0e5), DVec3::new(-2.0e7, 3.0e7, 4.0e6));
-        // One revolution of the smallest ellipse through both points takes about 14 hours.
+        // One revolution of the smallest ellipse through both points takes about 8 hours.
         assert_eq!(most_revolutions(MU, from, to, 20_000.0), 0);
         for branch in [Branch::Low, Branch::High] {
             assert!(solve_revolutions(MU, from, to, 20_000.0, Way::Short, 1, branch).is_none());
             assert!(solve_revolutions(MU, from, to, 400_000.0, Way::Short, 0, branch).is_none());
             assert!(solve_revolutions(MU, from, to, 400_000.0, Way::Short, 40, branch).is_none());
         }
-        // Between the bound and the real minimum for one revolution, which is longer.
+        // Between the bound and the real minimum for one revolution, which is about 12 hours.
         let bound = (1..).map(|k| k as f64 * 1_000.0).find(|&t| most_revolutions(MU, from, to, t) == 1).unwrap();
         assert!(solve_revolutions(MU, from, to, bound, Way::Short, 1, Branch::Low).is_none());
     }

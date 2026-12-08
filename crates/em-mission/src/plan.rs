@@ -3,7 +3,7 @@
 //! A plan is a suggestion. It becomes part of a mission only when its impulse is inserted
 //! into the log as an [`EventKind::Impulse`].
 
-use em_foundations::kepler::lambert::{self, Branch, Way};
+use em_foundations::kepler::lambert::{self, Way};
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::Traveler;
 use em_sim::propagate;
@@ -56,6 +56,9 @@ impl Transfer {
 /// both ways round and every count of whole revolutions the time allows, up to
 /// [`MAX_REVOLUTIONS`]. A transfer that passes below the primary's surface is left out.
 ///
+/// The waiting revolutions are checked against the surface only. One that leaves the
+/// primary's sphere, or passes through a moon's, compiles into a different flight.
+///
 /// The transfer is a conic about the craft's primary at `depart`, so the target has to be
 /// reachable inside that sphere: a moon from planetary orbit, a planet from solar orbit, or
 /// another craft about the same body. A body target is aimed at its center.
@@ -88,11 +91,10 @@ pub fn transfer(
         };
         let direct = lambert::solve(mu, position, target_position, flight, way).map(|found| (0, found));
         let waiting = (1..=most).flat_map(|revolutions| {
-            [Branch::Low, Branch::High].into_iter().filter_map(move |branch| {
-                let found =
-                    lambert::solve_revolutions(mu, position, target_position, flight, way, revolutions, branch)?;
-                Some((revolutions, found))
-            })
+            lambert::solve_both_branches(mu, position, target_position, flight, way, revolutions)
+                .into_iter()
+                .flatten()
+                .map(move |found| (revolutions, found))
         });
         for (revolutions, (departure, arrival)) in direct.into_iter().chain(waiting) {
             let swept = swept + std::f64::consts::TAU * revolutions as f64;
@@ -106,7 +108,7 @@ pub fn transfer(
                 arrival_velocity: arrival - target_velocity,
                 revolutions,
             };
-            if best.is_none_or(|best| transfer.total_delta_v() < best.total_delta_v()) {
+            if best.is_none_or(|best| transfer.total_delta_v().total_cmp(&best.total_delta_v()).is_lt()) {
                 best = Some(transfer);
             }
         }
@@ -173,4 +175,34 @@ pub fn grid(
         }
     }
     cells
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MU: f64 = 3.986004418e14;
+
+    /// An ellipse from 7,000 km down to 3,000 km. Leaving apoapsis, a quarter turn stays
+    /// above the ends of the arc, and more than half a turn passes periapsis.
+    #[test]
+    fn an_arc_is_lowest_at_periapsis_only_when_it_passes_it() {
+        let (apoapsis, periapsis) = (7.0e6, 3.0e6);
+        let a = 0.5 * (apoapsis + periapsis);
+        let position = DVec3::X * apoapsis;
+        let velocity = DVec3::Y * (MU * (2.0 / apoapsis - 1.0 / a)).sqrt();
+        let quarter = DVec3::new(0.0, 4.2e6, 0.0);
+        let short = lowest_radius(MU, position, velocity, quarter, 0.5 * std::f64::consts::PI);
+        assert_eq!(short, 4.2e6);
+        let past = lowest_radius(MU, position, velocity, quarter, 1.5 * std::f64::consts::PI);
+        assert!((past - periapsis).abs() < 1.0, "{past}");
+
+        // Falling toward periapsis and stopping short of it, then going past it.
+        let falling = DVec3::new(0.0, 4.2e6, 0.0);
+        let inward = DVec3::new(-8_000.0, -3_000.0, 0.0);
+        let stops = lowest_radius(MU, falling, inward, DVec3::X * -4.0e6, 0.1);
+        assert_eq!(stops, 4.0e6);
+        let passes = lowest_radius(MU, falling, inward, DVec3::X * 5.0e6, std::f64::consts::PI);
+        assert!(passes < 4.0e6, "{passes}");
+    }
 }

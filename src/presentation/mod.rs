@@ -28,6 +28,7 @@ mod star_cache;
 mod starfield;
 mod starfield_material;
 mod trajectory;
+mod trajectory_markers;
 mod line_frame;
 mod trajectory_material;
 mod tube_mesh;
@@ -61,19 +62,18 @@ pub use trajectory::{
     build_working_trajectory_points,
     calculate_tube_radius,
     cleanup_orphaned_trajectory_meshes,
-    draw_trajectory_marker_labels,
-    update_focused_trajectory_markers,
-    update_mouse_hit_marker,
     update_trajectory_material_brightness,
     rebuild_trajectory_caches,
     refresh_precessing_trajectories,
     spawn_trajectory_mesh,
     spawn_trajectory_meshes_for_bodies,
-    FocusedTrajectoryMarkerKind,
-    FocusedTrajectoryMarker,
     TrajectoryCache,
     TrajectoryMesh,
     TrajectoryMeshLink,
+};
+pub use trajectory_markers::{
+    draw_trajectory_marker_labels, update_focused_trajectory_markers, update_mouse_hit_marker,
+    FocusedTrajectoryMarker, FocusedTrajectoryMarkerKind,
 };
 pub use trajectory_material::{TrajectoryMaterial, TrajectoryMaterialPlugin};
 pub use body_point::{

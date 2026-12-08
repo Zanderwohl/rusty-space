@@ -26,6 +26,12 @@ pub fn body_name(craft: CraftId) -> String {
     format!("{ID_PREFIX}{craft}")
 }
 
+/// The craft whose body has this name. `None` for any other body.
+pub fn craft_of(body_name: &str) -> Option<CraftId> {
+    let id = body_name.strip_prefix(ID_PREFIX)?;
+    Some(CraftId::from_u128(id.parse::<uuid::Uuid>().ok()?.as_u128()))
+}
+
 pub fn body_id(craft: CraftId) -> BodyId {
     BodyId::from_name(&body_name(craft))
 }
@@ -164,6 +170,14 @@ mod tests {
 
     /// The body must be where its track is, through coasts and the burn, and nowhere
     /// outside the craft's span.
+    #[test]
+    fn a_craft_is_read_back_from_its_bodys_name() {
+        let craft = CraftId::from_u128(77);
+        assert_eq!(craft_of(&body_name(craft)), Some(craft));
+        assert_eq!(craft_of("Earth"), None);
+        assert_eq!(craft_of("craft:not an id"), None);
+    }
+
     #[test]
     fn a_craft_body_follows_its_track_and_its_lifetime() {
         let mut system = earth_system();

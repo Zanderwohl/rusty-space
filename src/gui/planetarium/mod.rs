@@ -104,7 +104,11 @@ impl Plugin for PlanetariumUI {
                 presentation::adjust_lights,
                 input::handle_go_to_shortcut,
                 input::handle_revolve_frame_shortcut,
-                windows::maneuver::sync_targets,
+                // Before what draws by it, so a new target is not a frame late.
+                windows::maneuver::sync_targets
+                    .after(missions::recompile_missions)
+                    .before(presentation::rebuild_track_legs)
+                    .before(presentation::build_trajectory_meshes),
                 (undo::record_mission_edits, undo::undo_shortcuts)
                     .chain()
                     .before(missions::recompile_missions),
