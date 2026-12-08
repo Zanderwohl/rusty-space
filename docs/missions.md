@@ -58,9 +58,18 @@ instant. With Newtonian bodies the clock only runs forward: the reverse button, 
 the typed instant are off.
 
 **Tracks.** `missions::Missions` holds the log and recompiles whenever the log or the arena's
-generation changes. Views rebuild only when the compiled tracks differ. `presentation/mission_tracks.rs` bakes one tube per leg, and a second, dim tube
-for where the craft would have gone when an impulse, a burn or a sphere entry cut the leg
-short. Would-be paths have a toggle in the Controls window.
+generation changes. Views rebuild only when the compiled tracks differ.
+`presentation/mission_tracks.rs` bakes one tube per leg, and a second tube for where the
+craft would have gone when an impulse, a burn or a sphere entry cut the leg short. The leg
+the craft is on at the clock's instant is solid. Every other leg, flown or to come, is
+dashed. Would-be paths are dim and dotted, and have a toggle in the Controls window.
+
+Each tube carries distance along its path in vertex green, and `trajectory.wgsl` cuts the
+pattern from it. A leg changes between solid and dashed by taking another material, so
+nothing is rebaked and no uniform is written as the clock moves. A dash or dot holds
+roughly one size on screen: its period is a fixed fraction of the range to the camera,
+rounded down to a power of two, so it varies by up to a factor of two. Marks stay fixed to
+the path until the range crosses a power of two, where neighboring marks merge or split.
 
 A track is drawn in the frame of its reference body: the nearest body that every leg's
 primary is or descends from. A leg about another body is placed where that body is,

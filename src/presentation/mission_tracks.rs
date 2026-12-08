@@ -49,6 +49,14 @@ const HOVERED_BRIGHTNESS: f32 = 2.5;
 const ANGULAR_RADIUS: f32 = 0.0015;
 
 /// How far an open arc about a body with no sphere is drawn, in starting radii.
+/// One dash and its gap as a fraction of range, at its longest; see `dash_alpha` in
+/// `trajectory.wgsl`.
+const DASH_PERIOD: f32 = 0.05;
+const DASH_FILL: f32 = 0.6;
+/// A dot is about as long as the tube is wide when the period is at its longest.
+const DOT_PERIOD: f32 = 0.014;
+const DOT_FILL: f32 = 0.25;
+
 const OPEN_ARC_REACH: f64 = 4.0;
 
 #[derive(Component)]
@@ -63,13 +71,43 @@ pub struct TrackLeg {
     would_be: bool,
 }
 
+impl TrackLeg {
+    /// Whether the craft is on this leg at `now`. A leg with no end is flown from its start
+    /// onward, and an instant shared by two legs belongs to the later one.
+    fn in_flight(&self, now: Instant) -> bool {
+        let (start, end) = self.anchor;
+        start <= now && end.is_none_or(|end| now < end)
+    }
+}
+
+/// One material per look a leg can have. A leg changes look by taking another handle.
 #[derive(Resource, Default)]
 pub struct TrackMeshes {
-    actual: Handle<TrajectoryMaterial>,
+    /// Solid: the leg in flight.
+    in_flight: Handle<TrajectoryMaterial>,
+    /// Dashed: a flown leg, or one to come.
+    idle: Handle<TrajectoryMaterial>,
+    in_flight_hovered: Handle<TrajectoryMaterial>,
+    idle_hovered: Handle<TrajectoryMaterial>,
+    /// Dotted.
     would_be: Handle<TrajectoryMaterial>,
-    hovered: Handle<TrajectoryMaterial>,
     /// Track revision and view scale the meshes were baked at.
     built: Option<(u64, f64)>,
+}
+
+impl TrackMeshes {
+    fn materials(&self) -> [&Handle<TrajectoryMaterial>; 5] {
+        [&self.in_flight, &self.idle, &self.in_flight_hovered, &self.idle_hovered, &self.would_be]
+    }
+
+    fn flown(&self, in_flight: bool, hovered: bool) -> &Handle<TrajectoryMaterial> {
+        match (in_flight, hovered) {
+            (true, false) => &self.in_flight,
+            (false, false) => &self.idle,
+            (true, true) => &self.in_flight_hovered,
+            (false, true) => &self.idle_hovered,
+        }
+    }
 }
 
 pub fn rebuild_track_legs(
@@ -89,8 +127,8 @@ pub fn rebuild_track_legs(
     }
     state.built = Some(key);
 
-    if state.actual == Handle::default() {
-        let material = |brightness| TrajectoryMaterial {
+    if state.in_flight == Handle::default() {
+        let material = |brightness, dash_period, dash_fill| TrajectoryMaterial {
             base_color: LinearRgba::new(1.0, 0.55, 0.12, 1.0),
             front: brightness,
             back: brightness,
@@ -99,11 +137,15 @@ pub fn rebuild_track_legs(
             base_tube_radius: 0.0,
             min_angular_radius: ANGULAR_RADIUS,
             near_fade_distance: 0.0,
+            dash_period,
+            dash_fill,
             ..Default::default()
         };
-        state.actual = materials.add(material(ACTUAL_BRIGHTNESS));
-        state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS));
-        state.hovered = materials.add(material(HOVERED_BRIGHTNESS));
+        state.in_flight = materials.add(material(ACTUAL_BRIGHTNESS, 0.0, 1.0));
+        state.idle = materials.add(material(ACTUAL_BRIGHTNESS, DASH_PERIOD, DASH_FILL));
+        state.in_flight_hovered = materials.add(material(HOVERED_BRIGHTNESS, 0.0, 1.0));
+        state.idle_hovered = materials.add(material(HOVERED_BRIGHTNESS, DASH_PERIOD, DASH_FILL));
+        state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS, DOT_PERIOD, DOT_FILL));
     }
 
     for entity in &existing {
@@ -121,7 +163,8 @@ pub fn rebuild_track_legs(
                     points.iter().map(|p| p.to_render_scaled_f32(scale)).collect();
                 commands.spawn((
                     Mesh3d(meshes.add(tube(&points))),
-                    MeshMaterial3d(if would_be { state.would_be.clone() } else { state.actual.clone() }),
+                    // `place_track_legs` picks among the flown looks before the leg is shown.
+                    MeshMaterial3d(if would_be { state.would_be.clone() } else { state.idle.clone() }),
                     Transform::default(),
                     Visibility::Hidden,
                     // Baked about the primary and moved by transform.
@@ -170,7 +213,8 @@ pub fn place_track_legs(
 
     for (leg, mut transform, mut visibility, mut material) in legs.iter_mut() {
         if !leg.would_be {
-            let wanted = if hovered_leg == Some((leg.craft, leg.start)) { &state.hovered } else { &state.actual };
+            let hovered = hovered_leg == Some((leg.craft, leg.start));
+            let wanted = state.flown(leg.in_flight(now), hovered);
             if material.0 != *wanted {
                 material.0 = wanted.clone();
             }
@@ -195,7 +239,7 @@ pub fn sync_track_materials(
 ) {
     let exposure = color_grading.global.exposure;
     let glow_gain = settings.display.glow.brightness_multiplier();
-    for handle in [&state.actual, &state.would_be, &state.hovered] {
+    for handle in state.materials() {
         let stale = materials
             .get(handle)
             .is_some_and(|m| m.exposure != exposure || m.glow_gain != glow_gain);
@@ -428,8 +472,23 @@ fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
     points.into_iter().map(|(_, position)| position).collect()
 }
 
+/// Distance along the polyline to each point, in the units of the points.
+fn path_distances(points: &[Vec3]) -> Vec<f32> {
+    let mut along = 0.0_f64;
+    let mut previous = points.first().copied().unwrap_or_default();
+    points
+        .iter()
+        .map(|&point| {
+            along += f64::from(point.distance(previous));
+            previous = point;
+            along as f32
+        })
+        .collect()
+}
+
 /// A tube in the layout `trajectory.wgsl` expects, baked with no thickness: the shader
-/// pushes each vertex out along its normal.
+/// pushes each vertex out along its normal. Vertex green is distance along the path, which
+/// dashed materials read; these materials set `distance_dim`, so red is not read.
 fn tube(points: &[Vec3]) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
@@ -438,6 +497,7 @@ fn tube(points: &[Vec3]) -> Mesh {
 
     // Carried from ring to ring so the cross-section does not twist.
     let mut side_a = Vec3::ZERO;
+    let along = path_distances(points);
     for (ring, center) in points.iter().enumerate() {
         let tangent = (points[(ring + 1).min(points.len() - 1)] - points[ring.saturating_sub(1)])
             .normalize_or_zero();
@@ -453,7 +513,7 @@ fn tube(points: &[Vec3]) -> Mesh {
             let normal = side_a * cos + side_b * sin;
             positions.push((*center).into());
             normals.push(normal.into());
-            colors.push([1.0, 1.0, 1.0, 1.0]);
+            colors.push([1.0, along[ring], 1.0, 1.0]);
         }
 
         if ring + 1 < points.len() {
@@ -575,6 +635,61 @@ mod tests {
         // Ended by reaching Luna's sphere: shown. Ended on Luna's surface: not.
         assert!(would_be_span(&system, &track, 1).is_some());
         assert!(would_be_span(&system, &track, 2).is_none());
+    }
+
+    #[test]
+    fn exactly_the_leg_holding_the_clock_is_in_flight() {
+        let (system, track) = lunar_flight();
+        let earth = system.id(system.by_name("Earth").unwrap());
+        let legs: Vec<TrackLeg> = track.legs.iter().map(|leg| drawn(earth, leg)).collect();
+        let flying = |now| -> Vec<Instant> {
+            legs.iter().filter(|leg| leg.in_flight(now)).map(|leg| leg.start).collect()
+        };
+
+        let coast = &track.legs[1];
+        assert_eq!(flying(coast.start + TimeDelta::from_seconds(60.0)), [coast.start]);
+        // An instant shared by two legs belongs to the later one, as in `Track::leg_at`.
+        assert_eq!(flying(coast.start), [coast.start]);
+        assert_eq!(flying(coast.end.unwrap()), [track.legs[2].start]);
+        assert!(flying(track.legs[0].start - TimeDelta::from_seconds(1.0)).is_empty());
+        for now in [seconds(10.0), seconds(1_500.0), seconds(90_000.0)] {
+            assert_eq!(flying(now), [track.leg_at(now).unwrap().start]);
+        }
+
+        let last = track.legs.last().unwrap();
+        let past_the_end = last.end.unwrap() + TimeDelta::from_days(1.0);
+        assert!(flying(past_the_end).is_empty());
+        let open = TrackLeg { anchor: (last.start, None), ..drawn(earth, last) };
+        assert!(open.in_flight(past_the_end));
+        assert!(!open.in_flight(last.start - TimeDelta::from_seconds(1.0)));
+    }
+
+    #[test]
+    fn a_tube_carries_distance_along_its_path_in_vertex_green() {
+        let (_, track) = lunar_flight();
+        let coast = &track.legs[1];
+        let points: Vec<Vec3> = sample(coast, coast.start, coast.end.unwrap())
+            .iter()
+            .map(|p| (*p * 1e-6).as_vec3())
+            .collect();
+        let length: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+
+        let along = path_distances(&points);
+        assert_eq!(along.len(), points.len());
+        assert_eq!(along[0], 0.0);
+        assert!(along.windows(2).all(|w| w[1] > w[0]));
+        let end = *along.last().unwrap();
+        assert!((end - length).abs() < length * 1e-4, "{end} against {length}");
+
+        let mesh = tube(&points);
+        let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("the tube has no vertex color");
+        };
+        assert_eq!(colors.len(), points.len() * TUBE_SIDES);
+        for (ring, vertices) in colors.chunks(TUBE_SIDES).enumerate() {
+            assert!(vertices.iter().all(|color| color[1] == along[ring] && color[3] == 1.0));
+        }
     }
 
     #[test]

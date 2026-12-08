@@ -88,6 +88,16 @@ pub struct TrajectoryMaterial {
     #[uniform(0)]
     pub min_angular_radius: f32,
 
+    /// Length of one dash and its gap as a fraction of range, at its longest: the shader
+    /// lets it shrink to half of this before doubling it. Zero draws a solid tube. When
+    /// set, vertex green must hold distance along the path in render units.
+    #[uniform(0)]
+    pub dash_period: f32,
+
+    /// Fraction of each period that is drawn, `0..1`.
+    #[uniform(0)]
+    pub dash_fill: f32,
+
     /// Alpha blending mode
     pub alpha_mode: AlphaMode,
 }
@@ -110,6 +120,8 @@ impl Default for TrajectoryMaterial {
             distance_dim: 0.0,
             near_fade_distance: 1.0,
             min_angular_radius: 0.0005,
+            dash_period: 0.0,
+            dash_fill: 1.0,
             alpha_mode: AlphaMode::Blend,
         }
     }
