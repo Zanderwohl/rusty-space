@@ -3,8 +3,10 @@ use bevy_egui::{egui, EguiContexts};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 
 use crate::foundations::time::{Instant, TimeDelta};
+use crate::gui::settings::Settings;
 use crate::gui::style::vfd;
 use crate::sim::SimTime;
+use crate::sim::world::SimSystem;
 use crate::util::format::format_duration;
 
 const UNIX_EPOCH_AT_J2000_UTC: f64 = 946_728_000.0;
@@ -20,7 +22,9 @@ const THROTTLE_ARROWS_REGION_RATIO: f32 = 0.62;
 /// Dragging the readout one pixel moves the clock this many seconds of play at the
 /// current speed, so the scrub is as coarse as the throttle.
 const SCRUB_PLAY_SECONDS_PER_PIXEL: f64 = 0.02;
-
+/// Slowest speed the scrub is scaled by, so a pixel always moves the readout.
+const MIN_SCRUB_SPEED: f64 = 60.0;
+const MIN_SCRUB_SPEED_JULIAN_DAY: f64 = 43_200.0;
 
 const THROTTLE_SPEEDS: [f64; THROTTLE_ARROW_COUNT] = [
     1.0,      // 1 s/s
@@ -139,7 +143,10 @@ pub fn mission_clock_widget(
     mut sim_time: ResMut<SimTime>,
     mut clock_settings: ResMut<MissionClockSettings>,
     mut throttle_level: Local<TimeThrottleLevel>,
-    mut entry: Local<Option<String>>,
+    // The text the entry opened with, and the text as typed.
+    mut entry: Local<Option<(String, String)>>,
+    settings: Res<Settings>,
+    system: Res<SimSystem>,
 ) {
     let ctx = contexts.ctx_mut();
     if ctx.is_err() {
@@ -148,6 +155,15 @@ pub fn mission_clock_widget(
     let ctx = ctx.unwrap();
 
     let mut clock_panel_rect: Option<egui::Rect> = None;
+
+    // An integrator walks forward from where it is, so the clock cannot be set or reversed.
+    let integrating = settings.simulation.newtonian && system.0.newtonian_count() > 0;
+    if integrating {
+        *entry = None;
+        if sim_time.gui_speed < 0.0 {
+            sim_time.gui_speed = -sim_time.gui_speed;
+        }
+    }
 
     // External speed changes update UI throttle state.
     *throttle_level = TimeThrottleLevel::from_speed(sim_time.gui_speed.abs());
@@ -171,14 +187,17 @@ pub fn mission_clock_widget(
                         }
 
                         let min_display_width = minimum_time_display_width(ui, text);
-                        if let Some(typed) = entry.as_mut() {
+                        if let Some((opened, typed)) = entry.as_mut() {
                             let response = ui.add_sized(
                                 [min_display_width, 0.0],
                                 egui::TextEdit::singleline(typed).text_color(text),
                             );
                             response.request_focus();
                             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                if let Some(time) = parse_sim_time_for_mode(clock_settings.mode, typed) {
+                                // The readout is rounded, so text left alone is not the instant.
+                                if typed != opened
+                                    && let Some(time) = parse_sim_time_for_mode(clock_settings.mode, typed)
+                                {
                                     sim_time.time = time;
                                 }
                                 *entry = None;
@@ -195,11 +214,16 @@ pub fn mission_clock_widget(
                                     .selectable(false)
                                     .sense(egui::Sense::click_and_drag()),
                             );
-                            if response.double_clicked() {
-                                *entry = Some(display_text);
+                            if integrating {
+                            } else if response.double_clicked() {
+                                *entry = Some((display_text.clone(), display_text));
                             } else if response.dragged() {
+                                let slowest = match clock_settings.mode {
+                                    MissionClockMode::JulianDay => MIN_SCRUB_SPEED_JULIAN_DAY,
+                                    _ => MIN_SCRUB_SPEED,
+                                };
                                 let seconds = response.drag_delta().x as f64
-                                    * sim_time.gui_speed.abs().max(1.0)
+                                    * sim_time.gui_speed.abs().max(slowest)
                                     * SCRUB_PLAY_SECONDS_PER_PIXEL;
                                 sim_time.time += TimeDelta::from_seconds(seconds);
                             }
@@ -219,11 +243,12 @@ pub fn mission_clock_widget(
                 let button_bg = to_egui_color(vfd::BUTTON_BG);
                 let button_hover = to_egui_color(vfd::BUTTON_HOVER);
 
-                let running = sim_time.playing.then_some(sim_time.gui_speed < 0.0);
+                let running = sim_time.playing.then_some(sim_time.gui_speed.is_sign_negative());
                 let (reverse_response, play_response, throttle_clicked_level) = draw_play_pause_sidecar(
                     ui,
                     rect.height(),
                     running,
+                    !integrating,
                     *throttle_level,
                     sim_time.gui_speed,
                     panel_bg,
@@ -234,7 +259,7 @@ pub fn mission_clock_widget(
                 );
 
                 for (response, backward) in [(reverse_response, true), (play_response, false)] {
-                    if response.clicked() {
+                    if response.clicked() && !(backward && integrating) {
                         if running == Some(backward) {
                             sim_time.playing = false;
                         } else {
@@ -329,6 +354,7 @@ fn draw_play_pause_sidecar(
     height: f32,
     // `Some(true)` playing backward, `Some(false)` forward, `None` paused.
     running: Option<bool>,
+    can_reverse: bool,
     throttle_level: TimeThrottleLevel,
     gui_speed: f64,
     panel_bg: egui::Color32,
@@ -360,7 +386,8 @@ fn draw_play_pause_sidecar(
             ui.id().with(("mission_clock_play_button", backward)),
             egui::Sense::click(),
         );
-        let fill = if response.hovered() { button_hover } else { button_bg };
+        let enabled = can_reverse || !backward;
+        let fill = if response.hovered() && enabled { button_hover } else { button_bg };
         painter.rect_filled(button_rect, 0.0, fill);
         painter.rect_stroke(
             button_rect,
@@ -368,10 +395,11 @@ fn draw_play_pause_sidecar(
             egui::Stroke::new(1.0_f32, border_color),
             egui::StrokeKind::Middle,
         );
+        let icon = if enabled { icon_color } else { border_color };
         if running == Some(backward) {
-            draw_pause_icon(painter, button_rect, icon_color);
+            draw_pause_icon(painter, button_rect, icon);
         } else {
-            draw_play_icon(painter, button_rect, icon_color, backward);
+            draw_play_icon(painter, button_rect, icon, backward);
         }
         response
     });
@@ -539,14 +567,16 @@ fn format_met_string(seconds_since_j2000: f64) -> String {
     format!("MET {}{}d {:02}:{:02}:{:02}", sign, days, hours, mins, secs)
 }
 
-/// Reads what [`format_sim_time_for_mode`] writes, plus a bare date, a bare Julian day and
-/// bare seconds since J2000.
+/// Reads what [`format_sim_time_for_mode`] writes, plus a bare date, a bare Julian day,
+/// and for MET bare seconds, days alone (`3d`) or a clock alone (`12:00:00`).
 fn parse_sim_time_for_mode(mode: MissionClockMode, text: &str) -> Option<Instant> {
     let text = text.trim();
+    let without = |prefix: &str| {
+        let cut = text.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+        if cut { text[prefix.len()..].trim() } else { text }
+    };
     let time = match mode {
-        MissionClockMode::JulianDay => {
-            Instant::from_julian_day(text.trim_start_matches("JD").trim().parse().ok()?)
-        }
+        MissionClockMode::JulianDay => Instant::from_julian_day(without("JD").parse().ok()?),
         MissionClockMode::Utc => {
             let datetime = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
                 .ok()
@@ -555,22 +585,28 @@ fn parse_sim_time_for_mode(mode: MissionClockMode, text: &str) -> Option<Instant
                 datetime.and_utc().timestamp() as f64 - UNIX_EPOCH_AT_J2000_UTC,
             )
         }
-        MissionClockMode::Met => {
-            let text = text.trim_start_matches("MET").trim();
-            Instant::from_seconds_since_j2000(match text.split_once('d') {
-                None => text.parse().ok()?,
-                Some((days, clock)) => {
-                    let days: f64 = days.trim().parse().ok()?;
-                    let mut seconds = 0.0;
-                    for part in clock.trim().split(':') {
-                        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
-                    }
-                    days * 86_400.0 + seconds.copysign(days)
-                }
-            })
-        }
+        MissionClockMode::Met => Instant::from_seconds_since_j2000(parse_met_seconds(without("MET"))?),
     };
     time.is_finite().then_some(time)
+}
+
+fn parse_met_seconds(text: &str) -> Option<f64> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let clock = |clock: &str| {
+        clock.split(':').try_fold(0.0, |seconds, part| Some(seconds * 60.0 + part.parse::<f64>().ok()?))
+    };
+    let seconds = match text.split_once(['d', 'D']) {
+        Some((days, rest)) => {
+            let rest = rest.trim();
+            days.trim().parse::<f64>().ok()? * 86_400.0 + if rest.is_empty() { 0.0 } else { clock(rest)? }
+        }
+        None if text.contains(':') => clock(text)?,
+        None => text.parse().ok()?,
+    };
+    Some(if negative { -seconds } else { seconds })
 }
 
 pub fn format_sim_time_for_mode(mode: MissionClockMode, time: Instant) -> String {
@@ -592,4 +628,32 @@ fn to_egui_color(color: Color) -> egui::Color32 {
         (srgb.blue * 255.0) as u8,
         (srgb.alpha * 255.0) as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_instant_reads_back_what_the_readout_writes() {
+        for seconds in [0.0, 5.0, -5.0, 86_400.0 * 400.0 + 3_723.0, -86_400.0 * 3.0 - 61.0] {
+            let time = Instant::from_seconds_since_j2000(seconds);
+            for mode in [MissionClockMode::Utc, MissionClockMode::Met] {
+                let text = format_sim_time_for_mode(mode, time);
+                assert_eq!(parse_sim_time_for_mode(mode, &text), Some(time), "{text}");
+            }
+        }
+        let text = format_sim_time_for_mode(MissionClockMode::JulianDay, Instant::J2000);
+        assert_eq!(parse_sim_time_for_mode(MissionClockMode::JulianDay, &text), Some(Instant::J2000));
+    }
+
+    #[test]
+    fn met_takes_days_a_clock_or_seconds() {
+        let met = |text| parse_sim_time_for_mode(MissionClockMode::Met, text).map(Instant::to_j2000_seconds);
+        assert_eq!(met("3d"), Some(259_200.0));
+        assert_eq!(met("met 12:00:00"), Some(43_200.0));
+        assert_eq!(met("-90"), Some(-90.0));
+        assert_eq!(met("MET -1d 00:00:30"), Some(-86_430.0));
+        assert_eq!(met("soon"), None);
+    }
 }

@@ -53,10 +53,11 @@ Machines agree on tracks bit for bit, given the same log, system and `Options`:
 **Clock.** With no Newtonian bodies the arena is evaluated at whatever instant the clock
 holds, so the clock runs at any speed in either direction. The mission clock has a play
 button for each direction. Dragging the readout scrubs, and double-clicking it takes a typed
-instant. With Newtonian bodies the clock still only runs forward.
+instant. With Newtonian bodies the clock only runs forward: the reverse button, the scrub and
+the typed instant are off.
 
-**Tracks.** `missions::Missions` holds the log and recompiles when the log or the arena
-changes. `presentation/mission_tracks.rs` bakes one tube per leg, and a second, dim tube
+**Tracks.** `missions::Missions` holds the log and recompiles whenever the log or the arena's
+generation changes. Views rebuild only when the compiled tracks differ. `presentation/mission_tracks.rs` bakes one tube per leg, and a second, dim tube
 for where the craft would have gone when an impulse, a burn or a sphere entry cut the leg
 short. Would-be paths have a toggle in the Controls window.
 

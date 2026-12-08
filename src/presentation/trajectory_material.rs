@@ -78,6 +78,16 @@ pub struct TrajectoryMaterial {
     #[uniform(0)]
     pub distance_dim: f32,
 
+    /// Brightness falls off by distance squared inside this range of the camera, render
+    /// units. Zero for a path that has to stay readable with the camera beside it.
+    #[uniform(0)]
+    pub near_fade_distance: f32,
+
+    /// Floor on the dynamic tube radius, as a fraction of range. With a zero
+    /// `base_tube_radius` it is the whole radius, so the tube holds one size on screen.
+    #[uniform(0)]
+    pub min_angular_radius: f32,
+
     /// Alpha blending mode
     pub alpha_mode: AlphaMode,
 }
@@ -98,6 +108,8 @@ impl Default for TrajectoryMaterial {
             phase_now: 0.0,
             phase_wrap: 0.0,
             distance_dim: 0.0,
+            near_fade_distance: 1.0,
+            min_angular_radius: 0.0005,
             alpha_mode: AlphaMode::Blend,
         }
     }

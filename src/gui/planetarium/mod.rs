@@ -338,7 +338,7 @@ fn cleanup_planetarium(
     mut missions: ResMut<Missions>,
 ) {
     next_esc_state.set(EscMenuState::Closed);
-    *missions = Missions::default();
+    missions.clear();
     unsaved.0 = false;
     // Despawn orphaned presentation entities that aren't children of SimulationObject
     for entity in &orphans {

@@ -95,8 +95,15 @@ pub fn advance_simulation(
         return;
     }
 
+    // Integration only runs forward: a clock set behind the arena would become one
+    // negative step.
+    if sim_time.time < system.time() {
+        sim_time.time = system.time();
+        sim_time.previous_times.clear();
+    }
+
     // Queue whole steps for the elapsed real time; partial steps accumulate, so a low
-    // `gui_speed` creeps forward instead of stalling. Integration only runs forward.
+    // `gui_speed` creeps forward instead of stalling.
     if sim_time.playing {
         let step = sim_time.step;
         sim_time.accumulated_time =

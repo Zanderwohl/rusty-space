@@ -4,6 +4,7 @@
 //! `BodyRef`. A view reads a craft's state from its track at the clock's instant.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use em_mission::{Compiled, CraftId, Issue, MissionLog, Options, Track, compile};
@@ -20,7 +21,8 @@ pub struct Missions {
     compiled: Compiled,
     /// Log revision and arena generation the tracks were compiled from.
     compiled_from: Option<(u64, u32)>,
-    compiles: u64,
+    fingerprint: u64,
+    track_revision: u64,
     demo_tried: bool,
 }
 
@@ -31,7 +33,8 @@ impl Default for Missions {
             log_revision: 0,
             compiled: Compiled { tracks: BTreeMap::new(), issues: Vec::new() },
             compiled_from: None,
-            compiles: 0,
+            fingerprint: 0,
+            track_revision: 0,
             demo_tried: false,
         }
     }
@@ -56,9 +59,15 @@ impl Missions {
         &self.compiled.issues
     }
 
-    /// Changes whenever the tracks do, so a view can tell when to rebuild from them.
-    pub fn compiles(&self) -> u64 {
-        self.compiles
+    /// Changes whenever the tracks do, so a view can tell when to rebuild from them. Never
+    /// repeats, across [`Self::clear`] included.
+    pub fn track_revision(&self) -> u64 {
+        self.track_revision
+    }
+
+    /// Forget the log and its tracks, for leaving a universe.
+    pub fn clear(&mut self) {
+        *self = Self { track_revision: self.track_revision + 1, ..Default::default() };
     }
 }
 
@@ -95,10 +104,53 @@ pub fn recompile_missions(system: Res<SimSystem>, mut missions: ResMut<Missions>
         return;
     }
     let compiled = compile(&system.0, &missions.log, &Options::default());
+    missions.compiled_from = Some(from);
+
+    // The arena's generation moves on edits that leave every track alone, some of them
+    // every frame: the body editor while it is open, a chain while it is being solved.
+    let fingerprint = fingerprint(&compiled);
+    if fingerprint == missions.fingerprint && missions.track_revision > 0 {
+        return;
+    }
     for issue in &compiled.issues {
         warn!("mission event {:?} did not apply: {:?}", issue.event, issue.reason);
     }
     missions.compiled = compiled;
-    missions.compiled_from = Some(from);
-    missions.compiles += 1;
+    missions.fingerprint = fingerprint;
+    missions.track_revision += 1;
+}
+
+/// A hash of everything a view draws from: each leg's span, primary and states at both
+/// ends, each keyframe, each issue.
+fn fingerprint(compiled: &Compiled) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let state = |hasher: &mut std::collections::hash_map::DefaultHasher, leg: &em_mission::Leg, time| {
+        if let Some((position, velocity)) = leg.local_state_at(time) {
+            for value in position.to_array().into_iter().chain(velocity.to_array()) {
+                value.to_bits().hash(hasher);
+            }
+        }
+    };
+    for (craft, track) in &compiled.tracks {
+        craft.hash(&mut hasher);
+        track.name.hash(&mut hasher);
+        track.end.hash(&mut hasher);
+        for leg in &track.legs {
+            (leg.start, leg.end, leg.primary).hash(&mut hasher);
+            leg.mass_kg.to_bits().hash(&mut hasher);
+            state(&mut hasher, leg, leg.start);
+            if let Some(end) = leg.end {
+                state(&mut hasher, leg, end);
+            }
+        }
+        for keyframe in &track.keyframes {
+            (keyframe.time, keyframe.event).hash(&mut hasher);
+            format!("{:?}", keyframe.kind).hash(&mut hasher);
+        }
+    }
+    for issue in &compiled.issues {
+        issue.event.hash(&mut hasher);
+        format!("{:?}", issue.reason).hash(&mut hasher);
+    }
+    hasher.finish()
 }

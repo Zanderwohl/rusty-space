@@ -42,6 +42,8 @@ struct TrajectoryMaterialUniform {
     phase_now: f32,
     phase_wrap: f32,
     distance_dim: f32,
+    near_fade_distance: f32,
+    min_angular_radius: f32,
 }
 
 // Distance (bevy meters) at/below which trajectories are at full brightness, and the
@@ -69,10 +71,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     let max_tube_radius = 1000.0;
     let reference_distance = 10.0;
     let radius_scale_power = 0.75;
-    let min_angular_size = 0.0005;
     let scale_factor = pow(max(distance_from_origin, 0.000001) / reference_distance, radius_scale_power);
     let dynamic_radius = clamp(
-        max(material.base_tube_radius * scale_factor, min_angular_size * distance_from_origin),
+        max(material.base_tube_radius * scale_factor, material.min_angular_radius * distance_from_origin),
         min_tube_radius,
         max_tube_radius
     );
@@ -111,8 +112,6 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     return out;
 }
 
-const NEAR_FADE_DISTANCE: f32 = 1.0;
-
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Vertex color carries two per-vertex factors:
@@ -129,11 +128,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let amp = select(in.color.r, in.distance_dim, material.distance_dim > 0.5);
     var brightness = mix(material.front, material.back, t) * amp * pow(2.0, -material.exposure) * material.glow_gain;
 
-    // Per-fragment near-fade: smooth fade by distance² below 1 bevy meter
+    // Per-fragment near-fade: smooth fade by distance² below the material's distance.
     let dist_to_camera = length(in.world_position.xyz - view.world_position.xyz);
-    if dist_to_camera < NEAR_FADE_DISTANCE {
-        let near_fade = (dist_to_camera / NEAR_FADE_DISTANCE) * (dist_to_camera / NEAR_FADE_DISTANCE);
-        brightness = brightness * near_fade;
+    if dist_to_camera < material.near_fade_distance {
+        let near_fade = dist_to_camera / material.near_fade_distance;
+        brightness = brightness * near_fade * near_fade;
     }
 
     // Base hue comes from the material; rgb is repurposed as amplitude above.

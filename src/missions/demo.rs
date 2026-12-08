@@ -8,6 +8,7 @@ use em_mission::{
     OrbitElements, compile,
 };
 use em_sim::crossing::{BodyPath, Traveler};
+use em_sim::id::BodyIndex;
 use em_sim::system::System;
 use bevy::math::DVec3;
 
@@ -38,59 +39,13 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
     let earth_name = system.name(earth).to_string();
     let author = AuthorId::new();
     let event = |craft, time, kind| Event { id: EventId::new(), author, craft, time, kind };
-    let options = Options::default();
     let mut log = MissionLog::new();
-
-    let orbiter = CraftId::new();
-    log.insert(event(orbiter, start, EventKind::Deploy {
-        name: "Selene".into(),
-        mass_kg: 20_000.0,
-        primary: earth_name.clone(),
-        orbit: OrbitElements::circular(6.671e6, 0.0),
-    }));
-
-    let parked = compile(system, &log, &options);
-    let target = Beyond {
-        moon: BodyPath::new(system, luna),
-        primary: BodyPath::new(system, earth),
-        distance: LUNA_MISS_DISTANCE,
-    };
-    let transfer = plan::cheapest(
-        system,
-        parked.tracks.get(&orbiter)?,
-        &target,
-        (start + TimeDelta::from_seconds(600.0), start + TimeDelta::from_seconds(6_000.0)),
-        (TimeDelta::from_days(2.5), TimeDelta::from_days(5.0)),
-        24,
-    )?;
-    log.insert(event(orbiter, transfer.depart, transfer.departure_impulse()));
-
-    // Circularize at closest approach, if the flight has one above the surface.
-    let flown = compile(system, &log, &options);
-    let capture = flown.tracks.get(&orbiter).and_then(|track| {
-        let leg = track.legs.iter().find(|leg| leg.primary == system.id(luna))?;
-        let Motion::Coast { arc, mu } = &leg.motion else { return None };
-        let periapsis = arc.time_at_periapsis_passage(*mu);
-        if periapsis <= leg.start || leg.end.is_some_and(|end| periapsis >= end) {
-            return None;
-        }
-        let (position, velocity) = leg.local_state_at(periapsis)?;
-        let circular = (mu / position.length()).sqrt();
-        Some((periapsis, circular - velocity.length()))
-    });
-    if let Some((time, prograde)) = capture {
-        log.insert(event(orbiter, time, EventKind::Impulse {
-            delta_v: DVec3::X * prograde,
-            frame: BurnFrame::Orbital,
-            exhaust_velocity_m_s: None,
-        }));
-    }
 
     let tug = CraftId::new();
     log.insert(event(tug, start, EventKind::Deploy {
         name: "Tug".into(),
         mass_kg: 8_000.0,
-        primary: earth_name,
+        primary: earth_name.clone(),
         orbit: OrbitElements::circular(7.0e6, 51.6),
     }));
     log.insert(event(tug, start + TimeDelta::from_seconds(1_200.0), EventKind::Burn {
@@ -108,7 +63,82 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
         frame: BurnFrame::Orbital,
     }));
 
+    let orbiter = CraftId::new();
+    log.insert(event(orbiter, start, EventKind::Deploy {
+        name: "Selene".into(),
+        mass_kg: 20_000.0,
+        primary: earth_name,
+        orbit: OrbitElements::circular(6.671e6, 0.0),
+    }));
+    for (time, kind) in lunar_orbit_insertion(system, &log, orbiter, earth, luna, start) {
+        log.insert(event(orbiter, time, kind));
+    }
+
     Some(log)
+}
+
+/// The impulses that take a parked `orbiter` into orbit about Luna: the departure, then a
+/// capture if the flight has a closest approach above the surface. Empty when no transfer
+/// is found.
+fn lunar_orbit_insertion(
+    system: &System,
+    log: &MissionLog,
+    orbiter: CraftId,
+    earth: BodyIndex,
+    luna: BodyIndex,
+    start: Instant,
+) -> Vec<(Instant, EventKind)> {
+    let options = Options::default();
+    let parked = compile(system, log, &options);
+    let target = Beyond {
+        moon: BodyPath::new(system, luna),
+        primary: BodyPath::new(system, earth),
+        distance: LUNA_MISS_DISTANCE,
+    };
+    let transfer = parked.tracks.get(&orbiter).and_then(|track| {
+        plan::cheapest(
+            system,
+            track,
+            &target,
+            (start + TimeDelta::from_seconds(600.0), start + TimeDelta::from_seconds(6_000.0)),
+            (TimeDelta::from_days(2.5), TimeDelta::from_days(5.0)),
+            24,
+        )
+    });
+    let Some(transfer) = transfer else {
+        bevy::log::warn!("demo missions: no transfer to Luna found, the orbiter stays parked");
+        return Vec::new();
+    };
+    let mut impulses = vec![(transfer.depart, transfer.departure_impulse())];
+
+    let mut flown = log.clone();
+    flown.insert(Event {
+        id: EventId::new(),
+        author: AuthorId::new(),
+        craft: orbiter,
+        time: transfer.depart,
+        kind: transfer.departure_impulse(),
+    });
+    let flown = compile(system, &flown, &options);
+    let capture = flown.tracks.get(&orbiter).and_then(|track| {
+        let leg = track.legs.iter().find(|leg| leg.primary == system.id(luna))?;
+        let Motion::Coast { arc, mu } = &leg.motion else { return None };
+        let periapsis = arc.time_at_periapsis_passage(*mu);
+        if periapsis <= leg.start || leg.end.is_some_and(|end| periapsis >= end) {
+            return None;
+        }
+        let (position, velocity) = leg.local_state_at(periapsis)?;
+        let circular = (mu / position.length()).sqrt();
+        Some((periapsis, circular - velocity.length()))
+    });
+    if let Some((time, prograde)) = capture {
+        impulses.push((time, EventKind::Impulse {
+            delta_v: DVec3::X * prograde,
+            frame: BurnFrame::Orbital,
+            exhaust_velocity_m_s: None,
+        }));
+    }
+    impulses
 }
 
 #[cfg(test)]

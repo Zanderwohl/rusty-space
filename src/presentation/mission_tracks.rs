@@ -29,7 +29,7 @@ use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
 use super::render_space::ToRender;
-use super::trajectory_material::{TRAJECTORY_BASE_TUBE_RADIUS, TrajectoryMaterial};
+use super::trajectory_material::TrajectoryMaterial;
 
 const TUBE_SIDES: usize = 3;
 
@@ -40,11 +40,16 @@ const BASE_SAMPLES: usize = 96;
 /// either side. Even spacing in time is sparse round a periapsis, where the path turns
 /// fastest.
 const MAX_BEND: f64 = 0.08;
-const REFINE_PASSES: usize = 5;
+/// Each pass halves the spacing where the path still bends too sharply.
+const MAX_REFINE_PASSES: usize = 16;
 const MAX_SAMPLES: usize = 4096;
 
 const ACTUAL_BRIGHTNESS: f32 = 1.0;
-const WOULD_BE_BRIGHTNESS: f32 = 0.1;
+const WOULD_BE_BRIGHTNESS: f32 = 0.2;
+
+/// Tube radius as a fraction of range from the camera: the same width on screen at any
+/// zoom, since a track is looked at from beside a planet and from across a system.
+const ANGULAR_RADIUS: f32 = 0.0015;
 
 /// An open arc with nothing to end it is drawn out to this multiple of its starting radius.
 const OPEN_ARC_REACH: f64 = 4.0;
@@ -63,7 +68,7 @@ pub struct TrackLeg {
 pub struct TrackMeshes {
     actual: Handle<TrajectoryMaterial>,
     would_be: Handle<TrajectoryMaterial>,
-    /// Compile count and view scale the meshes were baked at.
+    /// Track revision and view scale the meshes were baked at.
     built: Option<(u64, f64)>,
 }
 
@@ -79,7 +84,7 @@ pub fn rebuild_track_legs(
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     let scale = view_settings.distance_factor();
-    let key = (missions.compiles(), scale);
+    let key = (missions.track_revision(), scale);
     if state.built == Some(key) {
         return;
     }
@@ -91,6 +96,10 @@ pub fn rebuild_track_legs(
             front: brightness,
             back: brightness,
             distance_dim: 1.0,
+            // Baked flat, so the shader's range to each vertex is the range to the path.
+            base_tube_radius: 0.0,
+            min_angular_radius: ANGULAR_RADIUS,
+            near_fade_distance: 0.0,
             ..Default::default()
         };
         state.actual = materials.add(material(ACTUAL_BRIGHTNESS));
@@ -311,14 +320,21 @@ fn open_reach(system: &System, leg: &Leg, from: Instant) -> Instant {
         .or_else(|| radius_at(from).map(|radius| radius * OPEN_ARC_REACH));
     let Some(limit) = limit else { return from };
 
-    let mut span = 60.0;
+    let inside = |span: f64| {
+        radius_at(from + TimeDelta::from_seconds(span)).is_some_and(|radius| radius < limit)
+    };
+    let (mut near, mut far) = (0.0, 60.0);
     for _ in 0..48 {
-        match radius_at(from + TimeDelta::from_seconds(span)) {
-            Some(radius) if radius < limit => span *= 2.0,
-            _ => break,
+        if !inside(far) {
+            break;
         }
+        (near, far) = (far, far * 2.0);
     }
-    from + TimeDelta::from_seconds(span)
+    for _ in 0..16 {
+        let middle = 0.5 * (near + far);
+        if inside(middle) { near = middle } else { far = middle }
+    }
+    from + TimeDelta::from_seconds(far)
 }
 
 /// Positions about the leg's primary from `from` to `to`, meters.
@@ -335,7 +351,7 @@ fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
         })
         .collect();
 
-    for _ in 0..REFINE_PASSES {
+    for _ in 0..MAX_REFINE_PASSES {
         if points.len() < 3 || points.len() > MAX_SAMPLES {
             break;
         }
@@ -366,26 +382,30 @@ fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
     points.into_iter().map(|(_, position)| position).collect()
 }
 
-/// A tube along `points` in the layout `trajectory.wgsl` expects. The shader sets the
-/// thickness by pushing each vertex along its normal from the material's base radius, so
-/// the tube is baked at that radius.
+/// A tube along `points` in the layout `trajectory.wgsl` expects, baked with no thickness:
+/// the shader pushes each vertex out along its normal.
 fn tube(points: &[Vec3]) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut indices: Vec<u32> = Vec::with_capacity(points.len() * TUBE_SIDES * 6);
 
+    // Carried from ring to ring so the cross-section does not twist along the path.
+    let mut side_a = Vec3::ZERO;
     for (ring, center) in points.iter().enumerate() {
         let tangent = (points[(ring + 1).min(points.len() - 1)] - points[ring.saturating_sub(1)])
             .normalize_or_zero();
-        let across = if tangent.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-        let side_a = tangent.cross(across).normalize_or_zero();
+        side_a = (side_a - tangent * side_a.dot(tangent)).normalize_or_zero();
+        if side_a == Vec3::ZERO {
+            let across = if tangent.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+            side_a = tangent.cross(across).normalize_or_zero();
+        }
         let side_b = tangent.cross(side_a).normalize_or_zero();
 
         for side in 0..TUBE_SIDES {
             let (sin, cos) = (std::f32::consts::TAU * side as f32 / TUBE_SIDES as f32).sin_cos();
             let normal = side_a * cos + side_b * sin;
-            positions.push((*center + normal * TRAJECTORY_BASE_TUBE_RADIUS).into());
+            positions.push((*center).into());
             normals.push(normal.into());
             colors.push([1.0, 1.0, 1.0, 1.0]);
         }
@@ -396,8 +416,8 @@ fn tube(points: &[Vec3]) -> Mesh {
             for side in 0..TUBE_SIDES as u32 {
                 let side_next = (side + 1) % TUBE_SIDES as u32;
                 indices.extend_from_slice(&[
-                    base + side, next + side, base + side_next,
-                    base + side_next, next + side, next + side_next,
+                    base + side, base + side_next, next + side,
+                    base + side_next, next + side_next, next + side,
                 ]);
             }
         }
