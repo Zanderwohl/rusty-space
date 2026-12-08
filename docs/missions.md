@@ -324,7 +324,8 @@ adding one of each per frame.
   craft then ends where it meets the surface.
 - **Transfer plot.** Under the candidates, the Draft has a plot of every exact transfer:
   departure time across, flight time up, colored by the departure burn plus the relative
-  speed at arrival, from the cheapest (dark) to three times it (yellow). Gray has no
+  speed at arrival. The color is the cell's rank among the plot's costs, cheapest dark and
+  costliest yellow, so each color covers the same count of cells. Gray has no
   transfer. It spans every candidate, and at least one revolution of departures and half
   to one and a half times the candidates' flight times. The candidates are yellow crosses
   and the Draft's transfer a red one. A click takes the nearest candidate. Dragging the red

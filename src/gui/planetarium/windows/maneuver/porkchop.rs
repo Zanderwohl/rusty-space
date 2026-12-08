@@ -19,8 +19,6 @@ use crate::missions::Missions;
 
 const COLUMNS: usize = 96;
 const ROWS: usize = 48;
-/// The colors run from the cheapest transfer to this many times its cost.
-const COST_SPAN: f64 = 3.0;
 /// The plot is made again when the clock has passed this share of its departures.
 const PASSED_SHARE: f64 = 0.25;
 /// Room past the last candidate's departure, as a share of the span up to it.
@@ -290,9 +288,10 @@ pub(super) fn porkchop(
 
     if porkchop.texture.as_ref().is_none_or(|(_, columns)| *columns != field.arrived()) {
         let shown = field.shown();
-        let shown = Grid { columns: COLUMNS, rows: ROWS, values: &shown };
-        let cheapest = shown.range().map_or(0.0, |range| range.0);
-        let pixels = shown.rgba8(ColorMap::Viridis, (cheapest, COST_SPAN * cheapest), NO_TRANSFER);
+        // By rank: a few very costly cells would otherwise take most of the colors.
+        let ranks = Grid { columns: COLUMNS, rows: ROWS, values: &shown }.ranks();
+        let ranks = Grid { columns: COLUMNS, rows: ROWS, values: &ranks };
+        let pixels = ranks.rgba8(ColorMap::Viridis, (0.0, 1.0), NO_TRANSFER);
         let image = egui::ColorImage::from_rgba_unmultiplied([COLUMNS, ROWS], pixels.as_flattened());
         match &mut porkchop.texture {
             Some((texture, columns)) => {

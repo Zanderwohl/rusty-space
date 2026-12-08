@@ -30,6 +30,21 @@ impl Grid<'_> {
         })
     }
 
+    /// Each value as the share of the grid's values below it, 0 to 1. Colored by these,
+    /// every color covers the same count of cells, whatever the values' spread.
+    pub fn ranks(&self) -> Vec<Option<f64>> {
+        let mut sorted: Vec<f64> = self.values.iter().flatten().copied().filter(|value| value.is_finite()).collect();
+        sorted.sort_by(f64::total_cmp);
+        let last = sorted.len().saturating_sub(1).max(1) as f64;
+        self.values
+            .iter()
+            .map(|value| {
+                let value = value.filter(|value| value.is_finite())?;
+                Some(sorted.partition_point(|other| *other < value) as f64 / last)
+            })
+            .collect()
+    }
+
     /// One pixel a cell as 8-bit RGBA, row by row from the high end of y down, which is the
     /// order an image is stored in. Values outside `range` take the color of its nearer end.
     pub fn rgba8(&self, map: ColorMap, range: (f64, f64), missing: Rgba) -> Vec<[u8; 4]> {
@@ -96,6 +111,13 @@ mod tests {
         assert_eq!(pixels[2][..3], color(5.0));
         assert_eq!(pixels[3][..3], color(0.0));
         assert_eq!(pixels[4], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn ranks_spread_values_evenly_whatever_their_size() {
+        let values = [Some(1.0), Some(1.1), None, Some(1e9), Some(1.2), Some(50.0)];
+        let ranks = Grid { columns: 3, rows: 2, values: &values }.ranks();
+        assert_eq!(ranks, [Some(0.0), Some(0.25), None, Some(1.0), Some(0.5), Some(0.75)]);
     }
 
     #[test]
