@@ -95,7 +95,7 @@ pub fn draw_reticle(
     let distance_scale = view_settings.distance_factor();
 
     let mark = |id: &str, color: egui::Color32, bracketed: bool| {
-        let Some(index) = system.0.by_name(id) else { return };
+        let Some(index) = system.0.by_name(id).filter(|&i| system.0.exists(i)) else { return };
         let at = system.0.position(index).to_render_relative(distance_scale, freecam.bevy_pos);
         // Clip space, not a viewport position: the whole point is to be able to say where
         // something behind the camera is.

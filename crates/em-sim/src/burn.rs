@@ -1,7 +1,8 @@
 //! A finite burn, integrated once and stored as samples.
 //!
-//! Thrust has no closed-form orbit, so the burn is integrated once and kept as a table. Interpolating the table answers for any instant inside the burn, which
-//! is what lets a burn sit on a timeline that is scrubbed in both directions.
+//! Thrust has no closed-form orbit, so the burn is integrated once and kept as a table.
+//! Interpolating the table answers for any instant inside the burn, which is what lets a
+//! burn sit on a timeline that is scrubbed in both directions.
 
 use em_foundations::time::{Instant, TimeDelta};
 use glam::{DMat3, DVec3};

@@ -52,12 +52,14 @@ pub enum Reason {
     CraftMissing,
     /// A deploy or separation names a craft id that is already in use.
     CraftExists,
+    /// No body has this id. Another craft does not count as one.
     UnknownBody(String),
     /// The elements describe no orbit: parabolic, or not finite.
     InvalidOrbit,
     /// A deploy places the craft beyond the sphere of influence of the body it names.
     OutsideSphere,
-    /// Mass is not positive, or a separation takes as much as the parent has.
+    /// Mass is not positive, a deployed craft is heavy enough to have a sphere of influence,
+    /// or a separation takes as much as the parent has.
     InvalidMass,
     /// The event falls inside a finite burn.
     NotCoasting,
@@ -230,10 +232,15 @@ fn apply(
         if builders.contains_key(&event.craft) {
             return Err(Reason::CraftExists);
         }
-        if !(*mass_kg > 0.0 && mass_kg.is_finite()) {
+        // A craft heavy enough for a sphere of influence would, once installed as a body,
+        // change what the same log compiles to.
+        if !(*mass_kg > 0.0 && *mass_kg < influence::MIN_SPHERE_MASS_KG) {
             return Err(Reason::InvalidMass);
         }
-        let primary = system.by_name(primary).ok_or_else(|| Reason::UnknownBody(primary.clone()))?;
+        let primary = system
+            .by_name(primary)
+            .filter(|&body| !crate::install::is_craft(system, body))
+            .ok_or_else(|| Reason::UnknownBody(primary.clone()))?;
         let mu = system.gravitational_constant() * system.mass(primary);
         let (position, velocity) = orbit_state(mu, orbit).ok_or(Reason::InvalidOrbit)?;
         if let Some(soi) = influence::soi_at(system, primary, time)

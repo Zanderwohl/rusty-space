@@ -176,6 +176,14 @@ fn identity_section(
     index: BodyIndex,
     dirty: &mut Dirty,
 ) {
+    // A craft's name and mass come from its deploy event.
+    if em_mission::install::is_craft(system, index) {
+        fields::section(ui, "Identity", true, |ui| {
+            ui.label(system.info(index).display_name());
+            ui.weak("Set by the craft's mission events.");
+        });
+        return;
+    }
     let mut changed = false;
     fields::section(ui, "Identity", true, |ui| {
         let id = system.info(index).id.clone();
@@ -451,7 +459,8 @@ fn primary_picker(ui: &mut Ui, system: &mut System, index: BodyIndex, options: &
 fn primary_options(system: &System, index: BodyIndex) -> Vec<(String, String)> {
     let mut options: Vec<(String, String)> = system
         .indices()
-        .filter(|i| *i != index)
+        // A craft is left out of saves, so a body orbiting one could not be loaded again.
+        .filter(|i| *i != index && !em_mission::install::is_craft(system, *i))
         .map(|i| (system.info(i).id.clone(), system.info(i).display_name().to_string()))
         .collect();
     options.sort_by(|a, b| a.1.cmp(&b.1));
@@ -910,7 +919,7 @@ fn converted_motive(system: &System, index: BodyIndex, kind: Kind) -> Option<Mot
 fn heaviest_other(system: &System, index: BodyIndex) -> Option<BodyIndex> {
     system
         .indices()
-        .filter(|i| *i != index)
+        .filter(|i| *i != index && !em_mission::install::is_craft(system, *i))
         .max_by(|a, b| system.mass(*a).total_cmp(&system.mass(*b)))
 }
 

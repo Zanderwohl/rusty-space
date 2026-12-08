@@ -117,10 +117,12 @@ pub fn mark_craft_entities(
     missions: Res<Missions>,
     tracked: Res<crate::sim::world::BodyEntities>,
     marked: Query<(Entity, &Mission)>,
+    mut seen: Local<Option<u64>>,
 ) {
-    if !missions.is_changed() && !tracked.is_changed() {
+    if *seen == Some(missions.track_revision) && !tracked.is_changed() {
         return;
     }
+    *seen = Some(missions.track_revision);
     for (entity, _) in &marked {
         commands.entity(entity).try_remove::<Mission>();
     }
@@ -142,10 +144,11 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     // The generation also moves on edits that change no track, every frame while the body
     // editor is open or a chain is being solved.
     let fingerprint = fingerprint(&compiled);
-    let installed = compiled.tracks.values().all(|track| {
-        track.legs.is_empty() || system.0.index_of(install::body_id(track.craft)).is_some()
-    });
-    if fingerprint == missions.fingerprint && missions.track_revision > 0 && installed {
+    let same_tracks = fingerprint == missions.fingerprint && missions.track_revision > 0;
+    // A loaded universe replaces the arena, and the craft with it.
+    let arena_replaced = compiled.tracks.values().any(|track| !track.legs.is_empty())
+        && !system.0.indices().any(|i| install::is_craft(&system.0, i));
+    if same_tracks && !arena_replaced {
         return;
     }
 
@@ -160,7 +163,9 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     }
     missions.compiled = compiled;
     missions.fingerprint = fingerprint;
-    missions.track_revision += 1;
+    if !same_tracks {
+        missions.track_revision += 1;
+    }
 }
 
 /// Covers everything a view draws from.

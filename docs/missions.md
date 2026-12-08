@@ -17,8 +17,9 @@ players.
   ephemeris that missions never change. Newtonian bodies are not part of the game.
 - **Craft** are bodies too. `em_mission::install::sync` writes each compiled track into
   the `System` as a body tagged `craft`: its legs become the body's motive timeline and
-  its span becomes the body's lifetime. A craft attracts nothing, because a body under
-  1e9 kg has no sphere of influence. Craft bodies are derived from the log, are rewritten
+  its span becomes the body's lifetime. A craft is not flagged major, so it pulls on
+  nothing, and it captures nothing, because a body under 1e9 kg has no sphere of
+  influence; a deploy at or above that mass is refused. Craft bodies are derived from the log, are rewritten
   when the tracks change, and are left out of saves.
 - **Lifetimes.** `em_sim::motive::Lifetime` is the span a body exists over. Outside it
   `propagate::state_at` returns `None` and `System::exists` is false; the state columns
@@ -37,7 +38,8 @@ players.
   An event that cannot apply becomes an issue and is skipped. This is how an event inserted
   in the past breaks later ones.
 - **A track** is a list of legs. A coast leg is a conic about one body. A burn leg is a table
-  integrated at compile time (`em_sim::burn`); in the arena it is the `Sampled` motion kind. Both answer for any instant, so scrubbing is a lookup.
+  integrated at compile time (`em_sim::burn`); in the arena it is the `Sampled` motion
+  kind. Both answer for any instant, so scrubbing is a lookup.
 - **Keyframes** mark where a track changes: authored events, sphere-of-influence crossings,
   burn ends, impacts. They are what the timeline draws.
 - **Would-be paths.** A coast leg still evaluates after its end. That is the path the craft
@@ -74,8 +76,8 @@ dashed. Would-be paths are dim and dotted, and have a toggle in the Controls win
 
 Each tube carries distance along its path in vertex color, and `trajectory.wgsl` cuts the
 pattern from it. The distance is split into whole steps of a power of two and a remainder,
-because one f32 is too coarse for a long leg seen from close in. A leg changes between solid and dashed by taking another material, so
-nothing is rebaked and no uniform is written as the clock moves. A dash or dot holds
+because one f32 is too coarse for a long leg seen from close in. A leg changes between
+solid and dashed by taking another material, so nothing is rebaked and no uniform is written as the clock moves. A dash or dot holds
 roughly one size on screen: its period is a fixed fraction of the range to the camera,
 rounded down to a power of two, so it varies by up to a factor of two. Marks stay fixed to
 the path until the range crosses a power of two, where neighboring marks merge or split.

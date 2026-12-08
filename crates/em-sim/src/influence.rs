@@ -168,7 +168,7 @@ fn model_about(system: &System, i: BodyIndex, primary: Option<BodyIndex>) -> Soi
 
 /// A lighter body has no sphere: craft, and anything else too small to hold a satellite.
 /// At this mass the Laplace radius about the Sun at 1 AU is about 0.4 km.
-const MIN_SPHERE_MASS_KG: f64 = 1.0e9;
+pub const MIN_SPHERE_MASS_KG: f64 = 1.0e9;
 
 /// Above this mass fraction the two-body assumption behind Laplace stops holding.
 const COMPARABLE_MASS_FRACTION: f64 = 0.05;

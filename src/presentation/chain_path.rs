@@ -126,7 +126,9 @@ pub fn update_chain_legs(
     let traveler = focused
         .current_body_id
         .as_deref()
-        .and_then(|id| system.0.by_name(id));
+        .and_then(|id| system.0.by_name(id))
+        // A craft's legs are drawn from its track.
+        .filter(|&body| !em_mission::install::is_craft(&system.0, body));
 
     // Every event starts a leg. The one in force is already drawn by the ordinary
     // trajectory renderer, in full, so it is skipped here rather than drawn twice.

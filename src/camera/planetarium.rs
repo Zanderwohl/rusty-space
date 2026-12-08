@@ -218,6 +218,10 @@ fn handle_gotos (
                 info!("cam.goto.missing_body source={:?} entity={:?}", event.source, event.entity);
                 continue;
             };
+            // Outside its lifetime a body's position is whatever was last written.
+            if !system.0.exists(index) {
+                continue;
+            }
             let appearance = system.0.appearance(index);
             let info = system.0.info(index);
             let motive = system.0.motive(index);
