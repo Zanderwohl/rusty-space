@@ -124,6 +124,8 @@ pub fn sync_celestial_markers(
         distance_dim: 0.0,
         near_fade_distance: 1.0,
         min_angular_radius: 0.0005,
+        dash_period: 0.0,
+        dash_fill: 1.0,
         alpha_mode: AlphaMode::Blend,
     };
     let material_handle = materials.add(material);
