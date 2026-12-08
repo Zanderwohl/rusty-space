@@ -101,7 +101,7 @@ impl Missions {
     /// True when finishing the draft would change the log.
     pub fn draft_changes_log(&self) -> bool {
         let Some(draft) = &self.draft else { return false };
-        if !draft.event.is_finite() {
+        if !draft.event.is_finite() || self.draft_refused_deploy() {
             return false;
         }
         match draft.replaces.and_then(|id| self.log.get(id)) {
@@ -114,6 +114,21 @@ impl Missions {
                 em_mission::EventKind::Impulse { delta_v, .. } if delta_v == bevy::math::DVec3::ZERO
             ),
         }
+    }
+
+    /// True while the draft is a deploy that did not apply at the last compile. Logged, it
+    /// would have no track, so no row on the timeline to reach it by, and its craft's other
+    /// events would lose theirs.
+    pub fn draft_refused_deploy(&self) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            matches!(draft.event.kind, em_mission::EventKind::Deploy { .. })
+                && !self.applied(draft.event.id)
+        })
+    }
+
+    /// True when `id` is the draft, or the logged event the draft replaces.
+    pub fn is_editing(&self, id: EventId) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.event.id == id || draft.replaces == Some(id))
     }
 
     /// Replace the log with a saved one. A save with a log of its own does not get the demo.
@@ -129,9 +144,12 @@ impl Missions {
         self.authored != self.saved || self.draft_changes_log()
     }
 
-    /// Finish the edit a save included, and count the log as saved.
+    /// Finish the edit a save included, and count the log as saved. A deploy that does not
+    /// apply was not saved and stays open.
     pub fn mark_saved(&mut self) {
-        self.commit_draft();
+        if !self.draft_refused_deploy() {
+            self.commit_draft();
+        }
         self.saved = self.authored;
     }
 
@@ -181,7 +199,8 @@ impl Missions {
         for event in self.log.orphaned() {
             self.log.remove(event);
         }
-        let created = self.log.created();
+        // The working log, because a deploy being drafted creates its own craft.
+        let created = self.working_log().created();
         if self.draft.as_ref().is_some_and(|draft| !created.contains(&draft.event.craft)) {
             self.draft = None;
             self.log_revision += 1;
@@ -244,8 +263,8 @@ impl Missions {
         self.track_prints.get(&craft).copied()
     }
 
-    /// The draft joins the log if it changes it. An untouched copy of a logged event, or
-    /// one with a number that is not finite, is dropped.
+    /// The draft joins the log if it changes it. An untouched copy of a logged event, one
+    /// with a number that is not finite, or a deploy that does not apply is dropped.
     pub fn commit_draft(&mut self) {
         let changes = self.draft_changes_log();
         let Some(draft) = self.draft.take() else { return };
@@ -257,6 +276,13 @@ impl Missions {
             self.changed_by_player();
         }
         self.log_revision += 1;
+    }
+
+    /// Drop the draft and leave the log as it was.
+    pub fn cancel_draft(&mut self) {
+        if self.draft.take().is_some() {
+            self.log_revision += 1;
+        }
     }
 
     /// Drop the draft, and remove the logged event it was editing.

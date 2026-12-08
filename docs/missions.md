@@ -204,8 +204,11 @@ does not store the log.
 starts. The `+` button on the strip drafts a deploy at the clock: about the focused body, or
 about the body a focused craft is orbiting, in a circular orbit 5% of the body's radius above
 the surface and no lower than 100 km. The window sets the name, mass, body, periapsis and
-apoapsis altitudes, the orbit's angles and the time. It edits the same draft the maneuver
-editor uses, so the track follows the edit. A deploy that does not apply shows the reason.
+apoapsis altitudes and the orbit's angles, and Now moves the deploy to the clock unless that
+is later than one of the craft's other events. It edits the same draft the maneuver editor
+uses, so the track follows the edit. A deploy that does not apply shows the reason and is
+never logged: Done is disabled, a save leaves it out and leaves it open, and anything else
+that finishes the draft drops it. Cancel drops the draft and leaves the log as it was.
 Changing the body keeps the altitudes. Clicking a Deploy mark, or Edit in its menu or in the
 Event window, opens it again. Deleting a deploy removes the craft's other events with it.
 

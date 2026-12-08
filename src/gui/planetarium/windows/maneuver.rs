@@ -402,8 +402,9 @@ pub fn maneuver_window(
     clock: Res<MissionClockSettings>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
-    let Some(craft) =
-        missions.draft().map(|draft| draft.craft).or_else(|| focused_craft(&focused, &missions))
+    // A deploy being edited has the Craft window.
+    let impulse = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));
+    let Some(craft) = impulse.map(|draft| draft.craft).or_else(|| focused_craft(&focused, &missions))
     else {
         return;
     };
@@ -418,7 +419,6 @@ pub fn maneuver_window(
     {
         let missions = &*missions;
         let Some(track) = missions.tracks().get(&craft) else { return };
-        // A deploy being edited has the Craft window.
         let draft = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));
         egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
             ui.strong(&track.name);

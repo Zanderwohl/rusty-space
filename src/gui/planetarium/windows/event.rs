@@ -191,7 +191,7 @@ pub fn event_window(
         selected.0 = None;
         return;
     }
-    let editing = missions.draft().is_some_and(|draft| Some(draft.id) == keyframe.event);
+    let editing = keyframe.event.is_some_and(|id| missions.is_editing(id));
     if editing && event.as_ref().is_some_and(has_editor) {
         return;
     }

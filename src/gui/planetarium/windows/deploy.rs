@@ -57,7 +57,7 @@ pub fn draft_new_craft(
         craft: CraftId::new(),
         time: now,
         kind: EventKind::Deploy {
-            name: format!("Craft {}", missions.tracks().len() + 1),
+            name: new_craft_name(missions),
             mass_kg: NEW_CRAFT_MASS_KG,
             primary,
             orbit: OrbitElements::circular(radius + altitude, 0.0),
@@ -67,6 +67,14 @@ pub fn draft_new_craft(
     true
 }
 
+/// "Craft N" for the lowest N no craft has.
+fn new_craft_name(missions: &Missions) -> String {
+    (1..)
+        .map(|n| format!("Craft {n}"))
+        .find(|name| missions.tracks().values().all(|track| track.name != *name))
+        .expect("an unbounded range")
+}
+
 fn reason_text(reason: &Reason) -> String {
     match reason {
         Reason::CraftExists => "A craft with this id already exists".into(),
@@ -74,7 +82,8 @@ fn reason_text(reason: &Reason) -> String {
         Reason::InvalidOrbit => "Not an orbit".into(),
         Reason::OutsideSphere => "Outside the body's sphere of influence".into(),
         Reason::InvalidMass => "Mass must be positive and under 1e9 kg".into(),
-        other => format!("{other:?}"),
+        Reason::DegenerateState => "No orbit from this state".into(),
+        _ => "Cannot be deployed".into(),
     }
 }
 
@@ -110,7 +119,15 @@ pub fn deploy_window(
     };
     let refused = missions.issues().iter().find(|issue| issue.event == draft.id).map(|issue| reason_text(&issue.reason));
 
-    let (mut done, mut delete) = (false, false);
+    // Moved past one of the craft's other events, the deploy would leave it with no craft.
+    let first_other = missions
+        .log()
+        .for_craft(draft.craft)
+        .find(|event| !missions.is_editing(event.id))
+        .map(|event| event.time);
+    let can_move_to_now = time != sim_time.time && first_other.is_none_or(|first| sim_time.time <= first);
+
+    let (mut done, mut cancel, mut delete) = (false, false, false);
     egui::Window::new("Craft").default_width(260.0).show(ctx, |ui| {
         if let Some(refused) = &refused {
             ui.colored_label(REFUSED_COLOR, refused);
@@ -140,14 +157,15 @@ pub fn deploy_window(
                 let mut apoapsis = to_km(orbit.semi_major_axis * (1.0 + orbit.eccentricity));
                 let before = (periapsis, apoapsis);
                 let lowest = 1.0 - radius / 1_000.0;
+                // Each stops at the other. Swapping them mid-drag or mid-number would put
+                // the value being entered into the other field.
                 ui.label("Periapsis");
-                ui.add(egui::DragValue::new(&mut periapsis).speed(10.0).range(lowest..=f64::MAX).suffix(" km"));
+                ui.add(egui::DragValue::new(&mut periapsis).speed(10.0).range(lowest..=before.1).suffix(" km"));
                 ui.end_row();
                 ui.label("Apoapsis");
-                ui.add(egui::DragValue::new(&mut apoapsis).speed(10.0).range(lowest..=f64::MAX).suffix(" km"));
+                ui.add(egui::DragValue::new(&mut apoapsis).speed(10.0).range(before.0..=f64::MAX).suffix(" km"));
                 ui.end_row();
                 if (periapsis, apoapsis) != before && periapsis.is_finite() && apoapsis.is_finite() {
-                    // Whichever was moved past the other becomes the other.
                     let low = radius + periapsis.min(apoapsis) * 1_000.0;
                     let high = radius + periapsis.max(apoapsis) * 1_000.0;
                     orbit.semi_major_axis = 0.5 * (low + high);
@@ -155,16 +173,34 @@ pub fn deploy_window(
                 }
             } else {
                 ui.label("Semi-major axis");
-                ui.add(egui::DragValue::new(&mut orbit.semi_major_axis).speed(1_000.0).suffix(" m"));
+                ui.add(
+                    egui::DragValue::new(&mut orbit.semi_major_axis)
+                        .speed(1_000.0)
+                        .range(f64::MIN..=-1.0)
+                        .clamp_existing_to_range(false)
+                        .suffix(" m"),
+                );
                 ui.end_row();
                 ui.label("Eccentricity");
-                ui.add(egui::DragValue::new(&mut orbit.eccentricity).speed(0.001));
+                ui.add(
+                    egui::DragValue::new(&mut orbit.eccentricity)
+                        .speed(0.001)
+                        .range(1.000_001..=1.0e3)
+                        .clamp_existing_to_range(false),
+                );
                 ui.end_row();
             }
 
             let angle = |ui: &mut egui::Ui, label: &str, value: &mut f64, range| {
                 ui.label(label);
-                ui.add(egui::DragValue::new(value).speed(0.5).range(range).suffix("°"));
+                // A stored angle outside the range is left alone until it is edited.
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.5)
+                        .range(range)
+                        .clamp_existing_to_range(false)
+                        .suffix("°"),
+                );
                 ui.end_row();
             };
             angle(ui, "Inclination", &mut orbit.inclination_deg, 0.0..=180.0);
@@ -175,20 +211,21 @@ pub fn deploy_window(
             ui.label("Time");
             ui.horizontal(|ui| {
                 ui.label(format_sim_time_for_mode(clock.mode, time));
-                if ui.add_enabled(time != sim_time.time, egui::Button::new("Now")).clicked() {
+                if ui.add_enabled(can_move_to_now, egui::Button::new("Now")).clicked() {
                     time = sim_time.time;
                 }
             });
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            done = ui.button("Done").clicked();
+            done = ui.add_enabled(refused.is_none(), egui::Button::new("Done")).clicked();
+            cancel = ui.button("Cancel").clicked();
             delete = ui.button("Delete").clicked();
         });
     });
 
     // A body change keeps the altitudes, not the radii, so the craft is not put inside a
-    // larger body or far outside a smaller one's sphere.
+    // larger body or far outside a smaller one's sphere. An open orbit has one altitude.
     if let EventKind::Deploy { primary: before, .. } = &draft.kind
         && *before != primary
     {
@@ -198,6 +235,8 @@ pub fn deploy_window(
             let (low, high) = (a * (1.0 - e) - radius + new_radius, a * (1.0 + e) - radius + new_radius);
             orbit.semi_major_axis = 0.5 * (low + high);
             orbit.eccentricity = (high - low) / (high + low);
+        } else if a < 0.0 && e > 1.0 {
+            orbit.semi_major_axis = (a * (1.0 - e) - radius + new_radius) / (1.0 - e);
         }
     }
 
@@ -211,6 +250,8 @@ pub fn deploy_window(
     }
     if delete {
         missions.delete_event(draft.id);
+    } else if cancel {
+        missions.cancel_draft();
     } else if done {
         missions.commit_draft();
     }
@@ -252,5 +293,58 @@ mod tests {
         let editing = missions.draft().unwrap().id;
         missions.delete_event(editing);
         assert!(missions.log().is_empty() && missions.draft().is_none());
+    }
+
+    fn compiled(system: System, missions: Missions) -> World {
+        let mut world = World::new();
+        world.insert_resource(SimSystem(system));
+        world.insert_resource(missions);
+        world.run_system_once(recompile_missions).unwrap();
+        world
+    }
+
+    /// A deploy with no track has no row to reach it by, so one that does not apply must
+    /// stay out of the log, and out of a save.
+    #[test]
+    fn a_refused_deploy_is_not_logged() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let mut missions = Missions::default();
+        let focused = FocusedBodyState { current_body_id: Some("Luna".into()), ..Default::default() };
+        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        if let EventKind::Deploy { orbit, .. } = &mut missions.edit_draft().unwrap().kind {
+            orbit.semi_major_axis = 1.0e12;
+        }
+
+        let mut world = compiled(system, missions);
+        let mut missions = world.resource_mut::<Missions>();
+        assert!(missions.draft_refused_deploy());
+        assert!(missions.log_to_save().is_empty() && !missions.has_unsaved());
+        missions.mark_saved();
+        assert!(missions.draft().is_some(), "a save leaves the refused draft open");
+        missions.commit_draft();
+        assert!(missions.log().is_empty() && missions.draft().is_none());
+    }
+
+    /// A craft being drafted is created by its own draft, so deleting some other craft's
+    /// event must leave it.
+    #[test]
+    fn deleting_another_event_keeps_a_new_craft_draft() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let mut missions = Missions::default();
+        let focused = FocusedBodyState { current_body_id: Some("Luna".into()), ..Default::default() };
+        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        let first = missions.draft().unwrap().clone();
+        missions.commit_draft();
+        let end = missions.insert_event(first.craft, Instant::from_seconds_since_j2000(600.0), EventKind::End);
+
+        assert!(draft_new_craft(&mut missions, &system, &focused, Instant::J2000));
+        let second = missions.draft().unwrap().id;
+        missions.delete_event(end);
+        assert_eq!(missions.draft().map(|draft| draft.id), Some(second));
+
+        assert!(missions.draft_existing(first.id));
+        assert!(missions.is_editing(first.id), "the logged id counts as the one being edited");
     }
 }
