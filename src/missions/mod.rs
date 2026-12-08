@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
+use em_foundations::time::Instant;
 use em_mission::{Compiled, CraftId, Issue, MissionLog, Options, Track, compile};
 
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
-mod demo;
+pub(crate) mod demo;
 
 #[derive(Resource)]
 pub struct Missions {
@@ -73,6 +74,17 @@ impl Missions {
 pub struct MissionView {
     pub show_would_be: bool,
 }
+
+/// A keyframe the pointer is on in the timeline, for the 3D view to pick out.
+#[derive(Clone, Copy, PartialEq)]
+pub struct HoveredKeyframe {
+    pub craft: CraftId,
+    pub time: Instant,
+    pub name: &'static str,
+}
+
+#[derive(Resource, Default)]
+pub struct TrackHover(pub Option<HoveredKeyframe>);
 
 impl Default for MissionView {
     fn default() -> Self {

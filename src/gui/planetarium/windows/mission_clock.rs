@@ -9,7 +9,7 @@ use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 use crate::util::format::format_duration;
 
-const UNIX_EPOCH_AT_J2000_UTC: f64 = 946_728_000.0;
+pub(crate) const UNIX_EPOCH_AT_J2000_UTC: f64 = 946_728_000.0;
 const SIDECAR_GAP: f32 = 8.0;
 const SIDECAR_WIDTH: f32 = 176.0;
 const SIDECAR_BUTTON_WIDTH: f32 = 26.0;

@@ -7,8 +7,9 @@ instant, add a mission in the past, and see what it changes.
 
 **Status: partly built.** The engine-free layer is `crates/em-mission`, with a Lambert solver
 in `em_foundations::kepler::lambert`. The app compiles a log held in `missions::Missions` and
-draws the tracks, but the only log is the hard-coded one in `src/missions/demo.rs`: there is
-no timeline UI, no maneuver editor, no persistence and no exchange between players.
+draws the tracks and a timeline strip, but the only log is the hard-coded one in
+`src/missions/demo.rs`: there is no maneuver editor, no persistence and no exchange between
+players.
 
 ## Model
 
@@ -68,11 +69,33 @@ therefore drawn about its primary now, a leg still to come joins the leg before 
 leg already flown joins the leg after it. The join between a leg in flight and its
 neighbors opens as its primary moves.
 
+**Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
+math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall
+on midnights and, zoomed out, on the first of a month or year. Each craft has a row: a bar
+per leg tinted by primary, a thicker amber bar for a burn, and a mark per keyframe. Authored
+events are amber, what the compiler found is green, impacts and events that did not apply
+are red. Marks closer than 10 px draw as one with a count. A separated craft sits under its
+parent.
+
+| Input | Effect |
+|---|---|
+| Wheel | Zoom about the instant under the cursor. The view stores `log10(seconds per pixel)` and eases toward a target, so a notch is the same factor at every scale. Range 0.01 s to 10 years a pixel. |
+| Shift-wheel, or drag a row | Pan. |
+| Drag the ruler or the head | Scrub the clock. |
+| Click a mark | Set the clock to it. |
+| Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
+| Double-click a row | Fit that craft. |
+| `<>` button | Fit every craft. |
+| `v` button | Collapse to the ruler. |
+
+In play the view pages when the head comes within a tenth of the width of the edge it is
+moving toward.
+
 ## Not built
 
 | Piece | Notes |
 |---|---|
-| Timeline | An animation-editor strip: one row per craft, keyframes from `Track::keyframes`, issues marked on their events, and the scrub head. In `em-ui`, not egui. |
+| Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
 | Maneuver editor | Writes events to the log. Never writes the arena. |
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |

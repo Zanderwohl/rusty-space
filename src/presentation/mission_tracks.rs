@@ -13,7 +13,7 @@ use bevy::render::view::ColorGrading;
 use bevy_egui::{EguiContexts, egui};
 use bevy_mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{KeyframeKind, Leg, Motion, Track};
+use em_mission::{CraftId, KeyframeKind, Leg, Motion, Track};
 use em_sim::id::{BodyId, BodyIndex};
 use em_sim::system::System;
 use em_sim::{influence, propagate};
@@ -22,7 +22,7 @@ use bevy::math::DVec3;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::settings::Settings;
-use crate::missions::{MissionView, Missions};
+use crate::missions::{MissionView, Missions, TrackHover};
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
@@ -43,6 +43,7 @@ const MAX_SAMPLES: usize = 4096;
 
 const ACTUAL_BRIGHTNESS: f32 = 1.0;
 const WOULD_BE_BRIGHTNESS: f32 = 0.2;
+const HOVERED_BRIGHTNESS: f32 = 2.5;
 
 /// Tube radius as a fraction of range from the camera, so the width on screen is fixed.
 const ANGULAR_RADIUS: f32 = 0.0015;
@@ -52,6 +53,9 @@ const OPEN_ARC_REACH: f64 = 4.0;
 
 #[derive(Component)]
 pub struct TrackLeg {
+    craft: CraftId,
+    /// When the leg starts, which also tells it apart from the craft's other legs.
+    start: Instant,
     primary: BodyId,
     reference: BodyId,
     /// The primary is placed where it is at the clock's instant clamped to this span.
@@ -63,6 +67,7 @@ pub struct TrackLeg {
 pub struct TrackMeshes {
     actual: Handle<TrajectoryMaterial>,
     would_be: Handle<TrajectoryMaterial>,
+    hovered: Handle<TrajectoryMaterial>,
     /// Track revision and view scale the meshes were baked at.
     built: Option<(u64, f64)>,
 }
@@ -98,6 +103,7 @@ pub fn rebuild_track_legs(
         };
         state.actual = materials.add(material(ACTUAL_BRIGHTNESS));
         state.would_be = materials.add(material(WOULD_BE_BRIGHTNESS));
+        state.hovered = materials.add(material(HOVERED_BRIGHTNESS));
     }
 
     for entity in &existing {
@@ -121,6 +127,8 @@ pub fn rebuild_track_legs(
                     // Baked about the primary and moved by transform.
                     NoFrustumCulling,
                     TrackLeg {
+                        craft: track.craft,
+                        start: leg.start,
                         primary: leg.primary,
                         reference,
                         anchor: (leg.start, leg.end),
@@ -143,14 +151,30 @@ pub fn place_track_legs(
     sim_time: Res<SimTime>,
     view: Res<MissionView>,
     view_settings: Res<ViewSettings>,
+    missions: Res<Missions>,
+    hover: Res<TrackHover>,
+    state: Res<TrackMeshes>,
     camera: Query<&Freecam, With<PlanetariumCamera>>,
-    mut legs: Query<(&TrackLeg, &mut Transform, &mut Visibility)>,
+    mut legs: Query<(&TrackLeg, &mut Transform, &mut Visibility, &mut MeshMaterial3d<TrajectoryMaterial>)>,
 ) {
     let Ok(freecam) = camera.single() else { return };
     let scale = view_settings.distance_factor();
     let now = sim_time.time;
 
-    for (leg, mut transform, mut visibility) in legs.iter_mut() {
+    // The leg in force at the hovered keyframe, or the one it ends.
+    let hovered_leg = hover.0.and_then(|keyframe| {
+        let track = missions.tracks().get(&keyframe.craft)?;
+        let leg = track.leg_at(keyframe.time).or(track.legs.last())?;
+        Some((keyframe.craft, leg.start))
+    });
+
+    for (leg, mut transform, mut visibility, mut material) in legs.iter_mut() {
+        if !leg.would_be {
+            let wanted = if hovered_leg == Some((leg.craft, leg.start)) { &state.hovered } else { &state.actual };
+            if material.0 != *wanted {
+                material.0 = wanted.clone();
+            }
+        }
         let origin = (!leg.would_be || view.show_would_be)
             .then(|| leg_origin(&system.0, leg, now))
             .flatten();
@@ -171,7 +195,7 @@ pub fn sync_track_materials(
 ) {
     let exposure = color_grading.global.exposure;
     let glow_gain = settings.display.glow.brightness_multiplier();
-    for handle in [&state.actual, &state.would_be] {
+    for handle in [&state.actual, &state.would_be, &state.hovered] {
         let stale = materials
             .get(handle)
             .is_some_and(|m| m.exposure != exposure || m.glow_gain != glow_gain);
@@ -187,6 +211,7 @@ pub fn draw_craft_markers(
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
     view_settings: Res<ViewSettings>,
+    hover: Res<TrackHover>,
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
 ) {
@@ -224,6 +249,39 @@ pub fn draw_craft_markers(
             color,
         );
     }
+
+    let ring = hover.0.and_then(|keyframe| {
+        let track = missions.tracks().get(&keyframe.craft)?;
+        let position = drawn_position(&system.0, track, keyframe.time, sim_time.time)?;
+        let world = position.to_render_relative(scale, freecam.bevy_pos);
+        let screen = camera.world_to_viewport(&camera_global, world).ok()?;
+        Some((egui::pos2(screen.x, screen.y), keyframe.name))
+    });
+    if let Some((center, name)) = ring {
+        painter.circle_stroke(center, 9.0, egui::Stroke::new(1.5, color));
+        painter.text(
+            center + egui::vec2(0.0, 12.0),
+            egui::Align2::CENTER_TOP,
+            name,
+            egui::FontId::proportional(12.0),
+            color,
+        );
+    }
+}
+
+/// Where a point of a track at `time` is drawn with the clock at `now`: on its leg's tube,
+/// which is not where the craft was in space unless `time` is `now`.
+fn drawn_position(system: &System, track: &Track, time: Instant, now: Instant) -> Option<DVec3> {
+    let leg = track.leg_at(time).or(track.legs.last())?;
+    let placed = TrackLeg {
+        craft: track.craft,
+        start: leg.start,
+        primary: leg.primary,
+        reference: reference_body(system, track)?,
+        anchor: (leg.start, leg.end),
+        would_be: false,
+    };
+    Some(leg_origin(system, &placed, now)? + leg.local_state_at(time)?.0)
 }
 
 fn leg_origin(system: &System, leg: &TrackLeg, now: Instant) -> Option<DVec3> {
@@ -464,7 +522,14 @@ mod tests {
     }
 
     fn drawn(reference: BodyId, leg: &Leg) -> TrackLeg {
-        TrackLeg { primary: leg.primary, reference, anchor: (leg.start, leg.end), would_be: false }
+        TrackLeg {
+            craft: CraftId::from_u128(1),
+            start: leg.start,
+            primary: leg.primary,
+            reference,
+            anchor: (leg.start, leg.end),
+            would_be: false,
+        }
     }
 
     #[test]

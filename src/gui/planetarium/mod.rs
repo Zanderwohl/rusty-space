@@ -16,10 +16,11 @@ pub use crate::gui::planetarium::focused_body::FocusedBodyState;
 pub use crate::gui::planetarium::focused_body::{HoverState, HoveredTrajectoryMarkerKind, TrajectoryHitData};
 pub use crate::gui::planetarium::windows::mission_clock::{MissionClockMode, MissionClockSettings, format_sim_time_for_mode};
 use crate::presentation::{self, TrajectoryMaterialPlugin, BodyWireframeMaterialPlugin, OccluderMaterialPlugin, BodyPointMaterialPlugin, StarfieldMaterialPlugin, LocalStarfieldMaterialPlugin, SoiPointsMaterialPlugin, SoiRingMaterialPlugin, SoiMeshes, EncounterMarkerMaterialPlugin, EncounterMarkerMesh, EncounterMarker, FlightPlans, ChainLeg, TrackLeg, TrackMeshes, TrajectoryMesh, BodyPointMesh, SoiPointsMesh, SoiRingMesh, FocusedTrajectoryMarker, StarLightingFrameCache};
-use crate::missions::{self, MissionView, Missions};
+use crate::missions::{self, MissionView, Missions, TrackHover};
 use crate::gui::menu::escape::{EscapeMenuPlugin, EscMenuContext, EscMenuState, UnsavedChanges};
 
 mod windows;
+mod timeline;
 mod input;
 mod focused_body;
 
@@ -51,6 +52,9 @@ impl Plugin for PlanetariumUI {
             .init_resource::<FlightPlans>()
             .init_resource::<Missions>()
             .init_resource::<MissionView>()
+            .init_resource::<TrackHover>()
+            .init_resource::<timeline::Timeline>()
+            .init_resource::<timeline::StripRows>()
             .init_resource::<TrackMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()
             .init_resource::<windows::body_panel::BodyPickerState>()
@@ -80,6 +84,7 @@ impl Plugin for PlanetariumUI {
                     windows::spin::spin_window,
                     windows::show_hide_panel::show_hide_panel_widget,
                     windows::right_panels::right_panels_widget,
+                    timeline::claim_pointer_over_strip,
                     ).run_if(in_state(AppState::Planetarium)),
                 ))
             // Core simulation and position systems
@@ -189,6 +194,15 @@ impl Plugin for PlanetariumUI {
                     .after(missions::recompile_missions)
                     .after(world::sync_transforms),
             ).in_set(PlanetariumUISet))
+            .add_systems(Update, (
+                timeline::rebuild_rows
+                    .after(missions::recompile_missions),
+                timeline::timeline_input
+                    .before(world::advance_simulation),
+                timeline::layout_strip
+                    .after(world::advance_simulation)
+                    .after(timeline::rebuild_rows),
+            ).in_set(PlanetariumUISet))
             // Celestial reference markers (Point of Aries, etc.)
             .add_systems(Update, (
                 presentation::sync_celestial_markers,
@@ -212,6 +226,7 @@ impl Plugin for PlanetariumUI {
             .add_systems(OnExit(AppState::PlanetariumLoading), (
                 initial_trajectories,
                 windows::right_panels::spawn_right_drawer,
+                timeline::spawn_strip,
             ))
             .add_systems(OnExit(AppState::Planetarium), (
                 unload_simulation_objects,
@@ -220,6 +235,8 @@ impl Plugin for PlanetariumUI {
                 cleanup_planetarium,
                 presentation::clear_local_starfield,
                 windows::right_panels::despawn_right_drawer,
+                timeline::despawn_strip,
+                timeline::reset_timeline,
             ))
         ;
 

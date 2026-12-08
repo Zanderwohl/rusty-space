@@ -1,0 +1,260 @@
+//! The mission timeline: a strip along the bottom with a ruler, a row per craft and the
+//! scrub head. It reads [`Missions`] and writes only the clock. `docs/missions.md` has the
+//! design.
+//!
+//! The strip is Bevy UI, but its pointer handling is worked out from the window's cursor
+//! and the strip's known geometry: every hit target is a position in time, which a node's
+//! `Interaction` does not report.
+
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use bevy_egui::{EguiContexts, egui};
+use em_ui::timeline::View;
+
+use crate::foundations::time::Instant;
+use crate::gui::settings::Settings;
+use crate::missions::{HoveredKeyframe, Missions, TrackHover};
+use crate::sim::SimTime;
+use crate::sim::world::SimSystem;
+
+mod ruler;
+mod strip;
+
+pub use strip::{StripRows, despawn_strip, layout_strip, rebuild_rows, spawn_strip};
+
+const RULER_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 20.0;
+const LABEL_WIDTH: f32 = 120.0;
+/// Rows past this are cut off; the strip does not scroll yet.
+const MAX_ROWS: usize = 8;
+const TAB_LEFT: f32 = 4.0;
+const FIT_LEFT: f32 = 26.0;
+const BUTTON_SIZE: f32 = 18.0;
+
+/// How near the cursor has to be to a mark or the head to take it, pixels.
+const GRAB_PX: f32 = 6.0;
+const PIXELS_PER_WHEEL_LINE: f32 = 40.0;
+const DOUBLE_CLICK_SECONDS: f64 = 0.35;
+/// Seconds for the rows to open or close.
+const TOGGLE_SECONDS: f32 = 0.2;
+/// How near an edge, as a fraction of the width, the head gets in play before the view
+/// pages.
+const FOLLOW_MARGIN: f32 = 0.1;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Scrub,
+    Pan,
+}
+
+#[derive(Resource)]
+pub struct Timeline {
+    pub view: View,
+    pub open: bool,
+    /// 0 with only the ruler showing, 1 with the rows fully open.
+    pub open_fraction: f32,
+    /// Whether the view has been fitted to the tracks of this universe.
+    framed: bool,
+    drag: Option<Drag>,
+    last_cursor: Vec2,
+    /// When and on which row the last press landed, for double-clicks.
+    last_press: Option<(f64, usize)>,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            view: View::new(0.0, 60.0),
+            open: true,
+            open_fraction: 1.0,
+            framed: false,
+            drag: None,
+            last_cursor: Vec2::ZERO,
+            last_press: None,
+        }
+    }
+}
+
+impl Timeline {
+    fn height(&self, rows: usize) -> f32 {
+        RULER_HEIGHT + 1.0 + rows.min(MAX_ROWS) as f32 * ROW_HEIGHT * self.open_fraction
+    }
+}
+
+fn frame_all(view: &mut View, rows: &StripRows, width: f32) {
+    let from = rows.0.iter().map(|row| row.extent.0).fold(f64::MAX, f64::min);
+    let to = rows.0.iter().map(|row| row.extent.1).fold(f64::MIN, f64::max);
+    if from <= to {
+        view.frame(from, to.max(from + 3_600.0), width);
+    }
+}
+
+pub fn timeline_input(
+    mut timeline: ResMut<Timeline>,
+    mut sim_time: ResMut<SimTime>,
+    mut hover: ResMut<TrackHover>,
+    rows: Res<StripRows>,
+    missions: Res<Missions>,
+    settings: Res<Settings>,
+    system: Res<SimSystem>,
+    time: Res<Time>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<MouseWheel>,
+    window: Query<&Window, With<PrimaryWindow>>,
+) {
+    let Ok(window) = window.single() else { return };
+    let width = (window.width() - LABEL_WIDTH).max(1.0);
+    let timeline = &mut *timeline;
+
+    if missions.tracks().is_empty() {
+        timeline.framed = false;
+    } else if !timeline.framed && !rows.0.is_empty() {
+        frame_all(&mut timeline.view, &rows, width);
+        timeline.framed = true;
+    }
+
+    let goal = if timeline.open { 1.0 } else { 0.0 };
+    let step = time.delta_secs() / TOGGLE_SECONDS;
+    timeline.open_fraction += (goal - timeline.open_fraction).clamp(-step, step);
+
+    // An integrator only walks forward from where it is, so the clock cannot be set.
+    let can_set_clock = !(settings.simulation.newtonian && system.0.newtonian_count() > 0);
+    let now = sim_time.time.to_j2000_seconds();
+    let head = timeline.view.x_of(now, width);
+
+    // Cursor in strip coordinates: x across the time area, y down from the strip's top.
+    let top = window.height() - timeline.height(rows.0.len());
+    let cursor = window.cursor_position().map(|at| Vec2::new(at.x - LABEL_WIDTH, at.y - top));
+    let over = cursor.filter(|at| at.y >= 0.0);
+    let row_at = |at: Vec2| {
+        let row = ((at.y - RULER_HEIGHT - 1.0) / ROW_HEIGHT).floor();
+        (row >= 0.0 && (row as usize) < rows.0.len().min(MAX_ROWS)).then_some(row as usize)
+    };
+
+    match over {
+        Some(at) => {
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            for event in wheel.read() {
+                let lines = |amount: f32| match event.unit {
+                    MouseScrollUnit::Line => amount,
+                    MouseScrollUnit::Pixel => amount / PIXELS_PER_WHEEL_LINE,
+                };
+                if shift {
+                    timeline.view.pan(lines(event.y) * PIXELS_PER_WHEEL_LINE);
+                } else {
+                    // Over the label column there is no instant under the cursor.
+                    let anchor = if at.x >= 0.0 { at.x } else { head.clamp(0.0, width) };
+                    timeline.view.zoom(lines(event.y), anchor, width);
+                }
+                if event.x != 0.0 {
+                    timeline.view.pan(-lines(event.x) * PIXELS_PER_WHEEL_LINE);
+                }
+            }
+        }
+        None => wheel.clear(),
+    }
+
+    let hovered = over
+        .filter(|at| at.x >= 0.0 && timeline.drag.is_none())
+        .and_then(|at| {
+            let row = &rows.0[row_at(at)?];
+            let nearest = row.marks.iter().min_by(|a, b| {
+                let gap = |mark: &strip::Mark| (timeline.view.x_of(mark.time, width) - at.x).abs();
+                gap(a).total_cmp(&gap(b))
+            })?;
+            ((timeline.view.x_of(nearest.time, width) - at.x).abs() <= GRAB_PX).then_some(HoveredKeyframe {
+                craft: row.craft,
+                time: Instant::from_seconds_since_j2000(nearest.time),
+                name: nearest.name,
+            })
+        });
+    if hover.0 != hovered {
+        hover.0 = hovered;
+    }
+
+    if buttons.just_pressed(MouseButton::Left)
+        && let Some(at) = over
+    {
+        let on_button = |left: f32| {
+            let x = at.x + LABEL_WIDTH;
+            (left..left + BUTTON_SIZE).contains(&x) && (3.0..3.0 + BUTTON_SIZE).contains(&at.y)
+        };
+        let row = row_at(at);
+        let double = row.is_some()
+            && timeline.last_press.is_some_and(|(when, last_row)| {
+                Some(last_row) == row && time.elapsed_secs_f64() - when < DOUBLE_CLICK_SECONDS
+            });
+        timeline.last_press = row.map(|row| (time.elapsed_secs_f64(), row));
+
+        if on_button(TAB_LEFT) {
+            timeline.open = !timeline.open;
+        } else if on_button(FIT_LEFT) {
+            frame_all(&mut timeline.view, &rows, width);
+        } else if let (true, Some(row)) = (double, row) {
+            let (from, to) = rows.0[row].extent;
+            timeline.view.frame(from, to.max(from + 3_600.0), width);
+        } else if at.x >= 0.0 {
+            if row.is_none() || (at.x - head).abs() <= GRAB_PX {
+                timeline.drag = Some(Drag::Scrub);
+            } else if let Some(keyframe) = &hover.0 {
+                if can_set_clock {
+                    sim_time.time = keyframe.time;
+                }
+            } else {
+                timeline.drag = Some(Drag::Pan);
+            }
+        }
+    }
+    if !buttons.pressed(MouseButton::Left) {
+        timeline.drag = None;
+    }
+
+    if let Some(at) = cursor {
+        match timeline.drag {
+            Some(Drag::Scrub) if can_set_clock => {
+                let x = at.x.clamp(0.0, width);
+                sim_time.time = Instant::from_seconds_since_j2000(timeline.view.time_at(x, width));
+            }
+            Some(Drag::Pan) => {
+                let dx = at.x - timeline.last_cursor.x;
+                if dx != 0.0 {
+                    timeline.view.pan(dx);
+                }
+            }
+            _ => {}
+        }
+        timeline.last_cursor = at;
+    }
+
+    if sim_time.playing && timeline.drag.is_none() {
+        let forward = !sim_time.gui_speed.is_sign_negative();
+        timeline.view.follow(sim_time.time.to_j2000_seconds(), forward, FOLLOW_MARGIN, width);
+    }
+    timeline.view.advance(time.delta_secs(), width);
+}
+
+/// Lay an empty egui area over the strip. The camera and the body picker stand down when
+/// egui wants the pointer, and this makes that true over the strip without teaching each
+/// of them about Bevy UI.
+pub fn claim_pointer_over_strip(
+    mut contexts: EguiContexts,
+    timeline: Res<Timeline>,
+    rows: Res<StripRows>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let screen = ctx.viewport_rect();
+    let height = timeline.height(rows.0.len());
+    egui::Area::new("timeline_strip_pointer".into())
+        .fixed_pos(egui::pos2(screen.left(), screen.bottom() - height))
+        .order(egui::Order::Background)
+        .show(ctx, |ui| {
+            ui.allocate_exact_size(egui::vec2(screen.width(), height), egui::Sense::click_and_drag());
+        });
+}
+
+pub fn reset_timeline(mut timeline: ResMut<Timeline>, mut hover: ResMut<TrackHover>) {
+    *timeline = Timeline::default();
+    hover.0 = None;
+}

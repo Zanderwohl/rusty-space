@@ -13,6 +13,7 @@ pub mod picking;
 pub mod pointer;
 pub mod reticle;
 pub mod theme;
+pub mod timeline;
 pub mod widgets;
 
 pub use theme::{MenuTheme, vfd};
