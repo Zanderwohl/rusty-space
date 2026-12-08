@@ -1,7 +1,10 @@
 //! Lambert's problem: the conic joining two positions in a given time.
 //!
-//! Universal-variable form, for less than one revolution. Elliptic and hyperbolic transfers
-//! share one equation, so a fast transfer needs no special case.
+//! Universal-variable form. Elliptic and hyperbolic transfers share one equation, so a fast
+//! transfer needs no special case. The variable `z` is the square of the change in eccentric
+//! anomaly, so a transfer with `n` whole revolutions has `z` between `(2 pi n)^2` and
+//! `(2 pi (n + 1))^2`. The flight time diverges at both ends of that interval and has one
+//! minimum inside it for `n >= 1`: a longer time has two solutions and a shorter one none.
 
 use glam::DVec3;
 
@@ -12,6 +15,15 @@ pub enum Way {
     Short,
     /// The transfer angle above pi.
     Long,
+}
+
+/// Which of the two transfers with the same count of whole revolutions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branch {
+    /// The smaller change in eccentric anomaly.
+    Low,
+    /// The larger change in eccentric anomaly.
+    High,
 }
 
 const SERIES_BELOW: f64 = 1e-2;
@@ -41,8 +53,63 @@ fn stumpff_s(z: f64) -> f64 {
     }
 }
 
+/// The two positions as the universal-variable equations use them.
+struct Chord {
+    mu: f64,
+    r1: f64,
+    r2: f64,
+    a: f64,
+}
+
+impl Chord {
+    /// `None` when the positions are collinear with the primary, or an input is unusable.
+    fn new(mu: f64, from: DVec3, to: DVec3, time_of_flight: f64, way: Way) -> Option<Self> {
+        let (r1, r2) = (from.length(), to.length());
+        if !(time_of_flight > 0.0 && mu > 0.0 && r1 > 0.0 && r2 > 0.0) {
+            return None;
+        }
+        let cos_angle = (from.dot(to) / (r1 * r2)).clamp(-1.0, 1.0);
+        // `sin * sqrt(r1 r2 / (1 - cos))` with the sine divided through: that form cancels at
+        // small angles, which is where a close rendezvous is.
+        let a = match way {
+            Way::Short => (r1 * r2 * (1.0 + cos_angle)).sqrt(),
+            Way::Long => -(r1 * r2 * (1.0 + cos_angle)).sqrt(),
+        };
+        let same_direction = 1.0 - cos_angle < 1e-14;
+        if !a.is_finite() || a.abs() < 1e-9 * (r1 + r2) || same_direction {
+            return None;
+        }
+        Some(Self { mu, r1, r2, a })
+    }
+
+    fn y(&self, z: f64) -> f64 {
+        self.r1 + self.r2 + self.a * (z * stumpff_s(z) - 1.0) / stumpff_c(z).sqrt()
+    }
+
+    /// Flight time at `z`, times the root of `mu`. `None` where `y` is negative.
+    fn time(&self, z: f64) -> Option<f64> {
+        let y = self.y(z);
+        (y >= 0.0).then(|| {
+            crate::math::powf(y / stumpff_c(z), 1.5) * stumpff_s(z) + self.a * y.sqrt()
+        })
+    }
+
+    fn velocities(&self, z: f64, from: DVec3, to: DVec3) -> Option<(DVec3, DVec3)> {
+        let y = self.y(z);
+        if y.is_nan() || y <= 0.0 {
+            return None;
+        }
+        let f = 1.0 - y / self.r1;
+        let g = self.a * (y / self.mu).sqrt();
+        let g_dot = 1.0 - y / self.r2;
+        let departure = (to - f * from) / g;
+        let arrival = (g_dot * to - from) / g;
+        (departure.is_finite() && arrival.is_finite()).then_some((departure, arrival))
+    }
+}
+
 /// Velocities at `from` and at `to` on the conic that joins them in `time_of_flight`
-/// seconds, about a primary of gravitational parameter `mu`.
+/// seconds with less than one revolution, about a primary of gravitational parameter `mu`.
 ///
 /// Positions are relative to the primary. `None` when the positions are collinear with the
 /// primary (the plane is undefined), or the time is not positive.
@@ -53,32 +120,9 @@ pub fn solve(
     time_of_flight: f64,
     way: Way,
 ) -> Option<(DVec3, DVec3)> {
-    let (r1, r2) = (from.length(), to.length());
-    if !(time_of_flight > 0.0 && mu > 0.0 && r1 > 0.0 && r2 > 0.0) {
-        return None;
-    }
-    let cos_angle = (from.dot(to) / (r1 * r2)).clamp(-1.0, 1.0);
-    // `sin * sqrt(r1 r2 / (1 - cos))` with the sine divided through: that form cancels at
-    // small angles, which is where a close rendezvous is.
-    let a = match way {
-        Way::Short => (r1 * r2 * (1.0 + cos_angle)).sqrt(),
-        Way::Long => -(r1 * r2 * (1.0 + cos_angle)).sqrt(),
-    };
-    let same_direction = 1.0 - cos_angle < 1e-14;
-    if !a.is_finite() || a.abs() < 1e-9 * (r1 + r2) || same_direction {
-        return None;
-    }
-
-    let y = |z: f64| r1 + r2 + a * (z * stumpff_s(z) - 1.0) / stumpff_c(z).sqrt();
-    // Flight time at `z`, less the time asked for. Increases with `z`. `None` where `y` is
-    // negative, which lies below every solution.
-    let excess = |z: f64| {
-        let y = y(z);
-        (y >= 0.0).then(|| {
-            crate::math::powf(y / stumpff_c(z), 1.5) * stumpff_s(z) + a * y.sqrt()
-                - mu.sqrt() * time_of_flight
-        })
-    };
+    let chord = Chord::new(mu, from, to, time_of_flight, way)?;
+    // Increases with `z`. Negative `y` lies below every solution.
+    let excess = |z: f64| chord.time(z).map(|time| time - mu.sqrt() * time_of_flight);
 
     // One revolution ends at z = 4 pi^2, where the flight time diverges.
     let mut high = 4.0 * std::f64::consts::PI * std::f64::consts::PI * (1.0 - 1e-9);
@@ -96,18 +140,78 @@ pub fn solve(
             _ => low = mid,
         }
     }
-    let z = 0.5 * (low + high);
-    let y = y(z);
-    if y.is_nan() || y <= 0.0 {
+    chord.velocities(0.5 * (low + high), from, to)
+}
+
+/// An upper bound on the whole revolutions a transfer of `time_of_flight` seconds can make.
+/// No ellipse through both positions has a shorter period than the minimum-energy one.
+pub fn most_revolutions(mu: f64, from: DVec3, to: DVec3, time_of_flight: f64) -> u32 {
+    let semi_perimeter = 0.5 * (from.length() + to.length() + (to - from).length());
+    let smallest = 0.5 * semi_perimeter;
+    let period = std::f64::consts::TAU * (smallest * smallest * smallest / mu).sqrt();
+    let revolutions = time_of_flight / period;
+    if revolutions.is_finite() && revolutions > 0.0 { revolutions as u32 } else { 0 }
+}
+
+/// [`solve`] for a transfer that passes `to` `revolutions` times before arriving there.
+/// `revolutions` is at least 1.
+///
+/// `None` also when the time is too short for that many revolutions.
+pub fn solve_revolutions(
+    mu: f64,
+    from: DVec3,
+    to: DVec3,
+    time_of_flight: f64,
+    way: Way,
+    revolutions: u32,
+    branch: Branch,
+) -> Option<(DVec3, DVec3)> {
+    let chord = Chord::new(mu, from, to, time_of_flight, way)?;
+    if revolutions == 0 || revolutions > most_revolutions(mu, from, to, time_of_flight) {
+        return None;
+    }
+    let wanted = mu.sqrt() * time_of_flight;
+    // In theory `y` is never negative for positive `z`. Rounding can make it so when the
+    // positions nearly coincide.
+    let time = |z: f64| chord.time(z).unwrap_or(f64::INFINITY);
+
+    let n = revolutions as f64;
+    let (start, end) = (
+        (std::f64::consts::TAU * n).powi(2),
+        (std::f64::consts::TAU * (n + 1.0)).powi(2),
+    );
+    let margin = (end - start) * 1e-9;
+    let (mut low, mut high) = (start + margin, end - margin);
+    // Ternary search for the shortest flight time, which has one minimum on the interval.
+    for _ in 0..100 {
+        let third = (high - low) / 3.0;
+        let (left, right) = (low + third, high - third);
+        if time(left) < time(right) {
+            high = right;
+        } else {
+            low = left;
+        }
+    }
+    let shortest = 0.5 * (low + high);
+    if !(time(shortest) <= wanted) {
         return None;
     }
 
-    let f = 1.0 - y / r1;
-    let g = a * (y / mu).sqrt();
-    let g_dot = 1.0 - y / r2;
-    let departure = (to - f * from) / g;
-    let arrival = (g_dot * to - from) / g;
-    (departure.is_finite() && arrival.is_finite()).then_some((departure, arrival))
+    // The time falls from `start` to `shortest` and rises from there to `end`.
+    let (mut falling, mut rising) = match branch {
+        Branch::Low => (start + margin, shortest),
+        Branch::High => (end - margin, shortest),
+    };
+    // `falling` holds the end where the time is above `wanted`.
+    for _ in 0..64 {
+        let mid = 0.5 * (falling + rising);
+        if time(mid) > wanted {
+            falling = mid;
+        } else {
+            rising = mid;
+        }
+    }
+    chord.velocities(0.5 * (falling + rising), from, to)
 }
 
 #[cfg(test)]
@@ -169,6 +273,54 @@ mod tests {
             assert!((arriving - v2).length() < v2.length() * 1e-8,
                 "{name}: arrival velocity off by {} m/s", (arriving - v2).length());
         }
+    }
+
+    /// Each solution arrives on time, and its period puts the count of revolutions where
+    /// it was asked for.
+    #[test]
+    fn a_transfer_of_several_revolutions_arrives_on_time() {
+        let (from, to) = (DVec3::new(7.0e6, 1.0e6, 2.0e5), DVec3::new(-2.0e7, 3.0e7, 4.0e6));
+        let time = 400_000.0;
+        let mut found = Vec::new();
+        for way in [Way::Short, Way::Long] {
+            for revolutions in 1..=3 {
+                for branch in [Branch::Low, Branch::High] {
+                    let name = format!("{way:?} {revolutions} {branch:?}");
+                    let (v1, v2) = solve_revolutions(MU, from, to, time, way, revolutions, branch)
+                        .unwrap_or_else(|| panic!("{name}"));
+                    let (arrived, arriving) = coast(from, v1, time);
+                    assert!((arrived - to).length() < to.length() * 1e-7,
+                        "{name}: missed by {} m", (arrived - to).length());
+                    assert!((arriving - v2).length() < v2.length() * 1e-7,
+                        "{name}: arrival velocity off by {} m/s", (arriving - v2).length());
+                    let a = state::from_state(MU, from, v1).unwrap().semi_major_axis;
+                    let periods = time / (std::f64::consts::TAU * (a * a * a / MU).sqrt());
+                    assert!(periods > revolutions as f64 && periods < revolutions as f64 + 1.0,
+                        "{name}: {periods} periods");
+                    found.push(v1);
+                }
+            }
+        }
+        for (i, a) in found.iter().enumerate() {
+            for b in &found[i + 1..] {
+                assert!((*a - *b).length() > 1.0, "two solutions are the same orbit");
+            }
+        }
+    }
+
+    #[test]
+    fn too_short_a_time_has_no_transfer_of_several_revolutions() {
+        let (from, to) = (DVec3::new(7.0e6, 1.0e6, 2.0e5), DVec3::new(-2.0e7, 3.0e7, 4.0e6));
+        // One revolution of the smallest ellipse through both points takes about 14 hours.
+        assert_eq!(most_revolutions(MU, from, to, 20_000.0), 0);
+        for branch in [Branch::Low, Branch::High] {
+            assert!(solve_revolutions(MU, from, to, 20_000.0, Way::Short, 1, branch).is_none());
+            assert!(solve_revolutions(MU, from, to, 400_000.0, Way::Short, 0, branch).is_none());
+            assert!(solve_revolutions(MU, from, to, 400_000.0, Way::Short, 40, branch).is_none());
+        }
+        // Between the bound and the real minimum for one revolution, which is longer.
+        let bound = (1..).map(|k| k as f64 * 1_000.0).find(|&t| most_revolutions(MU, from, to, t) == 1).unwrap();
+        assert!(solve_revolutions(MU, from, to, bound, Way::Short, 1, Branch::Low).is_none());
     }
 
     /// The two ways are different orbits between the same points, in opposite directions.

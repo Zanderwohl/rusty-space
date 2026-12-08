@@ -451,7 +451,7 @@ fn a_planned_transfer_reaches_lunas_sphere() {
         &system, track, &target,
         (seconds(0.0), seconds(5_400.0)),
         (TimeDelta::from_days(2.0), TimeDelta::from_days(5.0)),
-        12,
+        (12, 12),
     ).expect("the grid has a transfer");
     assert!(best.departure_delta_v.length() < 4_500.0,
         "best departure costs {} m/s", best.departure_delta_v.length());
@@ -497,6 +497,42 @@ fn a_planned_rendezvous_docks() {
     assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
     assert_eq!(compiled.tracks[&SHIP].keyframes.last().unwrap().kind, KeyframeKind::Dock);
     assert_eq!(compiled.tracks[&station].mass_at(arrive + TimeDelta::from_seconds(2.0)), Some(51_000.0));
+}
+
+/// With two to five orbits to spend, the cheapest way to a station ahead in a higher orbit
+/// waits in the transfer orbit. The flight stays clear of Earth and still docks.
+#[test]
+fn a_planned_rendezvous_can_wait_several_revolutions() {
+    let system = system();
+    let station = PROBE;
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        event(2, station, seconds(0.0), EventKind::Deploy {
+            name: "Station".into(),
+            mass_kg: 50_000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements { true_anomaly_deg: 140.0, ..OrbitElements::circular(7.2e6, 3.0) },
+        }),
+    ]);
+    let parked = compile(&system, &log, &Options::default());
+    let target = TrackPath { system: &system, track: &parked.tracks[&station] };
+    let transfer = plan::cheapest(
+        &system, &parked.tracks[&SHIP], &target,
+        (seconds(600.0), seconds(6_000.0)),
+        (TimeDelta::from_seconds(10_000.0), TimeDelta::from_seconds(30_000.0)),
+        (16, 64),
+    ).unwrap();
+    let (depart, arrive) = (transfer.depart, transfer.arrive);
+    assert!(transfer.revolutions >= 1, "{} revolutions", transfer.revolutions);
+    // The 3 degree plane change alone costs about 400 m/s.
+    assert!(transfer.total_delta_v() < 800.0, "{} m/s", transfer.total_delta_v());
+
+    log.insert(event(3, SHIP, depart, transfer.departure_impulse()));
+    log.insert(event(4, SHIP, arrive, transfer.arrival_impulse()));
+    log.insert(event(5, SHIP, arrive + TimeDelta::from_seconds(1.0), EventKind::Dock { target: station }));
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    assert_eq!(compiled.tracks[&SHIP].keyframes.last().unwrap().kind, KeyframeKind::Dock);
 }
 
 #[test]

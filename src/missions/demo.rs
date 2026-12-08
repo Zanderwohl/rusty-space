@@ -99,7 +99,7 @@ fn lunar_orbit_insertion(
             &target,
             (start + TimeDelta::from_seconds(600.0), start + TimeDelta::from_seconds(6_000.0)),
             (TimeDelta::from_days(2.5), TimeDelta::from_days(5.0)),
-            24,
+            (24, 24),
         )
     });
     let Some(transfer) = transfer else {

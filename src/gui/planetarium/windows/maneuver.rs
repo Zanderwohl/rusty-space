@@ -373,8 +373,10 @@ fn plan_node(
                 track,
                 &BodyPath::new(system, target),
                 (from, from + TimeDelta::from_seconds(window)),
-                (TimeDelta::from_seconds(0.5 * hohmann), TimeDelta::from_seconds(1.5 * hohmann)),
-                32,
+                // The transfer ellipse's period is twice `hohmann`, so the long end leaves
+                // room for three more laps of it.
+                (TimeDelta::from_seconds(0.5 * hohmann), TimeDelta::from_seconds(7.5 * hohmann)),
+                TRANSFER_SEARCH_STEPS,
             )?;
             Some(new_impulse(
                 missions,
@@ -386,6 +388,11 @@ fn plan_node(
         }
     }
 }
+
+/// Departure times and flight times the Transfer operation tries. The flight times cover
+/// seven times the range the departures do, at about the same spacing in seconds when the
+/// craft's period is near the Hohmann time.
+const TRANSFER_SEARCH_STEPS: (usize, usize) = (32, 192);
 
 /// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
 enum Action {

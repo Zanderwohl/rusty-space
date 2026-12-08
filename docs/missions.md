@@ -215,6 +215,11 @@ adding one of each per frame.
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
   circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
   transfer to another body about the same primary (`em_mission::plan::cheapest`). The
+  transfer search tries departures over one period of the craft's orbit and flight times
+  from 0.5 to 7.5 times the Hohmann time. For each pair it takes the cheapest of both ways
+  round and every count of whole revolutions the time allows, up to 8, so a transfer may
+  wait in its orbit for a target that is badly placed now. A transfer that passes below the
+  primary's surface is left out. The
   planner reads the state after any event already at the instant it picks, and looks for an
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface. A target on the near side of the burn point,
@@ -297,7 +302,6 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
-| Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
 | Long low-thrust burns | A burn is refused when 20,000 steps cannot cover it at a usable step: about two days in low Earth orbit. |
 | Collisions between craft | See below. |

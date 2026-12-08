@@ -3,7 +3,7 @@
 //! A plan is a suggestion. It becomes part of a mission only when its impulse is inserted
 //! into the log as an [`EventKind::Impulse`].
 
-use em_foundations::kepler::lambert::{self, Way};
+use em_foundations::kepler::lambert::{self, Branch, Way};
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::Traveler;
 use em_sim::propagate;
@@ -22,7 +22,12 @@ pub struct Transfer {
     /// The craft's velocity relative to the target on arrival. Its negative is the impulse
     /// that matches velocities: a rendezvous burn, or the excess a capture has to remove.
     pub arrival_velocity: DVec3,
+    /// How many times the craft passes the arrival point before it arrives there.
+    pub revolutions: u32,
 }
+
+/// A transfer never waits more revolutions than this.
+pub const MAX_REVOLUTIONS: u32 = 8;
 
 impl Transfer {
     /// Both impulses together, meters a second.
@@ -47,8 +52,9 @@ impl Transfer {
     }
 }
 
-/// The cheaper of the two single-revolution transfers from `track` at `depart` to where
-/// `target` is at `arrive`.
+/// The cheapest transfer from `track` at `depart` to where `target` is at `arrive`, over
+/// both ways round and every count of whole revolutions the time allows, up to
+/// [`MAX_REVOLUTIONS`]. A transfer that passes below the primary's surface is left out.
 ///
 /// The transfer is a conic about the craft's primary at `depart`, so the target has to be
 /// reachable inside that sphere: a moon from planetary orbit, a planet from solar orbit, or
@@ -63,6 +69,7 @@ pub fn transfer(
     let leg = track.leg_at(depart)?;
     let primary = system.index_of(leg.primary)?;
     let mu = system.gravitational_constant() * system.mass(primary);
+    let surface = system.radius(primary);
     let (position, velocity) = leg.local_state_at(depart)?;
 
     let (primary_position, primary_velocity) = propagate::state_at(system, primary, arrive)?;
@@ -71,29 +78,73 @@ pub fn transfer(
     let target_velocity = target_velocity - primary_velocity;
 
     let flight = (arrive - depart).to_seconds();
-    [Way::Short, Way::Long]
-        .into_iter()
-        .filter_map(|way| lambert::solve(mu, position, target_position, flight, way))
-        .map(|(departure, arrival)| Transfer {
-            depart,
-            arrive,
-            departure_delta_v: departure - velocity,
-            arrival_velocity: arrival - target_velocity,
-        })
-        .min_by(|a, b| a.total_delta_v().total_cmp(&b.total_delta_v()))
+    let most = lambert::most_revolutions(mu, position, target_position, flight).min(MAX_REVOLUTIONS);
+    let angle = position.angle_between(target_position);
+    let mut best: Option<Transfer> = None;
+    for way in [Way::Short, Way::Long] {
+        let swept = match way {
+            Way::Short => angle,
+            Way::Long => std::f64::consts::TAU - angle,
+        };
+        let direct = lambert::solve(mu, position, target_position, flight, way).map(|found| (0, found));
+        let waiting = (1..=most).flat_map(|revolutions| {
+            [Branch::Low, Branch::High].into_iter().filter_map(move |branch| {
+                let found =
+                    lambert::solve_revolutions(mu, position, target_position, flight, way, revolutions, branch)?;
+                Some((revolutions, found))
+            })
+        });
+        for (revolutions, (departure, arrival)) in direct.into_iter().chain(waiting) {
+            let swept = swept + std::f64::consts::TAU * revolutions as f64;
+            if lowest_radius(mu, position, departure, target_position, swept) < surface {
+                continue;
+            }
+            let transfer = Transfer {
+                depart,
+                arrive,
+                departure_delta_v: departure - velocity,
+                arrival_velocity: arrival - target_velocity,
+                revolutions,
+            };
+            if best.is_none_or(|best| transfer.total_delta_v() < best.total_delta_v()) {
+                best = Some(transfer);
+            }
+        }
+    }
+    best
+}
+
+/// The least distance from the primary on a conic arc that leaves `position` at `velocity`,
+/// sweeps `swept` radians of true anomaly and ends at `end`.
+fn lowest_radius(mu: f64, position: DVec3, velocity: DVec3, end: DVec3, swept: f64) -> f64 {
+    let radius = position.length();
+    let ends = radius.min(end.length());
+    let eccentricity_vector =
+        ((velocity.length_squared() - mu / radius) * position - position.dot(velocity) * velocity) / mu;
+    let eccentricity = eccentricity_vector.length();
+    // A circle has no periapsis to pass.
+    if eccentricity < 1e-12 {
+        return ends;
+    }
+    let periapsis = position.cross(velocity).length_squared() / (mu * (1.0 + eccentricity));
+    let cos_anomaly = (eccentricity_vector.dot(position) / (eccentricity * radius)).clamp(-1.0, 1.0);
+    // In (-pi, pi]: negative while the craft is falling toward periapsis.
+    let anomaly = cos_anomaly.acos().copysign(position.dot(velocity));
+    let to_periapsis = if anomaly < 0.0 { -anomaly } else { std::f64::consts::TAU - anomaly };
+    if swept > to_periapsis { periapsis } else { ends }
 }
 
 /// The cheapest transfer over a grid of departure times and flight times.
 ///
-/// The grid is the data of a porkchop plot; this returns its minimum. `steps` samples each
-/// axis, ends included.
+/// The grid is the data of a porkchop plot; this returns its minimum. `steps` counts the
+/// departure times and the flight times sampled, ends included.
 pub fn cheapest(
     system: &System,
     track: &Track,
     target: &dyn Traveler,
     departures: (Instant, Instant),
     flight_times: (TimeDelta, TimeDelta),
-    steps: usize,
+    steps: (usize, usize),
 ) -> Option<Transfer> {
     grid(system, track, target, departures, flight_times, steps)
         .into_iter()
@@ -109,15 +160,15 @@ pub fn grid(
     target: &dyn Traveler,
     departures: (Instant, Instant),
     flight_times: (TimeDelta, TimeDelta),
-    steps: usize,
+    steps: (usize, usize),
 ) -> Vec<Option<Transfer>> {
-    let steps = steps.max(2);
-    let fraction = |i: usize| i as f64 / (steps - 1) as f64;
-    let mut cells = Vec::with_capacity(steps * steps);
-    for i in 0..steps {
-        let depart = departures.0 + (departures.1 - departures.0) * fraction(i);
-        for j in 0..steps {
-            let flight = flight_times.0 + (flight_times.1 - flight_times.0) * fraction(j);
+    let steps = (steps.0.max(2), steps.1.max(2));
+    let fraction = |i: usize, of: usize| i as f64 / (of - 1) as f64;
+    let mut cells = Vec::with_capacity(steps.0 * steps.1);
+    for i in 0..steps.0 {
+        let depart = departures.0 + (departures.1 - departures.0) * fraction(i, steps.0);
+        for j in 0..steps.1 {
+            let flight = flight_times.0 + (flight_times.1 - flight_times.0) * fraction(j, steps.1);
             cells.push(transfer(system, track, depart, target, depart + flight));
         }
     }
