@@ -5,6 +5,7 @@
 //! changes, so the path after the node follows the edit.
 
 use bevy::math::{DMat3, DVec3};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
@@ -93,6 +94,10 @@ pub struct ManeuverPanel {
     loaded: Option<EventId>,
     /// The last change to the selected impulse's settings had no solution.
     no_solution: bool,
+    /// The craft the settings are for.
+    craft: Option<CraftId>,
+    /// The Drafts of the other craft, each as it was left.
+    set_aside: HashMap<CraftId, ManeuverPanel>,
 }
 
 impl Default for ManeuverPanel {
@@ -118,7 +123,29 @@ impl Default for ManeuverPanel {
             draft_node: None,
             loaded: None,
             no_solution: false,
+            craft: None,
+            set_aside: HashMap::new(),
         }
+    }
+}
+
+impl ManeuverPanel {
+    /// Turn to `craft`, with the Draft it was left with or a fresh one. `has_track` says
+    /// which craft still exist.
+    fn show_craft(&mut self, craft: CraftId, has_track: impl Fn(&CraftId) -> bool) {
+        if self.craft == Some(craft) {
+            return;
+        }
+        let mut set_aside = std::mem::take(&mut self.set_aside);
+        let mut left = std::mem::replace(self, set_aside.remove(&craft).unwrap_or_default());
+        // With an impulse selected the settings are that impulse's, and the Draft is gone.
+        if let (Some(id), None) = (left.craft, left.loaded) {
+            (left.picking, left.draft_node) = (false, None);
+            set_aside.insert(id, left);
+        }
+        set_aside.retain(|id, _| has_track(id));
+        self.craft = Some(craft);
+        self.set_aside = set_aside;
     }
 }
 
@@ -484,6 +511,7 @@ pub fn maneuver_window(
     };
     let now = sim_time.time;
     let selected = impulse.map(|draft| draft.id);
+    panel.show_craft(craft, |id| missions.tracks().contains_key(id));
     if panel.loaded != selected {
         match impulse {
             Some(event) => panel.load(event),
@@ -709,5 +737,29 @@ mod tests {
         recompile(&mut system, &mut missions);
         let off = normal(&missions, ship, after).angle_between(normal(&missions, station, after));
         assert!(off.to_degrees() < 1e-6, "{}", off.to_degrees());
+    }
+
+    #[test]
+    fn each_craft_has_its_own_draft() {
+        let (first, second) = (CraftId::new(), CraftId::new());
+        let exists = |_: &CraftId| true;
+        let mut panel = ManeuverPanel::default();
+        panel.show_craft(first, exists);
+        panel.operation = Operation::ChangeApoapsis;
+        panel.altitude_km = 900.0;
+        panel.name = Some("Raise".into());
+
+        panel.show_craft(second, exists);
+        assert!(panel.operation == Operation::Custom);
+        assert_eq!(panel.custom_delta_v, DVec3::ZERO);
+        assert_eq!((panel.altitude_km, panel.name.as_deref()), (500.0, None));
+
+        panel.show_craft(first, exists);
+        assert!(panel.operation == Operation::ChangeApoapsis);
+        assert_eq!((panel.altitude_km, panel.name.as_deref()), (900.0, Some("Raise")));
+
+        // A craft that is gone leaves no Draft behind.
+        panel.show_craft(second, |id| *id != first);
+        assert!(panel.set_aside.is_empty());
     }
 }

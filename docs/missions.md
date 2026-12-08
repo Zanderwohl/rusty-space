@@ -219,7 +219,9 @@ adding one of each per frame.
   egui windows, so a window over the node takes the pointer.
 - **Window.** With a craft selected, the Maneuver window lists "Draft" and then the craft's
   impulses. The Draft is a node being planned: it is in no log and no track until "Save"
-  adds it, after which the window starts a fresh Draft. "Clear" resets the Draft. With an
+  adds it, after which the window starts a fresh Draft. "Clear" resets the Draft. Each
+  craft has its own Draft and planner settings, kept for the session while another craft
+  is selected; a craft with none starts at Custom with no change of velocity. With an
   impulse selected, edits go to the tracks as they are made, "Save" finishes them and
   returns to the Draft, and "Delete" removes the impulse. Choosing another row keeps the
   edits to the one left. The planner code is `windows/maneuver/planner.rs`.
