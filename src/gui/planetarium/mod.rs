@@ -23,6 +23,7 @@ mod windows;
 mod timeline;
 pub use timeline::PointerOverStrip;
 mod input;
+mod undo;
 mod focused_body;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,6 +54,7 @@ impl Plugin for PlanetariumUI {
             .init_resource::<FlightPlans>()
             .init_resource::<Missions>()
             .init_resource::<MissionView>()
+            .init_resource::<undo::Undo>()
             .init_resource::<TrackHover>()
             .init_resource::<missions::SelectedKeyframe>()
             .init_resource::<missions::TrackMenu>()
@@ -102,6 +104,9 @@ impl Plugin for PlanetariumUI {
                 presentation::adjust_lights,
                 input::handle_go_to_shortcut,
                 input::handle_revolve_frame_shortcut,
+                (undo::record_mission_edits, undo::undo_shortcuts)
+                    .chain()
+                    .before(missions::recompile_missions),
                 world::advance_simulation,
                 world::sync_body_entities.after(world::advance_simulation),
                 world::calculate_trajectories,
@@ -254,6 +259,7 @@ impl Plugin for PlanetariumUI {
                 presentation::cleanup_celestial_markers,
                 hide_settings_window_on_planetarium_exit,
                 cleanup_planetarium,
+                undo::clear_undo,
                 presentation::clear_local_starfield,
                 windows::right_panels::despawn_right_drawer,
                 timeline::despawn_strip,

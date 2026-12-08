@@ -88,6 +88,22 @@ impl Missions {
         self.log = log;
     }
 
+    /// Put back a log that undo or redo kept. A player's change, so it counts as unsaved.
+    pub fn restore_log(&mut self, log: MissionLog) {
+        self.replace_log(log);
+        self.changed_by_player();
+    }
+
+    /// Changes whenever the log or the draft's existence does.
+    pub fn log_revision(&self) -> u64 {
+        self.log_revision
+    }
+
+    /// Changes whenever a player changes the log.
+    pub fn authored(&self) -> u64 {
+        self.authored
+    }
+
     /// What a save stores: the log with the draft applied. Empty while the log is still
     /// the demo, whose ids are minted on each machine and would double up in a merge.
     pub fn log_to_save(&self) -> MissionLog {

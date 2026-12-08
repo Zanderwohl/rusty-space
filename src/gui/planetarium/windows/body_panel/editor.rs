@@ -25,6 +25,7 @@ use em_sim::system::System;
 use crate::body::universe::Universe;
 use crate::gui::menu::escape::UnsavedChanges;
 use crate::gui::planetarium::FocusedBodyState;
+use crate::gui::planetarium::undo::{body_def, Undo};
 use crate::gui::settings::{Settings, UiTheme};
 use crate::sim::world::SimSystem;
 use crate::sim::{BodySelection, CalculateTrajectory};
@@ -106,6 +107,7 @@ pub fn editor_window(
     mut system: ResMut<SimSystem>,
     mut calc: MessageWriter<CalculateTrajectory>,
     mut unsaved: ResMut<UnsavedChanges>,
+    mut undo: ResMut<Undo>,
 ) {
     if !settings.windows.body_edit {
         return;
@@ -118,6 +120,9 @@ pub fn editor_window(
     }
 
     let mut dirty = Dirty::default();
+    let active = ctx.dragged_id().or_else(|| ctx.memory(|memory| memory.focused()));
+    undo.end_gesture_unless(active);
+    let mut before = None;
 
     egui::Window::new("Editor")
         .default_width(340.0)
@@ -140,6 +145,10 @@ pub fn editor_window(
             breadcrumb(ui, &system.0, index, &mut focused);
             ui.separator();
 
+            // A craft's values come from its mission events, which have their own undo.
+            if !em_mission::install::is_craft(&system.0, index) {
+                before = Some((index, body_def(&system.0, index)));
+            }
             identity_section(ui, &mut system.0, &mut universe, index, &mut dirty);
             physical_section(ui, &mut system.0, index, &mut dirty);
             motion_section(ui, &mut system.0, index, &mut dirty);
@@ -148,6 +157,9 @@ pub fn editor_window(
 
     if dirty.any() {
         unsaved.0 = true;
+        if let Some((index, before)) = before {
+            undo.record_body(before, body_def(&system.0, index), active);
+        }
     }
     if dirty.needs_trajectories() {
         let selection = if dirty.system {

@@ -259,6 +259,30 @@ that finishes the draft drops it. Cancel drops the draft and leaves the log as i
 Changing the body keeps the altitudes. Clicking a Deploy mark, or Edit in its menu or in the
 Event window, opens it again. Deleting a deploy removes the craft's other events with it.
 
+### Undo
+
+Cmd-Z or Ctrl-Z undoes the last edit. Shift-Cmd-Z, Cmd-Y and their Ctrl forms redo it. A
+focused text field keeps these keys for its own undo. The code is
+`src/gui/planetarium/undo.rs`.
+
+The history covers two kinds of edit:
+
+- **Mission log.** Each change to the log is one edit: a committed draft, an inserted event,
+  a deleted event. The entry holds the whole log before and after. An open draft is committed
+  before the step is taken, so undo takes it back and redo returns it. A deploy that does not
+  apply cannot be committed, so it is canceled instead.
+- **Bodies.** Each change made in the Editor window is one edit holding the body before and
+  after: its info, motive, rotation and appearance. All the changes from one drag, or from one
+  stay in a text field, are a single edit. Craft are excluded, because their values come from
+  mission events.
+
+The history keeps the newest 100 edits in a ring buffer, lasts for the session and is not
+saved. Leaving the universe clears it. Undoing a mission edit restores a log in which the
+edit's removed ids are not removed, which breaks the grow-only rule within one session. This
+has to be revisited before logs are exchanged between players.
+
+The app has no way to add or delete a body yet. When it does, those need their own entries.
+
 ## Not built
 
 | Piece | Notes |
@@ -267,7 +291,6 @@ Event window, opens it again. Deleting a deploy removes the craft's other events
 | Maneuver editor, the rest | Finite burns, separation and docking have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
-| Undo | Deleting a deploy removes a craft's whole mission and cannot be taken back. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
 | Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
