@@ -82,7 +82,7 @@ fn migrate_file(source_path: &PathBuf) -> Result<PathBuf, String> {
     let new_path = source_path.with_extension("em");
 
     // Save as .em
-    save_sqlite::save_to_em(&new_path, &universe_file.contents)
+    save_sqlite::save_to_em_with_missions(&new_path, &universe_file.contents, &universe_file.missions)
         .map_err(|e| format!("{:?}", e))?;
 
     Ok(new_path)

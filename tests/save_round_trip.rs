@@ -266,3 +266,70 @@ fn a_round_tripped_system_propagates_to_the_same_places() {
         );
     }
 }
+
+/// Every machine compiles tracks from the log, so a saved event has to come back bit for
+/// bit, and a removed id has to stay removed.
+#[test]
+fn the_mission_log_round_trips() {
+    use em_foundations::time::TimeDelta;
+    use em_mission::{
+        AuthorId, BurnFrame, CraftId, Event, EventId, EventKind, MissionLog, OrbitElements,
+    };
+    use bevy::math::DVec3;
+
+    let (ship, probe) = (CraftId::new(), CraftId::new());
+    let author = AuthorId::new();
+    // Values a shortest-digits parse is known to get one bit wrong.
+    let awkward = DVec3::new(0.1 + 0.2, 1.0 / 3.0, -2.2250738585072014e-308);
+    let kinds = [
+        EventKind::Deploy {
+            name: "Ship \"one\"".into(),
+            mass_kg: 8_000.3,
+            primary: "Earth".into(),
+            orbit: OrbitElements { eccentricity: 0.1 + 0.2, ..OrbitElements::circular(6.771e6, 51.6) },
+        },
+        EventKind::Impulse { delta_v: awkward, frame: BurnFrame::Orbital, exhaust_velocity_m_s: None },
+        EventKind::Impulse { delta_v: awkward, frame: BurnFrame::Inertial, exhaust_velocity_m_s: Some(3_140.7) },
+        EventKind::Burn {
+            direction: awkward,
+            frame: BurnFrame::Orbital,
+            thrust_n: 451.0,
+            exhaust_velocity_m_s: 3_050.0,
+            duration: TimeDelta::from_seconds(1.0 / 3.0),
+        },
+        EventKind::Separate {
+            child: probe,
+            name: "Probe".into(),
+            mass_kg: 500.0,
+            delta_v: awkward,
+            frame: BurnFrame::Orbital,
+        },
+        EventKind::Dock { target: ship },
+        EventKind::End,
+    ];
+    let mut log = MissionLog::new();
+    for (index, kind) in kinds.into_iter().enumerate() {
+        let time = Instant::J2000 + TimeDelta::from_seconds(index as f64 * 1_000.1);
+        assert!(log.insert(Event { id: EventId::new(), author, craft: ship, time, kind }));
+    }
+    let gone = log.events().next().unwrap().id;
+    log.remove(gone);
+    // Removed before it ever arrived.
+    log.remove(EventId::new());
+
+    let scratch = ScratchFile::new("missions");
+    let contents = em_sim::presets::soi_test();
+    save_sqlite::save_to_em_with_missions(&scratch.to_path_buf(), &contents, &log).expect("save");
+    let loaded = save_sqlite::load_missions_from_em(&scratch.to_path_buf()).expect("load");
+    assert_eq!(loaded, log);
+    assert_eq!(loaded.len(), 6);
+    assert_eq!(loaded.removed().count(), 2);
+}
+
+/// A save from before the log was stored loads with an empty one.
+#[test]
+fn a_save_without_a_mission_log_loads_an_empty_one() {
+    let bundled = ScratchFile::bundled_solar_system("no-missions");
+    let log = save_sqlite::load_missions_from_em(&bundled.to_path_buf()).expect("load");
+    assert!(log.is_empty() && log.removed().next().is_none());
+}

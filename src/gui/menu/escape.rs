@@ -6,6 +6,7 @@ use bevy_egui::EguiContexts;
 use bevy::input_focus::AutoFocus;
 use bevy::text::{EditableText, TextCursorStyle};
 
+use crate::missions::Missions;
 use crate::sim::world::SimSystem;
 use crate::body::universe::save::{
     SaveFormat, UniverseFile, UniverseFileTime, UniversePhysics, ViewSettings,
@@ -96,6 +97,7 @@ pub fn reconstruct_universe_file(
     physics: &UniversePhysics,
     view_settings: &ViewSettings,
     system: &em_sim::system::System,
+    missions: &em_mission::MissionLog,
     path: Option<PathBuf>,
 ) -> UniverseFile {
     let time = UniverseFileTime {
@@ -112,7 +114,7 @@ pub fn reconstruct_universe_file(
         }
         _ => true,
     });
-    UniverseFile { file: path, contents }
+    UniverseFile { file: path, contents, missions: missions.clone() }
 }
 
 pub fn perform_save(
@@ -121,8 +123,11 @@ pub fn perform_save(
     view_settings: &ViewSettings,
     universe: &mut Universe,
     system: &em_sim::system::System,
+    missions: &mut Missions,
     path: PathBuf,
 ) -> Result<(), String> {
+    // A node still being edited is part of what the player sees.
+    missions.commit_draft();
     eprintln!("Saving {} bodies to {:?}", system.len(), path);
     eprintln!("  Time: {} Julian days (J2000 seconds: {})", 
         sim_time.time.to_julian_day(), 
@@ -133,6 +138,7 @@ pub fn perform_save(
         physics,
         view_settings,
         system,
+        missions.log(),
         Some(path.clone()),
     );
 
@@ -188,9 +194,15 @@ pub fn handle_escape_key(
 
 pub fn track_unsaved_changes(
     sim_time: Res<SimTime>,
+    missions: Res<Missions>,
+    mut authored: Local<u64>,
     mut unsaved: ResMut<UnsavedChanges>,
 ) {
     if sim_time.is_changed() && sim_time.playing {
+        unsaved.0 = true;
+    }
+    if *authored != missions.authored() {
+        *authored = missions.authored();
         unsaved.0 = true;
     }
 }
@@ -270,6 +282,7 @@ pub fn handle_main_menu_buttons(
     physics: Res<UniversePhysics>,
     view_settings: Res<ViewSettings>,
     system: Res<SimSystem>,
+    mut missions: ResMut<Missions>,
 ) {
     for (interaction, action) in &interaction_query {
         if *interaction != Interaction::Pressed {
@@ -297,6 +310,7 @@ pub fn handle_main_menu_buttons(
                             &view_settings,
                             &mut universe,
                             &system.0,
+                            &mut missions,
                             path,
                         ).is_ok() {
                             unsaved.0 = false;
@@ -361,6 +375,7 @@ pub fn handle_save_nag_buttons(
     physics: Res<UniversePhysics>,
     view_settings: Res<ViewSettings>,
     system: Res<SimSystem>,
+    mut missions: ResMut<Missions>,
 ) {
     for (interaction, action) in &interaction_query {
         if *interaction != Interaction::Pressed {
@@ -381,6 +396,7 @@ pub fn handle_save_nag_buttons(
                             &view_settings,
                             &mut universe,
                             &system.0,
+                            &mut missions,
                             path,
                         ).is_ok() {
                             unsaved.0 = false;
@@ -478,6 +494,7 @@ pub fn handle_naming_buttons(
     view_settings: Res<ViewSettings>,
     system: Res<SimSystem>,
     mut universe: ResMut<Universe>,
+    mut missions: ResMut<Missions>,
 ) {
     for (interaction, action) in &interaction_query {
         if *interaction != Interaction::Pressed {
@@ -511,6 +528,7 @@ pub fn handle_naming_buttons(
                         &view_settings,
                         &mut universe,
                         &system.0,
+                        &mut missions,
                         path.clone(),
                     ) {
                         Ok(()) => {
@@ -585,6 +603,7 @@ pub fn handle_confirm_overwrite_buttons(
     view_settings: Res<ViewSettings>,
     system: Res<SimSystem>,
     mut universe: ResMut<Universe>,
+    mut missions: ResMut<Missions>,
 ) {
     for (interaction, action) in &interaction_query {
         if *interaction != Interaction::Pressed {
@@ -600,6 +619,7 @@ pub fn handle_confirm_overwrite_buttons(
                     &view_settings,
                     &mut universe,
                     &system.0,
+                    &mut missions,
                     path.clone(),
                 ) {
                     Ok(()) => {

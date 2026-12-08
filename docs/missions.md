@@ -8,8 +8,8 @@ instant, add a mission in the past, and see what it changes.
 **Status: partly built.** The engine-free layers are `em_sim::flight` and `crates/em-mission`,
 with a Lambert solver in `em_foundations::kepler::lambert`. The app compiles a log held in
 `missions::Missions` and draws the tracks and a timeline strip, and has a maneuver editor for
-impulses. The log starts as the hard-coded one in `src/missions/demo.rs`: there is no persistence
-and no exchange between players.
+impulses. The log is saved in the `.em` file. A file with no log gets the hard-coded one in
+`src/missions/demo.rs`. There is no exchange between players.
 
 ## Model
 
@@ -165,13 +165,20 @@ adding one of each per frame.
 | `Enter` | Finish the edit. |
 | `Delete` | Remove the impulse. |
 
+**Persistence.** Migration 9 adds two tables to the `.em` SQLite file. `mission_events`
+holds one row an event: its id and the `em_mission::Event` as JSON. `mission_removed` holds
+the removed ids, which a later merge with another copy needs. The app's `serde_json` has
+`float_roundtrip` on, so a saved event reads back bit for bit. Tracks and craft bodies are
+derived and are not saved. Saving finishes a node that is being edited. A mission edit sets
+the unsaved-changes prompt. A loaded file with any event or removed id keeps its own log and
+does not get the demo. The TOML format does not store the log.
+
 ## Not built
 
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
 | Maneuver editor, the rest | Finite burns, separation, docking and deploy have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
-| Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |

@@ -59,6 +59,15 @@ impl MissionLog {
         self.events.get(&id)
     }
 
+    /// In id order.
+    pub fn events(&self) -> impl Iterator<Item = &Event> {
+        self.events.values()
+    }
+
+    pub fn removed(&self) -> impl Iterator<Item = EventId> {
+        self.removed.iter().copied()
+    }
+
     pub fn len(&self) -> usize {
         self.events.len()
     }

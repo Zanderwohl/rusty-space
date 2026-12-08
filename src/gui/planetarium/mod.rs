@@ -268,6 +268,7 @@ fn load_assets(
     mut system: ResMut<SimSystem>,
     mut esc_menu_context: ResMut<EscMenuContext>,
     mut unsaved: ResMut<UnsavedChanges>,
+    mut missions: ResMut<Missions>,
 ) {
     unsaved.0 = false;
     // Entering/loading planetarium should always start with this window hidden.
@@ -332,6 +333,7 @@ fn load_assets(
 
     // `sync_body_entities` spawns the views on the next generation bump.
     system.0 = loaded;
+    missions.load(universe_file.missions);
 
     next_app_state.set(AppState::Planetarium);
 }

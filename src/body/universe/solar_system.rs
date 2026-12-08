@@ -12,7 +12,7 @@ pub use em_sim::presets::{earth_moon, soi_test, solar_system, EARTH_MOON_PATH, S
 fn write_preset(contents: em_sim::universe::UniverseFileContents, path: &str) {
     let dir = PathBuf::from("data/templates");
     ensure_folders(&[&dir]).expect("Folders couldn't be made");
-    let file = UniverseFile { file: Some(PathBuf::from(path)), contents };
+    let file = UniverseFile { file: Some(PathBuf::from(path)), contents, missions: Default::default() };
     file.save().expect("Failed to save system");
 }
 

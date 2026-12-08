@@ -47,6 +47,8 @@ impl SaveFormat {
 pub struct UniverseFile {
     pub(crate) file: Option<PathBuf>,
     pub contents: UniverseFileContents,
+    /// Only the SQLite format stores it.
+    pub missions: em_mission::MissionLog,
 }
 
 impl UniverseFile {
@@ -68,13 +70,15 @@ impl UniverseFile {
             .map_err(|e| format!("could not read {path:?}: {e}"))?;
         let contents: UniverseFileContents = toml::from_str(&string)
             .map_err(|e| format!("could not parse {path:?}: {e}"))?;
-        Ok(Self { file: Some(path.clone()), contents })
+        Ok(Self { file: Some(path.clone()), contents, missions: Default::default() })
     }
 
     pub fn load_from_path_sqlite(path: &PathBuf) -> Result<Self, String> {
         let contents = save_sqlite::load_from_em(path)
             .map_err(|e| format!("could not load {path:?}: {e:?}"))?;
-        Ok(Self { file: Some(path.clone()), contents })
+        let missions = save_sqlite::load_missions_from_em(path)
+            .map_err(|e| format!("could not load the missions in {path:?}: {e:?}"))?;
+        Ok(Self { file: Some(path.clone()), contents, missions })
     }
 }
 
@@ -136,7 +140,7 @@ impl UniverseFile {
                 "No file path set"
             )))?;
         
-        save_sqlite::save_to_em(path, &self.contents)?;
+        save_sqlite::save_to_em_with_missions(path, &self.contents, &self.missions)?;
         Ok(())
     }
 

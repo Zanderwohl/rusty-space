@@ -36,6 +36,8 @@ pub struct Missions {
     demo_tried: bool,
     draft: Option<Draft>,
     author: AuthorId,
+    /// Counts the edits a player made, for the unsaved-changes prompt.
+    authored: u64,
 }
 
 /// An event being edited. It compiles with the log but joins it only on commit, so a drag
@@ -61,6 +63,7 @@ impl Default for Missions {
             demo_tried: false,
             draft: None,
             author: AuthorId::new(),
+            authored: 0,
         }
     }
 }
@@ -74,6 +77,17 @@ impl Missions {
     pub fn edit(&mut self) -> &mut MissionLog {
         self.log_revision += 1;
         &mut self.log
+    }
+
+    /// Replace the log with a saved one. A save with a log of its own does not get the demo.
+    pub fn load(&mut self, log: MissionLog) {
+        self.demo_tried = !log.is_empty() || log.removed().next().is_some();
+        self.draft = None;
+        *self.edit() = log;
+    }
+
+    pub fn authored(&self) -> u64 {
+        self.authored
     }
 
     pub fn tracks(&self) -> &BTreeMap<CraftId, Track> {
@@ -122,6 +136,7 @@ impl Missions {
         self.commit_draft();
         self.draft = Some(Draft { event, replaces: None });
         self.log_revision += 1;
+        self.authored += 1;
     }
 
     /// Start editing a logged event. The draft takes a new id, because a changed event is a
@@ -142,6 +157,7 @@ impl Missions {
     pub fn edit_draft(&mut self) -> Option<&mut Event> {
         let draft = self.draft.as_mut()?;
         self.draft_revision += 1;
+        self.authored += 1;
         Some(&mut draft.event)
     }
 
@@ -179,6 +195,7 @@ impl Missions {
             self.log.remove(replaced);
         }
         self.log_revision += 1;
+        self.authored += 1;
     }
 
     /// The log with the draft applied: what the tracks are compiled from.
@@ -196,6 +213,7 @@ impl Missions {
         *self = Self {
             track_revision: self.track_revision + 1,
             author: self.author,
+            authored: self.authored,
             ..Default::default()
         };
     }

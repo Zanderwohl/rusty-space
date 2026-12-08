@@ -16,6 +16,7 @@ use crate::body::motive::kepler_motive::{
     MeanAnomalyAtEpoch, TrueAnomalyAtEpoch, MeanAnomalyAtJ2000,
 };
 use crate::body::motive::{Motive, MotiveSelection, TransitionEvent};
+use em_mission::{EventId, MissionLog};
 use em_sim::motive::Lifetime;
 use crate::body::universe::save::{
     UniverseFileContents, UniverseFileTime, UniversePhysics, ViewSettings,
@@ -103,8 +104,52 @@ pub fn load_from_em(path: &PathBuf) -> Result<UniverseFileContents, SqliteSaveEr
     })
 }
 
-/// Save a UniverseFileContents to an .em file
+/// The mission log of an .em file. Empty for a file saved before the log was stored.
+pub fn load_missions_from_em(path: &PathBuf) -> Result<MissionLog, SqliteSaveError> {
+    let conn = open_em_file(path)?;
+    let corrupt = |e: serde_json::Error| SqliteSaveError::InvalidData(format!("mission log: {e}"));
+    let mut log = MissionLog::new();
+
+    // Removed ids first, so an event under one of them is refused as it would be in a merge.
+    let mut removed = conn.prepare("SELECT id FROM mission_removed")?;
+    for id in removed.query_map([], |row| row.get::<_, String>(0))? {
+        log.remove(serde_json::from_value(serde_json::Value::String(id?)).map_err(corrupt)?);
+    }
+    let mut events = conn.prepare("SELECT event FROM mission_events")?;
+    for event in events.query_map([], |row| row.get::<_, String>(0))? {
+        log.insert(serde_json::from_str(&event?).map_err(corrupt)?);
+    }
+    Ok(log)
+}
+
+fn save_missions(conn: &Connection, log: &MissionLog) -> Result<(), SqliteSaveError> {
+    let corrupt = |e: serde_json::Error| SqliteSaveError::InvalidData(format!("mission log: {e}"));
+    let text = |id: EventId| match serde_json::to_value(id).map_err(corrupt)? {
+        serde_json::Value::String(id) => Ok(id),
+        other => Err(SqliteSaveError::InvalidData(format!("event id serialized as {other}"))),
+    };
+    for event in log.events() {
+        conn.execute(
+            "INSERT INTO mission_events (id, event) VALUES (?1, ?2)",
+            params![text(event.id)?, serde_json::to_string(event).map_err(corrupt)?],
+        )?;
+    }
+    for id in log.removed() {
+        conn.execute("INSERT INTO mission_removed (id) VALUES (?1)", params![text(id)?])?;
+    }
+    Ok(())
+}
+
+/// Save a UniverseFileContents to an .em file, with no mission log.
 pub fn save_to_em(path: &PathBuf, contents: &UniverseFileContents) -> Result<(), SqliteSaveError> {
+    save_to_em_with_missions(path, contents, &MissionLog::new())
+}
+
+pub fn save_to_em_with_missions(
+    path: &PathBuf,
+    contents: &UniverseFileContents,
+    missions: &MissionLog,
+) -> Result<(), SqliteSaveError> {
     let conn = create_em_file(path)?;
     
     // Save in a transaction
@@ -117,6 +162,7 @@ pub fn save_to_em(path: &PathBuf, contents: &UniverseFileContents) -> Result<(),
         save_bodies(&conn, &contents.bodies)?;
         // Then save view settings - this updates tag display settings (shown/trajectory)
         save_view_settings(&conn, &contents.view)?;
+        save_missions(&conn, missions)?;
         Ok(())
     })() {
         Ok(()) => {

@@ -331,6 +331,24 @@ pub static MIGRATIONS: &[Migration] = &[
             -- SQLite cannot drop columns directly; keep columns for rollback compatibility.
         "#,
     },
+    // Version 8 -> 9: the mission log. `event` is an `em_mission::Event` as JSON, and
+    // `mission_removed` keeps removed ids because a merge with another copy needs them.
+    Migration {
+        description: "Add mission log tables",
+        up: r#"
+            CREATE TABLE IF NOT EXISTS mission_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                event TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mission_removed (
+                id TEXT PRIMARY KEY NOT NULL
+            );
+        "#,
+        down: r#"
+            DROP TABLE IF EXISTS mission_removed;
+            DROP TABLE IF EXISTS mission_events;
+        "#,
+    },
 ];
 
 /// Get the current program version (number of migrations available)
