@@ -26,7 +26,7 @@ use crate::gui::planetarium::FocusedBodyState;
 use crate::sim::world::SimSystem;
 
 use super::render_space::ToRender;
-use super::trajectory::calculate_tube_radius;
+use super::trajectory::{calculate_tube_radius, set_mesh};
 use super::trajectory_material::TrajectoryMaterial;
 
 /// Legs drawn at once. The solver's own patch budget bounds a chain to about this many, and
@@ -80,7 +80,6 @@ pub struct ChainLeg {
 pub fn spawn_chain_legs(
     mut commands: Commands,
     existing: Query<&ChainLeg>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     if !existing.is_empty() {
@@ -88,7 +87,7 @@ pub fn spawn_chain_legs(
     }
     for slot in 0..MAX_LEGS {
         commands.spawn((
-            Mesh3d(meshes.add(empty_leg_mesh())),
+            Mesh3d::default(),
             MeshMaterial3d(materials.add(TrajectoryMaterial {
                 distance_dim: 1.0,
                 front: LEG_BRIGHTNESS,
@@ -116,7 +115,7 @@ pub fn update_chain_legs(
     view_settings: Res<ViewSettings>,
     focused: Res<FocusedBodyState>,
     camera: Query<&Freecam, With<PlanetariumCamera>>,
-    mut legs: Query<(&mut ChainLeg, &mut Transform, &mut Visibility, &Mesh3d)>,
+    mut legs: Query<(&mut ChainLeg, &mut Transform, &mut Visibility, &mut Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Ok(freecam) = camera.single() else { return };
@@ -147,7 +146,7 @@ pub fn update_chain_legs(
         None => Vec::new(),
     };
 
-    for (mut leg, mut transform, mut visibility, mesh) in legs.iter_mut() {
+    for (mut leg, mut transform, mut visibility, mut mesh) in legs.iter_mut() {
         let Some(&start) = wanted.get(leg.slot) else {
             *visibility = Visibility::Hidden;
             leg.primary = None;
@@ -187,8 +186,11 @@ pub fn update_chain_legs(
 
             leg.extent = points.iter().map(|p| p.length()).fold(0.0f32, f32::max) as f64;
 
-            let Some(mut mesh) = meshes.get_mut(&mesh.0) else { continue };
-            write_tube(&mut mesh, &points);
+            if points.len() < 2 {
+                *visibility = Visibility::Hidden;
+                continue;
+            }
+            set_mesh(&mut meshes, &mut mesh, tube(&points));
             leg.built = Some(key);
             leg.baked_start = Some(start);
         }
@@ -232,24 +234,11 @@ fn is_first_event(system: &System, traveler: BodyIndex, time: Instant) -> bool {
         .is_some_and(|(first, _, _)| first == time)
 }
 
-/// A mesh with the layout `trajectory.wgsl` expects, and nothing in it.
-fn empty_leg_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, VertexAttributeValues::Float32x4(Vec::new()));
-    mesh.insert_indices(Indices::U32(Vec::new()));
-    mesh
-}
-
-/// Replace a mesh with a tube following `points`.
+/// A tube following `points`.
 ///
 /// The shader pushes each vertex along its normal to set thickness, so the normals are what
 /// carry the cross-section and the baked radius is nominal.
-fn write_tube(mesh: &mut Mesh, points: &[Vec3]) {
+fn tube(points: &[Vec3]) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
@@ -296,10 +285,15 @@ fn write_tube(mesh: &mut Mesh, points: &[Vec3]) {
         }
     }
 
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, VertexAttributeValues::Float32x4(colors));
     mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// Two unit vectors spanning the plane across `dir`.
