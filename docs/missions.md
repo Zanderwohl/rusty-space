@@ -220,7 +220,11 @@ adding one of each per frame.
 - **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
   circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
-  transfer to another body about the same primary (`em_mission::plan::cheapest`). The
+  transfer to another body about the same primary (`em_mission::plan::cheapest`), or
+  match velocity with one. Each operation adds one node. The two with a target show its
+  name, a filter field and a list of the bodies and craft about the same primary. "Pick in
+  view" makes the next body selected the target and keeps the craft selected; a body the
+  craft cannot transfer to is ignored and picking goes on. The
   transfer search tries departures over one period of the craft's orbit and flight times
   from 0.5 to 7.5 times the Hohmann time. For each pair it takes the cheapest of both ways
   round and every count of whole revolutions the time allows, up to 8, so a transfer may
@@ -231,6 +235,14 @@ adding one of each per frame.
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface. A target on the near side of the burn point,
   such as an apoapsis below it, has no solution.
+- **Closest approach.** While an operation with a target is chosen, a cross on the craft's
+  track marks where it comes nearest the target, with the distance and the relative speed
+  under it. A target that is a craft has a second cross on its own track at the same time.
+  The search (`em_mission::plan::closest_approach`) runs from the craft's last impulse, or
+  from the clock when that is later, to the end of its track. An endless last leg is
+  searched for two revolutions of the craft or the target, whichever is longer. "Match
+  velocity with" adds an impulse at that point equal to the relative velocity. The marker is
+  `presentation/approach.rs`.
 - **Refused impulses.** The list is read from the log, so an impulse that did not apply is
   listed in red and can be selected, moved or deleted. A node is added only on a coast leg,
   and a new node with no change of velocity is dropped when the edit finishes.

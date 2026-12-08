@@ -6,6 +6,7 @@
 use em_foundations::kepler::lambert::{self, Way};
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::Traveler;
+use em_sim::flight::{KeyframeKind, TrackPath};
 use em_sim::propagate;
 use em_sim::system::System;
 use glam::DVec3;
@@ -176,6 +177,88 @@ pub fn grid(
     }
     cells
 }
+
+/// Where a craft comes nearest a target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Approach {
+    pub time: Instant,
+    /// Meters, center to center.
+    pub distance: f64,
+    /// The target's velocity less the craft's, simulation axes, meters a second. As an
+    /// inertial impulse at `time` it matches the craft's velocity to the target's.
+    pub relative_velocity: DVec3,
+}
+
+/// The nearest `track` comes to `target` from its last impulse on, or from `now` when that
+/// is later. Earlier legs are left out: they are the orbit the craft is leaving.
+///
+/// An endless last leg is searched for two revolutions of the craft or of the target,
+/// whichever is longer, and for [`OPEN_APPROACH_SPAN_SECONDS`] when neither has a period.
+pub fn closest_approach(
+    system: &System,
+    track: &Track,
+    target: &dyn Traveler,
+    now: Instant,
+) -> Option<Approach> {
+    let last_impulse = track
+        .keyframes
+        .iter()
+        .rev()
+        .find(|keyframe| matches!(keyframe.kind, KeyframeKind::Impulse | KeyframeKind::BurnEnd))
+        .map(|keyframe| keyframe.time);
+    let from = [track.start(), last_impulse, Some(now)].into_iter().flatten().fold(now, Instant::max);
+    let until = match track.end {
+        Some(end) => end,
+        None => {
+            let revolution = [track.legs.last()?.period(), target.period_at(from)]
+                .into_iter()
+                .flatten()
+                .map(|period| 2.0 * period.to_seconds())
+                .fold(None, |longest: Option<f64>, seconds| Some(longest.map_or(seconds, |l| l.max(seconds))));
+            from + TimeDelta::from_seconds(revolution.unwrap_or(OPEN_APPROACH_SPAN_SECONDS))
+        }
+    };
+    let span = (until - from).to_seconds();
+    if !(span > 0.0) {
+        return None;
+    }
+    let craft = TrackPath { system, track: &track.path };
+    let apart = |seconds: f64| {
+        let time = from + TimeDelta::from_seconds(seconds);
+        let (position, velocity) = craft.state_at(time)?;
+        let (target_position, target_velocity) = target.state_at(time)?;
+        Some(Approach {
+            time,
+            distance: (target_position - position).length(),
+            relative_velocity: target_velocity - velocity,
+        })
+    };
+    let distance = |seconds: f64| apart(seconds).map_or(f64::INFINITY, |approach| approach.distance);
+
+    let step = span / APPROACH_SAMPLES as f64;
+    let nearest = (0..=APPROACH_SAMPLES)
+        .map(|i| i as f64 * step)
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))?;
+    // Ternary search between the neighboring samples, where the distance has one minimum
+    // if the samples are dense enough.
+    let (mut low, mut high) = ((nearest - step).max(0.0), (nearest + step).min(span));
+    for _ in 0..60 {
+        let third = (high - low) / 3.0;
+        if distance(low + third) < distance(high - third) {
+            high -= third;
+        } else {
+            low += third;
+        }
+    }
+    apart(0.5 * (low + high))
+}
+
+/// Samples of the span [`closest_approach`] searches. At two revolutions of the slower
+/// path, each sample is under half a degree of it.
+const APPROACH_SAMPLES: usize = 2_048;
+
+/// How far [`closest_approach`] looks along a last leg with no period.
+pub const OPEN_APPROACH_SPAN_SECONDS: f64 = 30.0 * 86_400.0;
 
 #[cfg(test)]
 mod tests {

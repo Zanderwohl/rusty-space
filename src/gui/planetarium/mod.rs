@@ -55,6 +55,7 @@ impl Plugin for PlanetariumUI {
             .init_resource::<Missions>()
             .init_resource::<MissionView>()
             .init_resource::<undo::Undo>()
+            .init_resource::<presentation::ClosestApproach>()
             .init_resource::<TrackHover>()
             .init_resource::<missions::SelectedKeyframe>()
             .init_resource::<missions::TrackMenu>()
@@ -105,6 +106,7 @@ impl Plugin for PlanetariumUI {
                 input::handle_go_to_shortcut,
                 input::handle_revolve_frame_shortcut,
                 // Before what draws by it, so a new target is not a frame late.
+                windows::maneuver::pick_target_by_selecting.before(windows::maneuver::sync_targets),
                 windows::maneuver::sync_targets
                     .after(missions::recompile_missions)
                     .before(presentation::rebuild_track_legs)
@@ -214,6 +216,11 @@ impl Plugin for PlanetariumUI {
                 presentation::sync_track_materials,
                 presentation::draw_craft_markers
                     .after(missions::recompile_missions)
+                    .after(world::sync_transforms),
+                presentation::find_closest_approach
+                    .after(windows::maneuver::sync_targets),
+                presentation::draw_closest_approach
+                    .after(presentation::find_closest_approach)
                     .after(world::sync_transforms),
                 presentation::hover_tracks
                     .after(missions::recompile_missions)

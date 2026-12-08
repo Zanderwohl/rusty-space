@@ -7,6 +7,9 @@ pub struct FocusedBodyState {
     /// Bodies the focused craft is aimed at: the Maneuver window's transfer target, and
     /// the craft it docks with. They are drawn as the focused body is.
     pub targets: Vec<String>,
+    /// The one of `targets` the Maneuver window plans against. The closest approach is
+    /// measured to it.
+    pub rendezvous: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

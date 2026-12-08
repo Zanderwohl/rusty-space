@@ -51,11 +51,21 @@ enum Operation {
     ChangeApoapsis,
     ChangePeriapsis,
     Transfer,
+    MatchVelocity,
 }
 
 impl Operation {
-    const ALL: [Self; 4] =
-        [Self::Circularize, Self::ChangeApoapsis, Self::ChangePeriapsis, Self::Transfer];
+    const ALL: [Self; 5] = [
+        Self::Circularize,
+        Self::ChangeApoapsis,
+        Self::ChangePeriapsis,
+        Self::Transfer,
+        Self::MatchVelocity,
+    ];
+
+    fn has_target(self) -> bool {
+        matches!(self, Self::Transfer | Self::MatchVelocity)
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -63,6 +73,7 @@ impl Operation {
             Self::ChangeApoapsis => "Change apoapsis",
             Self::ChangePeriapsis => "Change periapsis",
             Self::Transfer => "Transfer to",
+            Self::MatchVelocity => "Match velocity with",
         }
     }
 }
@@ -91,6 +102,9 @@ pub struct ManeuverPanel {
     /// Above the primary's surface. Negative is below it, where the craft ends at impact.
     altitude_km: f64,
     target: Option<String>,
+    target_filter: String,
+    /// The next body selected becomes the target, and the craft stays selected.
+    picking: bool,
     no_solution: bool,
     /// The craft and draft `no_solution` was about.
     shown: Option<(CraftId, Option<EventId>)>,
@@ -103,6 +117,8 @@ impl Default for ManeuverPanel {
             place: Place::Apoapsis,
             altitude_km: 500.0,
             target: None,
+            target_filter: String::new(),
+            picking: false,
             no_solution: false,
             shown: None,
         }
@@ -345,12 +361,15 @@ pub fn sync_targets(
         // The panel checks its target only for the craft its window shows, which is another
         // craft's while that craft has an impulse draft open.
         let transfer = panel.target.as_ref().filter(|target| {
-            panel.operation == Operation::Transfer
+            panel.operation.has_target()
                 && missions.tracks().get(&craft).is_some_and(|track| {
                     transfer_targets_from(&system.0, track, sim_time.time).contains(target)
                 })
         });
         targets.extend(transfer.cloned());
+        if focused.rendezvous.as_ref() != transfer {
+            focused.rendezvous = transfer.cloned();
+        }
         let drafted = missions.draft().filter(|draft| draft.craft == craft);
         for event in missions.log().for_craft(craft).chain(drafted) {
             if let EventKind::Dock { target } = event.kind {
@@ -359,10 +378,85 @@ pub fn sync_targets(
         }
         targets.sort();
         targets.dedup();
+    } else if focused.rendezvous.is_some() {
+        focused.rendezvous = None;
     }
     if focused.targets != targets {
         focused.targets = targets;
     }
+}
+
+/// While the panel is picking, the next body selected becomes the target and the selection
+/// goes back to the craft. Every way of selecting a body works: the view, the timeline, a
+/// body list.
+pub fn pick_target_by_selecting(
+    mut panel: ResMut<ManeuverPanel>,
+    mut focused: ResMut<FocusedBodyState>,
+    missions: Res<Missions>,
+    system: Res<SimSystem>,
+    sim_time: Res<SimTime>,
+    mut last: Local<Option<String>>,
+) {
+    if focused.current_body_id == *last {
+        return;
+    }
+    if panel.picking {
+        let craft = last.as_deref().and_then(install::craft_of);
+        let track = craft.and_then(|craft| missions.tracks().get(&craft));
+        match (track, focused.current_body_id.clone()) {
+            (Some(track), Some(picked)) => {
+                if transfer_targets_from(&system.0, track, sim_time.time).contains(&picked) {
+                    panel.target = Some(picked);
+                    panel.no_solution = false;
+                    panel.picking = false;
+                }
+                focused.current_body_id = last.clone();
+                return;
+            }
+            _ => panel.picking = false,
+        }
+    }
+    *last = focused.current_body_id.clone();
+}
+
+/// The target of an operation that has one: its name, a way to pick it by selecting it, and
+/// a list to filter by name. A dropdown would not do, since a system may hold hundreds of
+/// craft.
+fn target_picker(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, targets: &[String]) {
+    if panel.target.as_ref().is_some_and(|target| !targets.contains(target)) {
+        panel.target = None;
+    }
+    let name = |id: &str| {
+        system.by_name(id).map_or(id.to_string(), |body| system.info(body).display_name().to_string())
+    };
+    ui.horizontal(|ui| {
+        match &panel.target {
+            Some(target) => ui.strong(name(target)),
+            None => ui.weak("No target"),
+        };
+        ui.toggle_value(&mut panel.picking, "Pick in view");
+    });
+    ui.add(egui::TextEdit::singleline(&mut panel.target_filter).hint_text("Filter").desired_width(160.0));
+    let needle = panel.target_filter.trim().to_lowercase();
+    let mut listed: Vec<(String, &String)> = targets
+        .iter()
+        .map(|id| (name(id), id))
+        .filter(|(name, _)| name.to_lowercase().contains(&needle))
+        .collect();
+    listed.sort();
+    let row_height = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical()
+        .id_salt("maneuver_targets")
+        .max_height(6.0 * row_height)
+        .auto_shrink([false, true])
+        .show_rows(ui, row_height, listed.len(), |ui, rows| {
+            for (name, id) in &listed[rows] {
+                let selected = panel.target.as_ref() == Some(*id);
+                if ui.selectable_label(selected, name).clicked() {
+                    panel.target = Some((*id).clone());
+                }
+            }
+        });
 }
 
 /// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
@@ -438,6 +532,14 @@ fn plan_node(
                 transfer.departure_delta_v,
                 BurnFrame::Inertial,
             ))
+        }
+        Operation::MatchVelocity => {
+            let target = system.by_name(panel.target.as_deref()?)?;
+            let approach = plan::closest_approach(system, track, &BodyPath::new(system, target), now)?;
+            let coasting = can_add_node(track, approach.time);
+            coasting.then(|| {
+                new_impulse(missions, track.craft, approach.time, approach.relative_velocity, BurnFrame::Inertial)
+            })
         }
     }
 }
@@ -647,21 +749,8 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
                 );
             });
         }
-        Operation::Transfer => {
-            let targets = transfer_targets_from(system, track, now);
-            if panel.target.as_ref().is_none_or(|target| !targets.contains(target)) {
-                panel.target = targets.first().cloned();
-            }
-            let name = |id: &str| {
-                system.by_name(id).map_or(id.to_string(), |body| system.info(body).display_name().to_string())
-            };
-            egui::ComboBox::from_id_salt("maneuver_target")
-                .selected_text(panel.target.as_deref().map(name).unwrap_or_default())
-                .show_ui(ui, |ui| {
-                    for target in &targets {
-                        ui.selectable_value(&mut panel.target, Some(target.clone()), name(target));
-                    }
-                });
+        Operation::Transfer | Operation::MatchVelocity => {
+            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
         }
     }
     if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone()) {
@@ -731,5 +820,42 @@ mod tests {
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Earth".into());
         world.run_system_once(sync_targets).unwrap();
         assert!(world.resource::<FocusedBodyState>().targets.is_empty());
+    }
+
+    #[test]
+    fn while_picking_the_next_body_selected_becomes_the_target() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut missions = Missions::default();
+        let ship = deploy(&mut missions, "Ship");
+        recompile(&mut system, &mut missions);
+        let ship_body = install::body_name(ship);
+
+        let mut world = World::new();
+        world.insert_resource(missions);
+        world.insert_resource(SimSystem(system));
+        world.insert_resource(SimTime::default());
+        world.insert_resource(ManeuverPanel::default());
+        world.insert_resource(FocusedBodyState { current_body_id: Some(ship_body.clone()), ..Default::default() });
+        let pick = world.register_system(pick_target_by_selecting);
+        world.run_system(pick).unwrap();
+        world.resource_mut::<ManeuverPanel>().picking = true;
+
+        // Earth is the craft's primary, which it cannot transfer to, so picking goes on.
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some("Earth".into());
+        world.run_system(pick).unwrap();
+        assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some(ship_body.as_str()));
+        assert!(world.resource::<ManeuverPanel>().picking);
+        assert_eq!(world.resource::<ManeuverPanel>().target, None);
+
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
+        world.run_system(pick).unwrap();
+        assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some(ship_body.as_str()));
+        assert!(!world.resource::<ManeuverPanel>().picking);
+        assert_eq!(world.resource::<ManeuverPanel>().target.as_deref(), Some("Luna"));
+
+        // Not picking, a selection is a selection.
+        world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
+        world.run_system(pick).unwrap();
+        assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some("Luna"));
     }
 }

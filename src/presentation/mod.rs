@@ -27,6 +27,7 @@ mod soi_material;
 mod star_cache;
 mod starfield;
 mod starfield_material;
+mod approach;
 mod trajectory;
 mod trajectory_markers;
 mod line_frame;
@@ -95,6 +96,7 @@ pub use soi::{
 };
 pub(crate) use mission_tracks::{craft_frame, drawn_position};
 pub use track_hover::hover_tracks;
+pub use approach::{draw_closest_approach, find_closest_approach, ClosestApproach};
 pub use mission_tracks::{
     draw_craft_markers,
     place_track_legs,

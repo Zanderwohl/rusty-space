@@ -535,6 +535,52 @@ fn a_planned_rendezvous_can_wait_several_revolutions() {
     assert_eq!(compiled.tracks[&SHIP].keyframes.last().unwrap().kind, KeyframeKind::Dock);
 }
 
+/// After the departure burn of a planned transfer the closest approach is the planned
+/// arrival, and its relative velocity as an impulse there leaves the two flying together.
+#[test]
+fn the_closest_approach_of_a_transfer_is_its_arrival() {
+    let system = system();
+    let station = PROBE;
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        event(2, station, seconds(0.0), EventKind::Deploy {
+            name: "Station".into(),
+            mass_kg: 50_000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements { true_anomaly_deg: 11.0, ..OrbitElements::circular(7.2e6, 3.0) },
+        }),
+    ]);
+    let parked = compile(&system, &log, &Options::default());
+    let station_track = parked.tracks[&station].clone();
+    let target = TrackPath { system: &system, track: &station_track };
+
+    // Parked, the craft never comes nearer than the gap between the two orbits.
+    let parked_approach = plan::closest_approach(&system, &parked.tracks[&SHIP], &target, seconds(0.0)).unwrap();
+    assert!(parked_approach.distance > 7.2e6 - LEO_RADIUS - 1.0, "{} m", parked_approach.distance);
+
+    let depart = seconds(600.0);
+    let arrive = depart + TimeDelta::from_seconds(2_400.0);
+    let transfer = plan::transfer(&system, &parked.tracks[&SHIP], depart, &target, arrive).unwrap();
+    log.insert(event(3, SHIP, depart, transfer.departure_impulse()));
+    let flown = compile(&system, &log, &Options::default());
+    let approach = plan::closest_approach(&system, &flown.tracks[&SHIP], &target, seconds(0.0)).unwrap();
+    assert!(approach.distance < 1_000.0, "{} m", approach.distance);
+    assert!((approach.time - arrive).to_seconds().abs() < 5.0);
+    assert!((approach.relative_velocity + transfer.arrival_velocity).length() < 5.0);
+
+    log.insert(event(4, SHIP, approach.time, EventKind::Impulse {
+        delta_v: approach.relative_velocity,
+        frame: BurnFrame::Inertial,
+        exhaust_velocity_m_s: None,
+    }));
+    let matched = compile(&system, &log, &Options::default());
+    assert!(matched.issues.is_empty(), "{:?}", matched.issues);
+    let later = approach.time + TimeDelta::from_seconds(60.0);
+    let ship = matched.tracks[&SHIP].state_at(&system, later).unwrap();
+    let there = station_track.state_at(&system, later).unwrap();
+    assert!((ship.1 - there.1).length() < 1.0, "{} m/s apart", (ship.1 - there.1).length());
+}
+
 #[test]
 fn an_event_inside_a_burn_is_refused() {
     let system = system();
