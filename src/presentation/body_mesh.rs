@@ -140,10 +140,7 @@ pub fn spawn_body_occluders(
         if let Appearance::DebugBall(_) = appearance {
             let mesh = Sphere::new(0.97f32).mesh().ico(5).unwrap();
             let mesh_handle = meshes.add(mesh);
-            let material_handle = materials.add(OccluderMaterial {
-                alpha_mode: AlphaMode::Blend,
-                ..Default::default()
-            });
+            let material_handle = materials.add(OccluderMaterial::default());
 
             let occluder_entity = commands
                 .spawn((

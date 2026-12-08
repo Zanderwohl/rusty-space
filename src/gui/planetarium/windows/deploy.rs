@@ -124,7 +124,7 @@ pub fn deploy_window(
             ui.add(egui::DragValue::new(&mut mass_kg).speed(10.0).range(1.0..=9.9e8).suffix(" kg"));
             ui.end_row();
 
-            ui.label("About");
+            ui.label("Primary");
             egui::ComboBox::from_id_salt("deploy_primary").selected_text(display(&primary)).show_ui(ui, |ui| {
                 for body in primaries(system, &primary) {
                     let label = display(&body);

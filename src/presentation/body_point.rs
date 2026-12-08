@@ -277,13 +277,7 @@ pub fn update_body_points(
                     } else {
                         Visibility::Hidden
                     };
-                    if let Some(material) = occluder_materials.get(occ_material_handle.id()) {
-                        let new_alpha = model_fade;
-                        if (material.base_color.alpha - new_alpha).abs() > 0.001
-                            && let Some(mut material) = occluder_materials.get_mut(occ_material_handle.id()) {
-                                material.base_color.alpha = new_alpha;
-                            }
-                    }
+                    set_occluder_alpha(&mut occluder_materials, occ_material_handle.id(), model_fade);
                 }
         } else {
             // Hide point, ensure wireframe and occluder visible
@@ -303,11 +297,7 @@ pub fn update_body_points(
             if let Some(occluder_link) = occluder_link
                 && let Ok((mut occ_vis, occ_material_handle)) = occluders.get_mut(occluder_link.0) {
                     *occ_vis = Visibility::Visible;
-                    if let Some(material) = occluder_materials.get(occ_material_handle.id())
-                        && (material.base_color.alpha - 1.0).abs() > 0.001
-                            && let Some(mut material) = occluder_materials.get_mut(occ_material_handle.id()) {
-                                material.base_color.alpha = 1.0;
-                            }
+                    set_occluder_alpha(&mut occluder_materials, occ_material_handle.id(), 1.0);
                 }
         }
     }
@@ -333,5 +323,24 @@ pub fn cleanup_orphaned_body_points(
         if removed.contains(&point_mesh.body_entity) {
             commands.entity(point_entity).despawn();
         }
+    }
+}
+
+/// A blended occluder writes no depth and sorts at its body's center, the same distance as a
+/// track baked about that body, so the two would swap draw order as the camera turns. It is
+/// opaque except while it fades.
+fn set_occluder_alpha(
+    materials: &mut Assets<OccluderMaterial>,
+    id: AssetId<OccluderMaterial>,
+    alpha: f32,
+) {
+    let alpha_mode = if alpha >= 1.0 { AlphaMode::Opaque } else { AlphaMode::Blend };
+    let Some(material) = materials.get(id) else { return };
+    if (material.base_color.alpha - alpha).abs() <= 0.001 && material.alpha_mode == alpha_mode {
+        return;
+    }
+    if let Some(mut material) = materials.get_mut(id) {
+        material.base_color.alpha = alpha;
+        material.alpha_mode = alpha_mode;
     }
 }

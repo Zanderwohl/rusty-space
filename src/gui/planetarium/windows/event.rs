@@ -144,7 +144,7 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
                 .map_or(primary.clone(), |body| system.info(body).display_name().to_string());
             row(ui, "Name", name.clone());
             row(ui, "Mass", format!("{mass_kg:.0} kg"));
-            row(ui, "About", primary);
+            row(ui, "Primary", primary);
             row(ui, "Semi-major axis", format!("{:.1} km", orbit.semi_major_axis / 1_000.0));
             row(ui, "Eccentricity", format!("{:.4}", orbit.eccentricity));
             row(ui, "Inclination", format!("{:.2}°", orbit.inclination_deg));
