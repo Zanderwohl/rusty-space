@@ -64,6 +64,9 @@ const COARSE_STEPS: f64 = 4096.0;
 /// How far an open arc about a body with no sphere is drawn, in starting radii.
 const OPEN_ARC_REACH: f64 = 4.0;
 
+/// Labels and rings drawn over the view for a craft.
+pub(super) const CRAFT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
+
 #[derive(Component)]
 pub struct TrackLeg {
     craft: CraftId,
@@ -290,7 +293,7 @@ pub fn draw_craft_markers(
         egui::Id::new("craft_markers"),
     ));
     let scale = view_settings.distance_factor();
-    let color = egui::Color32::from_rgb(255, 170, 70);
+    let color = CRAFT_COLOR;
     // The camera's `GlobalTransform` is a frame stale until `PostUpdate`.
     let camera_global = GlobalTransform::from(*camera_transform);
 

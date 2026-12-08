@@ -179,7 +179,10 @@ pub fn timeline_input(
         hover.0 = hovered;
     }
 
+    // A press while the menu is open belongs to the menu, which can lie over the strip.
+    let menu_open = menu.0.is_some();
     if buttons.just_pressed(MouseButton::Left)
+        && !menu_open
         && let Some(at) = over
     {
         let on_button = |left: f32| {
@@ -228,18 +231,24 @@ pub fn timeline_input(
     // On a mark with an event behind it the menu is about that event. Anywhere else on a
     // row it offers events to add at the instant under the cursor.
     if buttons.just_pressed(MouseButton::Right)
+        && !menu_open
         && let Some(at) = over.filter(|at| at.x >= 0.0)
         && let Some(row) = row_at(at)
         && let Some(screen) = window.cursor_position()
     {
-        let craft = rows.0[row].craft;
-        match hover.0.filter(|keyframe| keyframe.event.is_some()) {
-            Some(keyframe) => menu.open(screen, craft, keyframe.time, keyframe.event),
-            None => {
-                let time = Instant::from_seconds_since_j2000(timeline.view.time_at(at.x, width));
-                menu.open(screen, craft, time, None);
+        let row = &rows.0[row];
+        // Marks this close draw as one, so the menu lists each.
+        let mut events = Vec::new();
+        for mark in &row.marks {
+            if (timeline.view.x_of(mark.time, width) - at.x).abs() <= GRAB_PX
+                && let Some(event) = mark.event
+                && !events.contains(&event)
+            {
+                events.push(event);
             }
         }
+        let time = Instant::from_seconds_since_j2000(timeline.view.time_at(at.x, width));
+        menu.open(screen, row.craft, time, events);
     }
 
     if let Some(at) = cursor {

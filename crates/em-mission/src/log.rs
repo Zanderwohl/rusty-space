@@ -112,6 +112,36 @@ impl MissionLog {
         }
     }
 
+    /// Craft with something to create them: a deploy, or a separation from a craft that is
+    /// itself created.
+    pub fn created(&self) -> BTreeSet<CraftId> {
+        let mut created: BTreeSet<CraftId> = self
+            .events
+            .values()
+            .filter(|event| matches!(event.kind, EventKind::Deploy { .. }))
+            .map(|event| event.craft)
+            .collect();
+        loop {
+            let before = created.len();
+            for event in self.events.values() {
+                if let EventKind::Separate { child, .. } = &event.kind
+                    && created.contains(&event.craft)
+                {
+                    created.insert(*child);
+                }
+            }
+            if created.len() == before {
+                return created;
+            }
+        }
+    }
+
+    /// Events of craft that nothing creates. They can never apply.
+    pub fn orphaned(&self) -> Vec<EventId> {
+        let created = self.created();
+        self.events.values().filter(|event| !created.contains(&event.craft)).map(|event| event.id).collect()
+    }
+
     pub fn for_craft(&self, craft: CraftId) -> impl Iterator<Item = &Event> {
         self.in_order().into_iter().filter(move |event| event.craft == craft)
     }

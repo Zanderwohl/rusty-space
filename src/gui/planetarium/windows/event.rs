@@ -6,9 +6,9 @@
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use em_mission::{BurnFrame, CraftId, Event, EventKind};
+use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind};
 
-use super::maneuver::{can_add_node, new_impulse};
+use super::maneuver::{REFUSED_COLOR, can_add_node, new_impulse};
 use crate::gui::planetarium::{MissionClockSettings, format_sim_time_for_mode};
 use crate::missions::{Missions, SelectedKeyframe, TrackMenu};
 use crate::sim::world::SimSystem;
@@ -32,16 +32,16 @@ pub fn track_menu(
     mut contexts: EguiContexts,
     mut menu: ResMut<TrackMenu>,
     mut missions: ResMut<Missions>,
-    mut selected: ResMut<SelectedKeyframe>,
     clock: Res<MissionClockSettings>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let Some(at) = &mut menu.0 else { return };
     let (craft, time) = (at.craft, at.time);
-    let event = at.event.and_then(|id| missions.event(id)).cloned();
+    let about_events = !at.events.is_empty();
+    // An event can be removed, or replaced under a new id, while the menu is open.
+    let events: Vec<Event> = at.events.iter().filter_map(|id| missions.event(*id)).cloned().collect();
     let track = missions.tracks().get(&craft);
-    // The event was removed, or the craft is gone, while the menu was open.
-    if track.is_none() || (at.event.is_some() && event.is_none()) {
+    if track.is_none() || (about_events && events.is_empty()) {
         menu.0 = None;
         return;
     }
@@ -49,8 +49,8 @@ pub fn track_menu(
     let exists = track.is_some_and(|track| track.exists_at(time));
 
     enum Chosen {
-        Edit,
-        Delete,
+        Edit(EventId),
+        Delete(EventId),
         AddImpulse,
         End,
     }
@@ -62,25 +62,29 @@ pub fn track_menu(
         .show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(140.0);
-                let title = event.as_ref().map_or("", |event| kind_name(&event.kind));
-                ui.weak(format!("{title} {}", format_sim_time_for_mode(clock.mode, time)).trim().to_string());
-                ui.separator();
-                match &event {
-                    Some(event) => {
+                for (index, event) in events.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    let when = format_sim_time_for_mode(clock.mode, event.time);
+                    ui.weak(format!("{} {when}", kind_name(&event.kind)));
+                    ui.push_id(index, |ui| {
                         if is_impulse(event) && ui.button("Edit").clicked() {
-                            chosen = Some(Chosen::Edit);
+                            chosen = Some(Chosen::Edit(event.id));
                         }
                         if ui.button("Delete").clicked() {
-                            chosen = Some(Chosen::Delete);
+                            chosen = Some(Chosen::Delete(event.id));
                         }
+                    });
+                }
+                if events.is_empty() {
+                    ui.weak(format_sim_time_for_mode(clock.mode, time));
+                    ui.separator();
+                    if ui.add_enabled(can_add, egui::Button::new("Add maneuver")).clicked() {
+                        chosen = Some(Chosen::AddImpulse);
                     }
-                    None => {
-                        if ui.add_enabled(can_add, egui::Button::new("Add maneuver")).clicked() {
-                            chosen = Some(Chosen::AddImpulse);
-                        }
-                        if ui.add_enabled(exists, egui::Button::new("End craft")).clicked() {
-                            chosen = Some(Chosen::End);
-                        }
+                    if ui.add_enabled(exists, egui::Button::new("End craft")).clicked() {
+                        chosen = Some(Chosen::End);
                     }
                 }
             });
@@ -94,24 +98,19 @@ pub fn track_menu(
     let close = chosen.is_some() || escaped || (pressed_outside && at.fresh == 0);
     at.fresh = at.fresh.saturating_sub(1);
 
-    match (chosen, at.event) {
-        (Some(Chosen::Edit), Some(id)) => {
+    match chosen {
+        Some(Chosen::Edit(id)) => {
             missions.draft_existing(id);
         }
-        (Some(Chosen::Delete), Some(id)) => {
-            missions.delete_event(id);
-            if selected.0.is_some_and(|keyframe| keyframe.event == Some(id)) {
-                selected.0 = None;
-            }
-        }
-        (Some(Chosen::AddImpulse), _) => {
+        Some(Chosen::Delete(id)) => missions.delete_event(id),
+        Some(Chosen::AddImpulse) => {
             let node = new_impulse(&missions, craft, time, DVec3::ZERO, BurnFrame::Orbital);
             missions.draft_new(node);
         }
-        (Some(Chosen::End), _) => {
+        Some(Chosen::End) => {
             missions.insert_event(craft, time, EventKind::End);
         }
-        _ => {}
+        None => {}
     }
     if close {
         menu.0 = None;
@@ -181,7 +180,13 @@ pub fn event_window(
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let Some(keyframe) = selected.0 else { return };
     let event = keyframe.event.and_then(|id| missions.event(id)).cloned();
-    if keyframe.event.is_some() && event.is_none() {
+    // What was clicked may be gone: its event removed, its craft deleted, or, for a
+    // keyframe the rules produced, the edit that caused it undone.
+    let still_there = missions.tracks().get(&keyframe.craft).is_some_and(|track| match keyframe.event {
+        Some(_) => event.is_some(),
+        None => track.keyframes.iter().any(|k| k.time == keyframe.time && k.event.is_none()),
+    });
+    if !still_there {
         selected.0 = None;
         return;
     }
@@ -203,7 +208,7 @@ pub fn event_window(
                     row(ui, "From", craft_name(&missions, event.craft));
                 }
                 if !missions.applied(event.id) {
-                    ui.colored_label(egui::Color32::from_rgb(230, 90, 80), "Did not apply");
+                    ui.colored_label(REFUSED_COLOR, "Did not apply");
                     ui.end_row();
                 }
                 event_rows(ui, &missions, &system.0, event);

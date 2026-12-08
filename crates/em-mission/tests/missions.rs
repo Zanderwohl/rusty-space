@@ -671,3 +671,20 @@ fn a_periapsis_set_below_the_surface_ends_the_craft_at_impact() {
     let height = track.local_state_at(end).unwrap().0.length() - system.radius(earth);
     assert!(height.abs() < 100.0, "ended {height} m from the surface");
 }
+
+/// Deleting what creates a craft leaves its other events with nothing to act on, and the
+/// same goes for a craft separated from it.
+#[test]
+fn events_of_a_craft_nothing_creates_are_orphaned() {
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
+        separate(2, seconds(1_000.0), 1.0),
+        prograde(3, PROBE, seconds(2_000.0), 50.0),
+        prograde(4, SHIP, seconds(3_000.0), 5.0),
+    ]);
+    assert!(log.orphaned().is_empty());
+    log.remove(EventId::from_u128(2));
+    assert_eq!(log.orphaned(), [EventId::from_u128(3)]);
+    log.remove(EventId::from_u128(1));
+    assert_eq!(log.orphaned(), [3, 4].map(EventId::from_u128));
+}

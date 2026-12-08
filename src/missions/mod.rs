@@ -164,7 +164,12 @@ impl Missions {
         id
     }
 
-    /// Remove a logged event, or drop the draft when `id` is the draft's.
+    /// Remove a logged event. When `id` is the draft's, or the event the draft replaces,
+    /// the draft goes too.
+    ///
+    /// Removing what creates a craft also removes every event left with no craft to act
+    /// on. They could never apply again, and with no row on the timeline they could not be
+    /// reached to delete.
     pub fn delete_event(&mut self, id: EventId) {
         let drafted = |draft: &Draft| draft.event.id == id || draft.replaces == Some(id);
         if self.draft.as_ref().is_some_and(drafted) {
@@ -172,6 +177,14 @@ impl Missions {
         } else if self.log.remove(id) {
             self.log_revision += 1;
             self.changed_by_player();
+        }
+        for event in self.log.orphaned() {
+            self.log.remove(event);
+        }
+        let created = self.log.created();
+        if self.draft.as_ref().is_some_and(|draft| !created.contains(&draft.event.craft)) {
+            self.draft = None;
+            self.log_revision += 1;
         }
     }
 
@@ -309,8 +322,9 @@ pub struct TrackMenuAt {
     pub screen: Vec2,
     pub craft: CraftId,
     pub time: Instant,
-    /// The authored event the menu is about. `None` offers events to add at `time`.
-    pub event: Option<EventId>,
+    /// The authored events the menu is about: every one under the pointer, since marks
+    /// close together draw as one. Empty offers events to add at `time`.
+    pub events: Vec<EventId>,
     /// Frames left in which a press outside does not close it: the press that opened it
     /// can reach egui a frame late.
     pub fresh: u8,
@@ -320,8 +334,8 @@ pub struct TrackMenuAt {
 pub struct TrackMenu(pub Option<TrackMenuAt>);
 
 impl TrackMenu {
-    pub fn open(&mut self, screen: Vec2, craft: CraftId, time: Instant, event: Option<EventId>) {
-        self.0 = Some(TrackMenuAt { screen, craft, time, event, fresh: 2 });
+    pub fn open(&mut self, screen: Vec2, craft: CraftId, time: Instant, events: Vec<EventId>) {
+        self.0 = Some(TrackMenuAt { screen, craft, time, events, fresh: 2 });
     }
 }
 
@@ -626,5 +640,30 @@ mod tests {
         assert!(!missions.has_unsaved() && missions.draft().is_none());
         assert_eq!(missions.log_to_save(), *missions.log());
         assert_eq!(missions.log().len(), 2);
+    }
+
+    /// Deleting a craft's deploy takes its other events and an open edit with it, so
+    /// nothing unreachable is left in the log.
+    #[test]
+    fn deleting_what_creates_a_craft_removes_its_events_and_its_draft() {
+        let mut missions = Missions::default();
+        let craft = CraftId::from_u128(1);
+        let deploy = missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1_000.0,
+            primary: "Earth".into(),
+            orbit: em_mission::OrbitElements::circular(7.0e6, 0.0),
+        });
+        let first = impulse(&missions, 10.0);
+        missions.draft_new(first.clone());
+        missions.commit_draft();
+        missions.draft_existing(first.id);
+        missions.edit_draft().unwrap().time = Instant::from_seconds_since_j2000(60.0);
+
+        missions.delete_event(deploy);
+        assert!(missions.draft().is_none());
+        assert!(missions.log().is_empty());
+        missions.commit_draft();
+        assert!(missions.log().is_empty());
     }
 }

@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Leg, Motion};
 
-use super::mission_tracks::{drawn_position, flown_samples};
+use super::mission_tracks::{CRAFT_COLOR as COLOR, drawn_position, flown_samples};
 use super::render_space::ToRender;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -24,7 +24,6 @@ use crate::sim::world::SimSystem;
 const GRAB_PX: f32 = 7.0;
 /// A right press that moves the mouse further than this is a camera drag.
 const CLICK_SLOP_PX: f32 = 4.0;
-const COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
 
 /// Each craft's flown legs as timed points, kept until its track changes.
 #[derive(Default)]
@@ -45,7 +44,8 @@ fn passes(leg: &Leg, hit: Instant, now: Instant) -> (Option<Instant>, Option<Ins
     let in_leg = |time: &Instant| *time >= leg.start && leg.end.is_none_or(|end| *time <= end);
 
     let last_turn = leg.end.map_or(turns_to(now), |end| turns_to(now).min(turns_to(end)));
-    let next_turn = (turns_to(now) + 1.0).max(turns_to(leg.start).max(0.0));
+    // `hit` is on the first revolution of the leg, so no pass comes before it.
+    let next_turn = (turns_to(now) + 1.0).max(0.0);
     (Some(pass(last_turn)).filter(in_leg), Some(pass(next_turn)).filter(|time| in_leg(time) && *time > now))
 }
 
@@ -68,7 +68,7 @@ pub fn hover_tracks(
     mut menu: ResMut<TrackMenu>,
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &Transform, &Freecam), With<PlanetariumCamera>>,
-    window: Query<&Window, With<PrimaryWindow>>,
+    window: Query<(&Window, &CursorOptions), With<PrimaryWindow>>,
     mut sampled: Local<Sampled>,
     mut dragged_px: Local<Option<f32>>,
 ) {
@@ -84,8 +84,12 @@ pub fn hover_tracks(
 
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let Ok((camera, camera_transform, freecam)) = cameras.single() else { return };
-    let Some(cursor) = window.single().ok().and_then(|window| window.cursor_position()) else { return };
-    if ctx.egui_wants_pointer_input() || menu.0.is_some() {
+    let Ok((window, cursor_options)) = window.single() else { return };
+    let Some(cursor) = window.cursor_position() else { return };
+    // The cursor is hidden while the camera has it. The release that ends a right click
+    // arrives while it is still hidden.
+    let hidden = !cursor_options.visible && !clicked;
+    if hidden || ctx.egui_wants_pointer_input() || menu.0.is_some() {
         return;
     }
 
@@ -102,9 +106,20 @@ pub fn hover_tracks(
     // The camera's `GlobalTransform` is a frame stale until `PostUpdate`.
     let camera_global = GlobalTransform::from(*camera_transform);
     let pointer = egui::pos2(cursor.x, cursor.y);
+    // `Camera::world_to_viewport` inverts the camera's matrix on every call, and a leg has
+    // up to thousands of points.
+    let Some(viewport) = camera.logical_viewport_rect() else { return };
+    let clip_from_world = camera.clip_from_view() * camera_global.to_matrix().inverse();
     let project = |point: DVec3| {
-        let world = point.to_render_relative(scale, freecam.bevy_pos);
-        camera.world_to_viewport(&camera_global, world).ok().map(|at| egui::pos2(at.x, at.y))
+        let clip = clip_from_world * point.to_render_relative(scale, freecam.bevy_pos).extend(1.0);
+        // Behind the camera.
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        let x = viewport.min.x + (ndc.x + 1.0) * 0.5 * viewport.width();
+        let y = viewport.min.y + (1.0 - ndc.y) * 0.5 * viewport.height();
+        Some(egui::pos2(x, y))
     };
 
     // (distance, craft, leg, instant on the leg, where on screen)
@@ -118,15 +133,17 @@ pub fn hover_tracks(
             else {
                 continue;
             };
-            let screen: Vec<Option<egui::Pos2>> =
-                points.iter().map(|(_, position)| project(origin + *position)).collect();
-            for (i, pair) in screen.windows(2).enumerate() {
-                let (Some(a), Some(b)) = (pair[0], pair[1]) else { continue };
-                let (distance, t) = to_segment(pointer, a, b);
-                if distance <= GRAB_PX && best.is_none_or(|(nearest, ..)| distance < nearest) {
-                    let time = points[i].0 + (points[i + 1].0 - points[i].0) * f64::from(t);
-                    best = Some((distance, *craft, index, time, a + (b - a) * t));
+            let mut before: Option<egui::Pos2> = None;
+            for (i, (_, position)) in points.iter().enumerate() {
+                let here = project(origin + *position);
+                if let (Some(a), Some(b)) = (before, here) {
+                    let (distance, t) = to_segment(pointer, a, b);
+                    if distance <= GRAB_PX && best.is_none_or(|(nearest, ..)| distance < nearest) {
+                        let time = points[i - 1].0 + (points[i].0 - points[i - 1].0) * f64::from(t);
+                        best = Some((distance, *craft, index, time, a + (b - a) * t));
+                    }
                 }
+                before = here;
             }
         }
     }
@@ -152,7 +169,7 @@ pub fn hover_tracks(
     painter.galley(corner, galley, COLOR);
 
     if clicked {
-        menu.open(cursor, craft, next.or(last).unwrap_or(hit), None);
+        menu.open(cursor, craft, next.or(last).unwrap_or(hit), Vec::new());
     }
 }
 

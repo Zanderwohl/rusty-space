@@ -389,7 +389,7 @@ enum Action {
     Plan,
 }
 
-const REFUSED_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 90, 80);
+pub(super) const REFUSED_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 90, 80);
 
 pub fn maneuver_window(
     mut contexts: EguiContexts,

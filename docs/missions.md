@@ -136,7 +136,9 @@ parent.
 
 **Causes and effects.** A keyframe with an authored event behind it is a cause: a deploy, an
 impulse, a burn's start, a separation, a docking, an end. It can be deleted, from the menu or
-the Event window. The keyframe a separation leaves on the released craft, and the one a
+the Event window. Deleting what creates a craft, a deploy or a separation, also removes every
+event left with no craft to act on, and drops an edit in progress on such a craft. Marks
+closer than the grab distance draw as one, so the menu lists each event under the pointer. The keyframe a separation leaves on the released craft, and the one a
 docking leaves on the host, lead to the same event. A sphere crossing, an impact and a
 burn's end are effects of the rules. They have no event, so they can be selected and read
 but not removed.
@@ -144,8 +146,8 @@ but not removed.
 **Track hover.** `presentation/track_hover.rs` finds the flown leg nearest the pointer in
 the 3D view, within 7 px on screen. It shows the craft's name with the last time the craft
 passed that point and the next time it will. A closed coast passes a point once a period
-for as long as the leg lasts. A right-click there, with the mouse moved less than 4 px since
-the press, opens the same add menu at the next pass, or at the last one if there is no next.
+for as long as the leg lasts. A right-click there, with the mouse moved no more than 4 px
+since the press, opens the same add menu at the next pass, or at the last one if there is no next.
 A right drag still turns the camera.
 
 In play the view pages when the head comes within a tenth of the width of the edge it is

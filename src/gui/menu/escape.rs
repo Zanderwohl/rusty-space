@@ -167,8 +167,13 @@ pub fn handle_escape_key(
     mut context: ResMut<EscMenuContext>,
     mut sim_time: ResMut<SimTime>,
     mut contexts: EguiContexts,
+    track_menu: Option<Res<crate::missions::TrackMenu>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    // This press closes the menu on a track.
+    if track_menu.is_some_and(|menu| menu.0.is_some()) {
         return;
     }
 
