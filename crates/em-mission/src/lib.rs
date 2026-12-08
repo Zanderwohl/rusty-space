@@ -42,4 +42,5 @@ pub use compile::{Compiled, Issue, Options, Reason, compile};
 pub use event::{BurnFrame, Event, EventKind, OrbitElements};
 pub use id::{AuthorId, CraftId, EventId};
 pub use log::MissionLog;
-pub use track::{Keyframe, KeyframeKind, Leg, Motion, Track, TrackPath};
+pub use em_sim::flight::{Keyframe, KeyframeKind, Leg, Motion, Path, TrackPath};
+pub use track::Track;

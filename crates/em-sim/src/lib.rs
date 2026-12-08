@@ -14,6 +14,7 @@ pub mod presets;
 pub mod propagate;
 pub mod system;
 pub mod events;
+pub mod flight;
 pub mod id;
 mod memo;
 pub mod collision;

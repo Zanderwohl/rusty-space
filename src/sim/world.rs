@@ -225,16 +225,18 @@ pub fn sync_transforms(
     system: Res<SimSystem>,
     view_settings: Res<crate::body::universe::save::ViewSettings>,
     camera: Query<&crate::camera::Freecam, With<crate::camera::PlanetariumCamera>>,
-    mut bodies: Query<(&BodyRef, &mut Transform, &mut Visibility)>,
+    mut bodies: Query<(&BodyRef, &mut Transform, Option<&mut Visibility>)>,
 ) {
     use crate::presentation::render_space::ToRender;
     let Ok(freecam) = camera.single() else { return };
     let scale = view_settings.distance_factor();
 
-    for (body, mut transform, mut visibility) in bodies.iter_mut() {
+    for (body, mut transform, visibility) in bodies.iter_mut() {
         let Some(i) = system.0.index_of(body.0) else { continue };
         let wanted = if system.0.exists(i) { Visibility::Inherited } else { Visibility::Hidden };
-        visibility.set_if_neq(wanted);
+        if let Some(mut visibility) = visibility {
+            visibility.set_if_neq(wanted);
+        }
         transform.translation = system.0.position(i).to_render_relative(scale, freecam.bevy_pos);
         transform.scale = Vec3::splat(view_settings.body_scale_factor(system.0.radius(i)));
     }

@@ -1,0 +1,411 @@
+//! Flying a craft: deploy, impulse, finite burn, separation, docking and end.
+//!
+//! A [`Flight`] builds one craft's [`Path`] as requests are applied to it in time order.
+//! Between requests the craft coasts, and the coast is searched for sphere-of-influence
+//! crossings and impacts. Nothing here reads the system's clock, so the same requests give
+//! the same path wherever the clock stands.
+//!
+//! A craft is a point mass that attracts nothing. Meters, meters a second, kilograms,
+//! newtons; simulation space.
+
+mod path;
+mod search;
+
+use em_foundations::time::{Instant, TimeDelta};
+use glam::DVec3;
+
+pub use path::{Keyframe, KeyframeKind, Leg, Motion, Path, TrackPath};
+
+use crate::burn::{self, BurnError, BurnFrame, BurnInput, BurnTable};
+use crate::id::BodyIndex;
+use crate::system::System;
+use crate::{influence, propagate};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Sphere-of-influence joins laid down after one request before the search stops. A
+    /// craft grazing a boundary can cross it repeatedly.
+    pub max_joins: usize,
+    /// How far along a coast to search, in revolutions of that coast.
+    pub search_revolutions: f64,
+    /// Docking needs the two craft within this distance, meters.
+    pub dock_range_m: f64,
+    /// Docking needs the two craft within this relative speed, meters a second.
+    pub dock_speed_m_s: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { max_joins: 8, search_revolutions: 6.0, dock_range_m: 1_000.0, dock_speed_m_s: 10.0 }
+    }
+}
+
+/// Why a request did not apply. The flight is unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// The craft has ended.
+    Ended,
+    /// The elements describe no orbit: parabolic, or not finite.
+    InvalidOrbit,
+    /// A deploy places the craft beyond the sphere of influence of its primary.
+    OutsideSphere,
+    /// Mass is not positive, a deployed craft is heavy enough to have a sphere of influence,
+    /// or a separation takes as much as the parent has.
+    InvalidMass,
+    /// The request falls inside a finite burn.
+    NotCoasting,
+    /// The burn needs more mass than the craft has, or has no thrust or duration.
+    BurnNotPossible,
+    /// The burn is too long to integrate accurately so close to its primary.
+    BurnTooLong,
+    /// The resulting state has no conic: zero velocity, or straight at the primary.
+    DegenerateState,
+    DockOutOfRange { distance_m: f64, speed_m_s: f64 },
+}
+
+/// A finite burn request.
+#[derive(Clone, Copy, Debug)]
+pub struct Burn {
+    /// In `frame`. Normalized on use.
+    pub direction: DVec3,
+    pub frame: BurnFrame,
+    pub thrust_n: f64,
+    pub exhaust_velocity_m_s: f64,
+    pub duration: TimeDelta,
+}
+
+pub struct Flight {
+    path: Path,
+    mass_kg: f64,
+    /// The open coast has been searched up to here.
+    cursor: Instant,
+    joins: usize,
+}
+
+struct Coast {
+    primary: BodyIndex,
+    position: DVec3,
+    velocity: DVec3,
+}
+
+impl Coast {
+    fn global(&self, system: &System, time: Instant) -> Result<(DVec3, DVec3), Refusal> {
+        let (position, velocity) =
+            propagate::state_at(system, self.primary, time).ok_or(Refusal::DegenerateState)?;
+        Ok((position + self.position, velocity + self.velocity))
+    }
+
+    fn to_inertial(&self, frame: BurnFrame, vector: DVec3) -> Result<DVec3, Refusal> {
+        burn::to_inertial(frame, vector, self.position, self.velocity).ok_or(Refusal::DegenerateState)
+    }
+
+    /// The same state about whichever body's sphere now contains it, if that is another one.
+    fn rehome(&self, system: &System, time: Instant) -> Option<Coast> {
+        let (position, velocity) = self.global(system, time).ok()?;
+        let primary = influence::containing_at(system, position, time)?;
+        if primary == self.primary {
+            return None;
+        }
+        let (primary_position, primary_velocity) = propagate::state_at(system, primary, time)?;
+        Some(Coast {
+            primary,
+            position: position - primary_position,
+            velocity: velocity - primary_velocity,
+        })
+    }
+}
+
+impl Flight {
+    /// A craft appears with this state relative to `primary`.
+    pub fn deploy(
+        system: &System,
+        primary: BodyIndex,
+        position: DVec3,
+        velocity: DVec3,
+        mass_kg: f64,
+        time: Instant,
+        event: Option<u128>,
+    ) -> Result<Self, Refusal> {
+        // A craft heavy enough for a sphere of influence would, once it is a body in the
+        // system, change what the same requests produce.
+        if !(mass_kg > 0.0 && mass_kg < influence::MIN_SPHERE_MASS_KG) {
+            return Err(Refusal::InvalidMass);
+        }
+        if let Some(soi) = influence::soi_at(system, primary, time)
+            && !soi.contains(soi.center + position)
+        {
+            return Err(Refusal::OutsideSphere);
+        }
+        let mut flight = Self::new(mass_kg, time);
+        flight.push_coast(system, primary, position, velocity, time).map_err(|_| Refusal::InvalidOrbit)?;
+        flight.keyframe(time, KeyframeKind::Deploy, event);
+        Ok(flight)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn into_path(self) -> Path {
+        self.path
+    }
+
+    /// After every request applied so far.
+    pub fn mass_kg(&self) -> f64 {
+        self.mass_kg
+    }
+
+    /// Follow the open coast to `until`, or as far as the search looks, laying down joins
+    /// and ending the path on an impact.
+    pub fn advance(&mut self, system: &System, options: &Options, until: Option<Instant>) {
+        search::advance(system, options, self, until);
+    }
+
+    /// An instantaneous change of velocity. With an exhaust velocity it spends mass by the
+    /// rocket equation.
+    pub fn impulse(
+        &mut self,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        delta_v: DVec3,
+        frame: BurnFrame,
+        exhaust_velocity_m_s: Option<f64>,
+        event: Option<u128>,
+    ) -> Result<(), Refusal> {
+        let coast = self.coast_at(system, options, time)?;
+        let delta_v = coast.to_inertial(frame, delta_v)?;
+        let mass_before = self.mass_kg;
+        if let Some(exhaust) = exhaust_velocity_m_s {
+            if exhaust.is_nan() || exhaust <= 0.0 {
+                return Err(Refusal::BurnNotPossible);
+            }
+            self.mass_kg *= em_foundations::math::exp(-delta_v.length() / exhaust);
+        }
+        if let Err(refusal) =
+            self.push_coast(system, coast.primary, coast.position, coast.velocity + delta_v, time)
+        {
+            self.mass_kg = mass_before;
+            return Err(refusal);
+        }
+        self.joins = 0;
+        self.keyframe(time, KeyframeKind::Impulse, event);
+        Ok(())
+    }
+
+    /// A finite burn, integrated about the primary it starts in. The primary is checked
+    /// again only when the burn ends.
+    pub fn burn(
+        &mut self,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        burn: &Burn,
+        event: Option<u128>,
+    ) -> Result<(), Refusal> {
+        let coast = self.coast_at(system, options, time)?;
+        let mu = system.gravitational_constant() * system.mass(coast.primary);
+        let table = BurnTable::integrate(&BurnInput {
+            start: time,
+            duration: burn.duration,
+            position: coast.position,
+            velocity: coast.velocity,
+            mass_kg: self.mass_kg,
+            mu,
+            surface_radius: system.radius(coast.primary),
+            direction: burn.direction,
+            frame: burn.frame,
+            thrust_n: burn.thrust_n,
+            exhaust_velocity_m_s: burn.exhaust_velocity_m_s,
+        })
+        .map_err(|error| match error {
+            BurnError::NotPossible => Refusal::BurnNotPossible,
+            BurnError::TooLong => Refusal::BurnTooLong,
+        })?;
+        let burn_end = table.end();
+        let hit_surface = table.hit_surface();
+        let (position, velocity) = table.state_at(burn_end);
+        let mass_after = table.mass_at(burn_end);
+
+        // A long burn can carry the craft out of the sphere it started in.
+        let after = Coast { primary: coast.primary, position, velocity };
+        let after = after.rehome(system, burn_end).unwrap_or(after);
+        // Checked before anything changes, so a burn that cannot be followed is skipped whole.
+        let after_mu = system.gravitational_constant() * system.mass(after.primary);
+        let coastable = search::coast_arc(
+            system.name(after.primary), after_mu, after.position, after.velocity, burn_end,
+        )
+        .is_some();
+        if !hit_surface && !coastable {
+            return Err(Refusal::DegenerateState);
+        }
+
+        self.close(time);
+        self.path.legs.push(Leg {
+            start: time,
+            end: Some(burn_end),
+            primary: system.id(coast.primary),
+            mass_kg: self.mass_kg,
+            motion: Motion::Burn(table),
+        });
+        self.mass_kg = mass_after;
+        self.joins = 0;
+        self.keyframe(time, KeyframeKind::BurnStart, event);
+
+        if hit_surface {
+            self.finish(burn_end, KeyframeKind::Impact(system.id(coast.primary)), None);
+        } else {
+            self.push_coast(system, after.primary, after.position, after.velocity, burn_end)?;
+            self.keyframe(burn_end, KeyframeKind::BurnEnd, None);
+        }
+        Ok(())
+    }
+
+    /// Part of the craft leaves as a new craft of `mass_kg`, with `delta_v` between the
+    /// two. Momentum is conserved about the pair's common velocity.
+    pub fn separate(
+        &mut self,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        mass_kg: f64,
+        delta_v: DVec3,
+        frame: BurnFrame,
+        event: Option<u128>,
+    ) -> Result<Flight, Refusal> {
+        let coast = self.coast_at(system, options, time)?;
+        let parent_mass = self.mass_kg - mass_kg;
+        if !(mass_kg > 0.0 && parent_mass > 0.0) {
+            return Err(Refusal::InvalidMass);
+        }
+        let delta_v = coast.to_inertial(frame, delta_v)?;
+        let child_velocity = coast.velocity + delta_v * (parent_mass / self.mass_kg);
+        let parent_velocity = coast.velocity - delta_v * (mass_kg / self.mass_kg);
+
+        let mut child = Flight::new(mass_kg, time);
+        child.push_coast(system, coast.primary, coast.position, child_velocity, time)?;
+        child.keyframe(time, KeyframeKind::Separated, event);
+
+        let mass_before = self.mass_kg;
+        self.mass_kg = parent_mass;
+        if let Err(refusal) =
+            self.push_coast(system, coast.primary, coast.position, parent_velocity, time)
+        {
+            self.mass_kg = mass_before;
+            return Err(refusal);
+        }
+        self.joins = 0;
+        self.keyframe(time, KeyframeKind::Separate, event);
+        Ok(child)
+    }
+
+    /// This craft joins `host` and ends. The pair continues from its center of mass with
+    /// its combined momentum.
+    pub fn dock(
+        &mut self,
+        host: &mut Flight,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        event: Option<u128>,
+    ) -> Result<(), Refusal> {
+        let coast = self.coast_at(system, options, time)?;
+        let (position, velocity) = coast.global(system, time)?;
+        let arriving_mass = self.mass_kg;
+
+        let host_coast = host.coast_at(system, options, time)?;
+        let (host_position, host_velocity) = host_coast.global(system, time)?;
+        let distance_m = (position - host_position).length();
+        let speed_m_s = (velocity - host_velocity).length();
+        if distance_m > options.dock_range_m || speed_m_s > options.dock_speed_m_s {
+            return Err(Refusal::DockOutOfRange { distance_m, speed_m_s });
+        }
+
+        let host_share = host.mass_kg / (host.mass_kg + arriving_mass);
+        let joined_position = host_coast.position + (position - host_position) * (1.0 - host_share);
+        let joined_velocity = host_coast.velocity + (velocity - host_velocity) * (1.0 - host_share);
+        host.mass_kg += arriving_mass;
+        if let Err(refusal) =
+            host.push_coast(system, host_coast.primary, joined_position, joined_velocity, time)
+        {
+            host.mass_kg -= arriving_mass;
+            return Err(refusal);
+        }
+        host.joins = 0;
+        host.keyframe(time, KeyframeKind::Docked, event);
+        self.finish(time, KeyframeKind::Dock, event);
+        Ok(())
+    }
+
+    pub fn end(
+        &mut self,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        event: Option<u128>,
+    ) -> Result<(), Refusal> {
+        self.coast_at(system, options, time)?;
+        self.finish(time, KeyframeKind::End, event);
+        Ok(())
+    }
+
+    fn new(mass_kg: f64, at: Instant) -> Self {
+        Self { path: Path::default(), mass_kg, cursor: at, joins: 0 }
+    }
+
+    fn keyframe(&mut self, time: Instant, kind: KeyframeKind, event: Option<u128>) {
+        self.path.keyframes.push(Keyframe { time, kind, event });
+    }
+
+    fn close(&mut self, time: Instant) {
+        if let Some(last) = self.path.legs.last_mut() {
+            last.end = Some(time);
+        }
+    }
+
+    fn finish(&mut self, time: Instant, kind: KeyframeKind, event: Option<u128>) {
+        self.close(time);
+        self.path.end = Some(time);
+        self.keyframe(time, kind, event);
+    }
+
+    /// End the leg in force at `time` and start a coast from this state about `primary`.
+    fn push_coast(
+        &mut self,
+        system: &System,
+        primary: BodyIndex,
+        position: DVec3,
+        velocity: DVec3,
+        time: Instant,
+    ) -> Result<(), Refusal> {
+        let mu = system.gravitational_constant() * system.mass(primary);
+        let arc = search::coast_arc(system.name(primary), mu, position, velocity, time)
+            .ok_or(Refusal::DegenerateState)?;
+        self.close(time);
+        self.path.legs.push(Leg {
+            start: time,
+            end: None,
+            primary: system.id(primary),
+            mass_kg: self.mass_kg,
+            motion: Motion::Coast { arc, mu },
+        });
+        self.cursor = time;
+        Ok(())
+    }
+
+    /// Follow the coast to `time`, then give its primary and the state relative to it.
+    fn coast_at(&mut self, system: &System, options: &Options, time: Instant) -> Result<Coast, Refusal> {
+        self.advance(system, options, Some(time));
+        if self.path.end.is_some() {
+            return Err(Refusal::Ended);
+        }
+        let leg = self.path.legs.last().ok_or(Refusal::Ended)?;
+        if time < leg.start {
+            // Requests apply in time order, so only a burn still running can start later.
+            return Err(Refusal::NotCoasting);
+        }
+        let primary = system.index_of(leg.primary).ok_or(Refusal::Ended)?;
+        let (position, velocity) = leg.local_state_at(time).ok_or(Refusal::DegenerateState)?;
+        Ok(Coast { primary, position, velocity })
+    }
+}

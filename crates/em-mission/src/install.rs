@@ -12,11 +12,10 @@ use std::collections::BTreeMap;
 use em_sim::appearance::Appearance;
 use em_sim::body::BodyInfo;
 use em_sim::id::{BodyId, BodyIndex};
-use em_sim::motive::{Frontier, Lifetime, Motive, MotiveSelection, TransitionEvent};
 use em_sim::system::{BodyDef, System};
 
 use crate::id::CraftId;
-use crate::track::{Motion, Track};
+use crate::track::Track;
 
 /// On every craft body, and on nothing else.
 pub const CRAFT_TAG: &str = "craft";
@@ -56,7 +55,7 @@ pub fn sync(system: &mut System, tracks: &BTreeMap<CraftId, Track>) {
     }
 
     for (id, track) in wanted {
-        let Some(motive) = motive_of(system, track) else { continue };
+        let Some(motive) = track.motive(system) else { continue };
         let mass = track.legs[0].mass_kg;
         match system.index_of(id) {
             Some(i) => {
@@ -87,43 +86,12 @@ pub fn sync(system: &mut System, tracks: &BTreeMap<CraftId, Track>) {
     }
 }
 
-/// `None` when a leg's primary is no longer in the arena.
-fn motive_of(system: &System, track: &Track) -> Option<Motive> {
-    let mut motive = Motive::empty();
-    let mut previous_primary = None;
-    for leg in &track.legs {
-        let primary = system.name(system.index_of(leg.primary)?).to_string();
-        let event = match previous_primary {
-            None => TransitionEvent::Epoch,
-            Some(before) if before != leg.primary => TransitionEvent::SOIChange,
-            Some(_) => TransitionEvent::Impulse,
-        };
-        let selection = match &leg.motion {
-            Motion::Coast { arc, mu } => {
-                let mut arc = arc.clone();
-                arc.primary_id = primary;
-                // The primary's own mu, as the compiler used. Left unset, the arena would
-                // add the craft's mass and the body would drift off its track.
-                arc.gravitational_parameter = Some(*mu);
-                MotiveSelection::Keplerian(arc)
-            }
-            Motion::Burn(table) => {
-                MotiveSelection::Sampled { primary_id: primary, table: table.clone() }
-            }
-        };
-        motive.insert_event(leg.start, event, selection);
-        previous_primary = Some(leg.primary);
-    }
-    motive.set_lifetime(Lifetime { from: track.start(), until: track.end });
-    // The compiler has already found every crossing; the patch solver must not search again.
-    motive.set_frontier(Frontier::Complete);
-    Some(motive)
-}
-
 #[cfg(test)]
 mod tests {
     use em_foundations::time::{Instant, TimeDelta};
     use em_sim::propagate;
+
+    use em_sim::motive::Motive;
 
     use super::*;
     use crate::event::{BurnFrame, Event, EventKind, OrbitElements};
