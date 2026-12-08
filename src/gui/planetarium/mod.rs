@@ -201,6 +201,7 @@ impl Plugin for PlanetariumUI {
                     .after(missions::recompile_missions),
                 timeline::timeline_input
                     .before(world::advance_simulation),
+                timeline::color_row_labels,
                 timeline::layout_strip
                     .after(world::advance_simulation)
                     .after(timeline::rebuild_rows),

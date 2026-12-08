@@ -227,6 +227,11 @@ fn handle_gotos (
                 let max_child_sma = find_max_child_sma(&info.id, &system.0, sim_time.time);
                 if max_child_sma > 0.0 {
                     1.5 * max_child_sma * view_settings.distance_factor()
+                } else if let Some(local) = system.0.local_position(index).filter(|_| {
+                    em_mission::install::is_craft(&system.0, index)
+                }) {
+                    // A craft has no size to stand off from, so use its orbit's.
+                    0.25 * local.length() * view_settings.distance_factor()
                 } else {
                     3.0 * view_settings.distance_factor()
                 }

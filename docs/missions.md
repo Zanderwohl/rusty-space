@@ -13,9 +13,17 @@ players.
 
 ## Model
 
-- **Bodies** are the fixed ephemeris in `em_sim::System`. Missions never change it. Newtonian
-  bodies are not part of the game.
-- **Craft** are point masses that attract nothing. They are not in `System`.
+- **Bodies** are everything in `em_sim::System`. The planets and moons are a fixed
+  ephemeris that missions never change. Newtonian bodies are not part of the game.
+- **Craft** are bodies too. `em_mission::install::sync` writes each compiled track into
+  the `System` as a body tagged `craft`: its legs become the body's motive timeline and
+  its span becomes the body's lifetime. A craft attracts nothing, because a body under
+  1e9 kg has no sphere of influence. Craft bodies are derived from the log, are rewritten
+  when the tracks change, and are left out of saves.
+- **Lifetimes.** `em_sim::motive::Lifetime` is the span a body exists over. Outside it
+  `propagate::state_at` returns `None` and `System::exists` is false; the state columns
+  then hold whatever was last written, so a reader of them checks `exists` first. Any
+  body can have a lifetime. The SQLite save does not store one yet.
 - **An event** is a request at a simulation time: deploy, impulse, burn, separate, dock, end.
   It stores what the player asked for, never the resulting orbit.
 - **The log** is the set of events plus the ids of removed events. Both only grow, so merging
@@ -29,7 +37,7 @@ players.
   An event that cannot apply becomes an issue and is skipped. This is how an event inserted
   in the past breaks later ones.
 - **A track** is a list of legs. A coast leg is a conic about one body. A burn leg is a table
-  integrated at compile time. Both answer for any instant, so scrubbing is a lookup.
+  integrated at compile time (`em_sim::burn`); in the arena it is the `Sampled` motion kind. Both answer for any instant, so scrubbing is a lookup.
 - **Keyframes** mark where a track changes: authored events, sphere-of-influence crossings,
   burn ends, impacts. They are what the timeline draws.
 - **Would-be paths.** A coast leg still evaluates after its end. That is the path the craft
@@ -62,6 +70,16 @@ generation changes. Views rebuild only when the compiled tracks differ. `present
 for where the craft would have gone when an impulse, a burn or a sphere entry cut the leg
 short. Would-be paths have a toggle in the Controls window.
 
+**Craft as bodies.** After a recompile that changes the tracks, the app installs the craft
+and evaluates the arena. Each craft then has a `BodyRef` entity like any body, with a
+`missions::Mission` component naming its craft. It is hidden outside its lifetime, can be
+picked in the 3D view (ahead of a body under the same cursor), selected, and followed with
+the go-to and focus keys. The body editor shows a craft's motion read-only, and the
+encounter solver skips craft because their joins are already on the timeline. A craft body's
+mass is its mass at deployment; it does not follow a burn. The track renderer still draws
+craft paths, since a track keeps what a body does not: keyframes and legs evaluable past
+their end.
+
 A track is drawn in the frame of its reference body: the nearest body that every leg's
 primary is or descends from. A leg about another body is placed where that body is,
 relative to the reference, at the instant of the leg nearest the clock. A leg in flight is
@@ -85,6 +103,7 @@ parent.
 | Click a mark | Set the clock to it. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
 | Double-click a row | Fit that craft. |
+| Click a row's name | Select the craft. The name of the selected craft is orange. |
 | `<>` button | Fit every craft. |
 | `v` button | Collapse to the ruler. |
 
@@ -97,6 +116,8 @@ moving toward.
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, adding events from the strip, scrolling past eight rows, and hovering a track in the 3D view to find it on the strip. |
 | Maneuver editor | Writes events to the log. Never writes the arena. |
+| Mission mechanics in `em-sim` | Lifetimes, the burn integrator and the sampled motion kind are there. Separation, docking and the replay of events still live in `em_mission::compile`. |
+| Lifetimes in saves | The SQLite format stores no lifetime, so only craft have one in practice. |
 | Persistence | An `events` table in the `.em` SQLite file. Tracks are derived and are not saved. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

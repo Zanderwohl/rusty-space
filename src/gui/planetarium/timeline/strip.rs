@@ -10,7 +10,7 @@ use em_mission::{CraftId, EventKind, KeyframeKind, Motion, Track};
 use em_sim::id::BodyId;
 use em_ui::timeline;
 
-use crate::gui::planetarium::MissionClockSettings;
+use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings};
 use crate::gui::style::vfd;
 use crate::missions::Missions;
 use crate::sim::SimTime;
@@ -40,6 +40,24 @@ pub struct Strip {
     ticks: Vec<(Entity, Entity)>,
     built: Option<u64>,
     ticks_for: Option<(u64, u64, u32, u8)>,
+}
+
+#[derive(Component)]
+pub struct RowLabel(CraftId);
+
+const SELECTED_LABEL: Color = Color::srgb(1.0, 0.55, 0.12);
+
+pub fn color_row_labels(
+    focused: Res<FocusedBodyState>,
+    mut labels: Query<(&RowLabel, &mut TextColor)>,
+) {
+    for (label, mut color) in &mut labels {
+        let selected = focused.is_focused(&em_mission::install::body_name(label.0));
+        let wanted = if selected { SELECTED_LABEL } else { vfd::TEXT };
+        if color.0 != wanted {
+            color.0 = wanted;
+        }
+    }
 }
 
 /// A rectangle spanning a stretch of time. `to: None` runs to the right edge.
@@ -328,6 +346,7 @@ pub fn rebuild_rows(
             ))
             .id();
         commands.spawn((
+            RowLabel(track.craft),
             text(&track.name, 12.0, vfd::TEXT),
             Node {
                 position_type: PositionType::Absolute,

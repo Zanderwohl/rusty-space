@@ -13,6 +13,7 @@ use bevy_egui::{EguiContexts, egui};
 use em_ui::timeline::View;
 
 use crate::foundations::time::Instant;
+use crate::gui::planetarium::FocusedBodyState;
 use crate::gui::settings::Settings;
 use crate::missions::{HoveredKeyframe, Missions, TrackHover};
 use crate::sim::SimTime;
@@ -21,7 +22,7 @@ use crate::sim::world::SimSystem;
 mod ruler;
 mod strip;
 
-pub use strip::{StripRows, despawn_strip, layout_strip, rebuild_rows, spawn_strip};
+pub use strip::{StripRows, color_row_labels, despawn_strip, layout_strip, rebuild_rows, spawn_strip};
 
 const RULER_HEIGHT: f32 = 24.0;
 const ROW_HEIGHT: f32 = 20.0;
@@ -94,6 +95,7 @@ pub fn timeline_input(
     mut timeline: ResMut<Timeline>,
     mut sim_time: ResMut<SimTime>,
     mut hover: ResMut<TrackHover>,
+    mut focused: ResMut<FocusedBodyState>,
     rows: Res<StripRows>,
     missions: Res<Missions>,
     settings: Res<Settings>,
@@ -195,6 +197,8 @@ pub fn timeline_input(
         } else if let (true, Some(row)) = (double, row) {
             let (from, to) = rows.0[row].extent;
             timeline.view.frame(from, to.max(from + 3_600.0), width);
+        } else if let (true, Some(row)) = (at.x < 0.0, row) {
+            focused.current_body_id = Some(em_mission::install::body_name(rows.0[row].craft));
         } else if at.x >= 0.0 {
             if row.is_none() || (at.x - head).abs() <= GRAB_PX {
                 timeline.drag = Some(Drag::Scrub);
