@@ -157,3 +157,7 @@ impl UniverseFile {
         self.save()
     }
 }
+
+/// A tag the show/hide panel fills with the selected body's primaries. Its members follow
+/// the selection, so they are not saved and are not a body's own tags.
+pub const PRIMARY_TAG: &str = "Primary";

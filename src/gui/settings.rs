@@ -29,7 +29,7 @@ pub enum PositionReference {
     /// The body the current primary orbits, where that body is now. A path near a moon is
     /// then drawn as it moves about the planet.
     Parent,
-    /// Nothing: each point is where the craft or body is in the ecliptic frame at that
+    /// No body: each point is where the craft or body is in the ecliptic frame at that
     /// instant.
     Ecliptic,
 }

@@ -233,6 +233,12 @@ pub fn deploy_window(
                 .by_name(&primary)
                 .and_then(|body| system.parent(body))
                 .map(|body| format!("{} equator", system.info(body).display_name()));
+            // About a body that orbits nothing the two equators are the same plane, and
+            // only one is offered.
+            if parent.is_none() && plane == Plane::ParentEquator {
+                plane = Plane::Equator;
+                orbit.plane = Plane::Equator;
+            }
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut plane, Plane::Equator, "Equator");
                 // A body that orbits nothing has no other equator to offer.

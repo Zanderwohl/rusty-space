@@ -106,7 +106,15 @@ pub fn reconstruct_universe_file(
         gui_speed: sim_time.gui_speed,
         max_frame_time: sim_time.max_frame_time,
     };
-    let mut contents = system.to_contents(time, physics.clone(), view_settings.clone());
+    let mut view = view_settings.clone();
+    // Kept by the show/hide panel from the simulation. Saved, the members would be read
+    // back as tags the bodies carry.
+    for followed in [em_mission::install::CRAFT_TAG, crate::body::universe::save::PRIMARY_TAG] {
+        if let Some(tag) = view.tags.get_mut(followed) {
+            tag.members.clear();
+        }
+    }
+    let mut contents = system.to_contents(time, physics.clone(), view);
     // Craft are rebuilt from the mission log, so a saved copy would only go stale.
     contents.bodies.retain(|body| match body {
         em_sim::universe::SomeBody::CompoundMotiveEntry(entry) => {

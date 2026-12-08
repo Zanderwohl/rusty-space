@@ -3,6 +3,8 @@ use bevy_egui::{egui, EguiContexts};
 
 use std::collections::HashSet;
 
+use em_sim::id::BodyIndex;
+use em_sim::system::System;
 use em_sim::universe::TagState;
 
 use crate::body::universe::save::ViewSettings;
@@ -30,8 +32,7 @@ const TAG_ORDER: &[&str] = &[
 
 /// The tag every craft's body carries.
 const CRAFT_TAG: &str = em_mission::install::CRAFT_TAG;
-/// A tag this panel keeps: the bodies the selected body orbits, from its primary up.
-pub const PRIMARY_TAG: &str = "Primary";
+use crate::body::universe::save::PRIMARY_TAG;
 
 /// Keeps the members of the two tags that follow the simulation: every craft, and the
 /// selected body's primaries. Their rows are on by default.
@@ -41,28 +42,37 @@ pub fn sync_followed_tags(
     focused: Res<FocusedBodyState>,
 ) {
     let system = &system.0;
-    let craft: HashSet<String> = system
-        .indices()
-        .filter(|&body| em_mission::install::is_craft(system, body))
-        .map(|body| system.info(body).id.clone())
-        .collect();
-    let mut primaries = HashSet::new();
-    let mut body = focused.current_body_id.as_deref().and_then(|id| system.by_name(id));
-    while let Some(primary) = body.and_then(|body| system.parent(body)) {
-        primaries.insert(system.info(primary).id.clone());
-        body = Some(primary);
+    let craft = || system.indices().filter(|&body| em_mission::install::is_craft(system, body));
+    let primaries = || {
+        let selected = focused.current_body_id.as_deref().and_then(|id| system.by_name(id));
+        std::iter::successors(selected.and_then(|body| system.parent(body)), |&body| system.parent(body))
+    };
+    sync_tag(&mut view_settings, system, CRAFT_TAG, craft);
+    sync_tag(&mut view_settings, system, PRIMARY_TAG, primaries);
+}
+
+/// Compared before anything is built or written: this runs every frame, and writing would
+/// mark the settings changed.
+fn sync_tag<I: Iterator<Item = BodyIndex>>(
+    view_settings: &mut ResMut<ViewSettings>,
+    system: &System,
+    tag: &str,
+    bodies: impl Fn() -> I,
+) {
+    let current = view_settings.tags.get(tag);
+    let same = current.is_some_and(|state| {
+        bodies().count() == state.members.len()
+            && bodies().all(|body| state.members.contains(&system.info(body).id))
+    });
+    if same {
+        return;
     }
-    for (tag, members) in [(CRAFT_TAG, craft), (PRIMARY_TAG, primaries)] {
-        // Compared first: writing would mark the settings changed every frame.
-        if view_settings.tags.get(tag).is_some_and(|state| state.members == members) {
-            continue;
-        }
-        let state = view_settings
-            .tags
-            .entry(tag.to_string())
-            .or_insert(TagState { shown: true, trajectory: true, ..Default::default() });
-        state.members = members;
-    }
+    let members: HashSet<String> = bodies().map(|body| system.info(body).id.clone()).collect();
+    view_settings
+        .tags
+        .entry(tag.to_string())
+        .or_insert(TagState { shown: true, trajectory: true, ..Default::default() })
+        .members = members;
 }
 
 #[derive(Clone, PartialEq)]
@@ -285,7 +295,6 @@ mod tests {
     use em_foundations::time::Instant;
     use em_sim::presets::soi_test;
     use em_sim::propagate;
-    use em_sim::system::System;
 
     use super::*;
 

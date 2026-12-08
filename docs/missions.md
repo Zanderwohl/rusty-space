@@ -123,11 +123,21 @@ The position reference says what a path is drawn about. It applies to craft trac
 - *Ecliptic.* Each point is where the craft or body is in the ecliptic frame at that
   instant.
 
-Outside its own primary's frame a closed leg is drawn for its whole span. One with no end is
-drawn for the revolution the clock is in, and is baked again when the clock enters the next
-one; a keyframe on another revolution is marked at the same point of the one drawn. A body's
-closed orbit is drawn for the cycle the clock is in, and its apsis markers and the pointer's
-hit on the line are off, because both are worked out for the orbit about the primary.
+Outside its own primary's frame a closed leg of up to 16 revolutions is drawn for its whole
+span. A longer one, or one with no end, is drawn one revolution at a time: the one the clock
+is in, the first before the leg and the last after it. Only that leg's mesh is baked again
+when the clock enters the next revolution, and at most every 0.1 s of real time, so at a
+high time warp the revolution drawn can trail the clock. A keyframe on another revolution is
+marked at the same point of the one drawn. A track drawn against other bodies is baked again
+when one of them moves differently. A leg that cannot be placed against the frame's body,
+because that body is integrated and has no state at another instant, is drawn about its
+primary.
+
+A body's closed orbit is drawn for the cycle the clock is in, from propagated positions so
+that precession is included, with the same 0.1 s limit. Its apsis markers and the pointer's
+hit on the line are off, because both are worked out for the orbit about the primary. The
+maneuver gizmo's axes are directions about the primary, so its prograde arrow is not
+tangent to a track drawn in another frame.
 
 The orientation reference says which plane a new craft's elements are measured from: the
 primary's equator, the equator of the body the primary orbits, or the ecliptic. The plane is
@@ -145,7 +155,7 @@ is on. The name is the label of the craft's body, drawn as every body's is. A cr
 its diamond and the rings on its track are pale green, and orange while it is selected; a
 selected body's orbit line is orange too. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
 Primary holds the selected body's primary and every body above that one. Both start with
-names and paths on. A track that is hidden cannot be hovered.
+names and paths on, and their members are not saved. A track that is hidden cannot be hovered.
 
 **Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
 math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall

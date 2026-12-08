@@ -45,27 +45,34 @@ pub fn cycle(now: f64, start: f64, size: f64) -> i64 {
     if size > 0.0 { ((now - start) / size).floor() as i64 } else { 0 }
 }
 
-/// One cycle of a body's path in `frame`, from samples about its primary keyed by seconds
-/// into the cycle. Returns positions in meters from an origin, and that origin when it is a
-/// fixed place in the ecliptic frame and not the frame's body. `None` when a body has no
-/// state at one of the instants.
+/// Real seconds between two bakes that differ only in the cycle. At a high time warp the
+/// clock enters a new cycle of a short orbit every frame.
+pub const CYCLE_REBAKE_SECONDS: f64 = 0.1;
+
+/// One cycle of `body`'s path in `frame`, at the instants `offsets` seconds after
+/// `cycle_start` (seconds since J2000). Returns positions in meters from an origin, and
+/// that origin when it is a fixed place in the ecliptic frame and not the frame's body.
+/// `None` when a body has no state at one of the instants.
+///
+/// The positions are propagated, not taken from the orbit's cached samples: those are
+/// about the primary at the orbit's epoch and miss the precession since.
 pub fn cycle_points(
     system: &System,
-    primary: BodyIndex,
+    body: BodyIndex,
     frame: LineFrame,
-    samples: &[(f64, DVec3)],
+    offsets: impl Iterator<Item = f64>,
     cycle_start: f64,
 ) -> Option<(Vec<DVec3>, Option<DVec3>)> {
-    let mut points = Vec::with_capacity(samples.len());
-    for (into_cycle, about_primary) in samples {
-        let time = Instant::from_seconds_since_j2000(cycle_start + into_cycle);
-        let primary_at = propagate::state_at(system, primary, time)?.0;
+    let mut points = Vec::new();
+    for offset in offsets {
+        let time = Instant::from_seconds_since_j2000(cycle_start + offset);
+        let at = propagate::state_at(system, body, time)?.0;
         let frame_at = match frame {
-            LineFrame::Body(body) => propagate::state_at(system, body, time)?.0,
-            LineFrame::Own => primary_at,
+            LineFrame::Body(about) => propagate::state_at(system, about, time)?.0,
+            LineFrame::Own => propagate::state_at(system, system.parent(body)?, time)?.0,
             LineFrame::Ecliptic => DVec3::ZERO,
         };
-        points.push(primary_at - frame_at + *about_primary);
+        points.push(at - frame_at);
     }
     if frame != LineFrame::Ecliptic {
         return Some((points, None));
@@ -92,15 +99,16 @@ mod tests {
         let luna = system.by_name("Luna").unwrap();
         let earth = system.parent(luna).unwrap();
         let sun = system.parent(earth).unwrap();
-        let about_earth = system.position(luna) - system.position(earth);
-
-        let samples = [(86_400.0 * 3.0, about_earth)];
-        let (about_sun, fixed) = cycle_points(&system, earth, LineFrame::Body(sun), &samples, 0.0).unwrap();
+        let at = [86_400.0 * 3.0].into_iter();
+        let (about_sun, fixed) = cycle_points(&system, luna, LineFrame::Body(sun), at.clone(), 0.0).unwrap();
         assert!(fixed.is_none());
         assert!((system.position(sun) + about_sun[0] - system.position(luna)).length() < 1.0);
 
-        let (ecliptic, fixed) = cycle_points(&system, earth, LineFrame::Ecliptic, &samples, 0.0).unwrap();
+        let (ecliptic, fixed) = cycle_points(&system, luna, LineFrame::Ecliptic, at.clone(), 0.0).unwrap();
         assert!((fixed.unwrap() + ecliptic[0] - system.position(luna)).length() < 1.0);
+
+        let (about_earth, _) = cycle_points(&system, luna, LineFrame::Own, at, 0.0).unwrap();
+        assert!((system.position(earth) + about_earth[0] - system.position(luna)).length() < 1.0);
 
         assert_eq!(cycle(250.0, 0.0, 100.0), 2);
         assert_eq!(cycle(-50.0, 0.0, 100.0), -1);

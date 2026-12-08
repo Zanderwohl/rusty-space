@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use bevy_egui::{EguiContexts, egui};
@@ -19,7 +20,6 @@ use em_mission::{CraftId, KeyframeKind, Leg, Motion, Track};
 use em_sim::id::BodyId;
 use em_sim::system::System;
 use em_sim::{influence, propagate};
-use bevy::math::DVec3;
 
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -77,8 +77,12 @@ pub(super) fn overlay_color(focused: &FocusedBodyState, craft: CraftId) -> egui:
 #[derive(Component)]
 pub struct TrackLeg {
     craft: CraftId,
+    /// The id of the craft's body, which the show/hide panel and the selection go by.
+    body: String,
     /// When the leg starts, which also tells it apart from the craft's other legs.
     start: Instant,
+    /// The [`leg_turn`] the mesh was baked for.
+    turn: i64,
     /// When the craft is on this leg.
     span: (Instant, Option<Instant>),
     origin: Origin,
@@ -102,13 +106,13 @@ pub(super) const SELECTED_PATH_COLOR: LinearRgba = LinearRgba::new(1.0, 0.55, 0.
 /// One material per look a leg can have, in one color.
 #[derive(Default)]
 struct Looks {
-    /// Solid: the leg in flight.
+    /// The leg in flight is solid.
     in_flight: Handle<TrajectoryMaterial>,
-    /// Dashed: a flown leg, or one to come.
+    /// A flown leg, or one to come, is dashed.
     idle: Handle<TrajectoryMaterial>,
     in_flight_hovered: Handle<TrajectoryMaterial>,
     idle_hovered: Handle<TrajectoryMaterial>,
-    /// Dotted.
+    /// Where the craft would have gone is dotted.
     would_be: Handle<TrajectoryMaterial>,
 }
 
@@ -134,19 +138,58 @@ pub struct TrackMeshes {
     selected: Looks,
     /// View scale the meshes were baked at.
     built: Option<f64>,
-    /// `Missions::track_print`, [`Frame`] and [`track_turn`] of each craft whose legs are
-    /// baked.
-    baked: BTreeMap<CraftId, (u64, Frame, i64)>,
+    /// What each craft's legs were baked from.
+    baked: BTreeMap<CraftId, BakedFrom>,
+    /// Real seconds since startup when legs were last baked again for a new revolution.
+    turned_at: f64,
+}
+
+/// A track's print, its frame, and a print of the bodies the frame draws it against.
+pub(super) type BakedFrom = (u64, Frame, u64);
+
+/// What `craft`'s legs have to be baked from at `now`. `None` for a craft with no track.
+pub(super) fn baked_from(
+    system: &System,
+    missions: &Missions,
+    track: &Track,
+    settings: &Settings,
+    focused: &FocusedBodyState,
+    now: Instant,
+) -> Option<BakedFrom> {
+    let frame = craft_frame(system, track, settings, focused, now);
+    Some((missions.track_print(track.craft)?, frame, bodies_print(system, track, frame)))
+}
+
+/// Changes when a body that `frame` draws `track` against moves differently. The track's
+/// own print covers only its legs about their primaries. Zero when every leg is drawn
+/// about its own primary, where no other body's path matters.
+fn bodies_print(system: &System, track: &Track, frame: Frame) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if track.legs.iter().all(|leg| frame.own(leg)) {
+        return 0;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for leg in &track.legs {
+        // Two instants: an edit can leave a body where it was at one of them.
+        for time in [leg.start, leg.start + TimeDelta::from_days(1.0)] {
+            for body in [Some(leg.primary), frame.about(leg)].into_iter().flatten() {
+                let state = system.index_of(body).and_then(|body| propagate::state_at(system, body, time));
+                let (position, velocity) = state.unwrap_or_default();
+                position.to_array().map(f64::to_bits).hash(&mut hasher);
+                velocity.to_array().map(f64::to_bits).hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// Whether a craft's track is shown, by the rule the show/hide panel gives every body's
 /// path: the row for all bodies, a tag the craft's body is in, or the row for the selected
-/// body.
-pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, craft: CraftId) -> bool {
-    let body = em_mission::install::body_name(craft);
+/// body. `body` is the id of the craft's body.
+pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, body: &str) -> bool {
     view.show_trajectories
-        || view.body_in_any_trajectory_tag(&body)
-        || (focused.is_focused(&body) && view.show_selected_trajectories)
+        || view.body_in_any_trajectory_tag(body)
+        || (focused.is_focused(body) && view.show_selected_trajectories)
 }
 
 impl TrackMeshes {
@@ -155,31 +198,63 @@ impl TrackMeshes {
     }
 }
 
+/// Real seconds between two bakes of legs for a new revolution. At a high time warp the
+/// clock enters a new revolution of a low orbit every frame.
+const TURN_REBAKE_SECONDS: f64 = 0.1;
+
 pub fn rebuild_track_legs(
     mut commands: Commands,
     missions: Res<Missions>,
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
+    time: Res<Time>,
     settings: Res<Settings>,
     focused: Res<FocusedBodyState>,
     view_settings: Res<ViewSettings>,
     mut state: ResMut<TrackMeshes>,
-    existing: Query<(Entity, &TrackLeg)>,
+    mut existing: Query<(Entity, &mut TrackLeg, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     let scale = view_settings.distance_factor();
     let now = sim_time.time;
-    let wanted: BTreeMap<CraftId, (u64, Frame, i64)> = missions
+    let wanted: BTreeMap<CraftId, BakedFrom> = missions
         .tracks()
         .iter()
         .filter_map(|(craft, track)| {
-            let frame = craft_frame(&system.0, track, &settings, &focused, now);
-            Some((*craft, (missions.track_print(*craft)?, frame, track_turn(track, frame, now))))
+            Some((*craft, baked_from(&system.0, &missions, track, &settings, &focused, now)?))
         })
         .collect();
     let rebake_all = state.built != Some(scale);
+    let to_mesh = |drawn: &Drawn| {
+        let points: Vec<Vec3> = drawn.points.iter().map(|(_, p)| p.to_render_scaled_f32(scale)).collect();
+        tube(&points)
+    };
+
     if !rebake_all && state.baked == wanted {
+        // Only the clock moved. A leg drawn one revolution at a time follows it.
+        let real_now = time.elapsed_secs_f64();
+        if real_now - state.turned_at < TURN_REBAKE_SECONDS {
+            return;
+        }
+        for (_, mut baked, mesh) in &mut existing {
+            let Some((_, frame, _)) = wanted.get(&baked.craft) else { continue };
+            let leg = missions.tracks().get(&baked.craft).and_then(|track| {
+                track.legs.iter().find(|leg| leg.start == baked.start && !baked.would_be)
+            });
+            let Some(leg) = leg else { continue };
+            let turn = leg_turn(leg, *frame, now);
+            if turn == baked.turn {
+                continue;
+            }
+            let drawn = flown(&system.0, leg, *frame, turn);
+            if drawn.points.len() >= 2 {
+                let _ = meshes.insert(&mesh.0, to_mesh(&drawn));
+                baked.origin = drawn.origin;
+            }
+            baked.turn = turn;
+            state.turned_at = real_now;
+        }
         return;
     }
     state.built = Some(scale);
@@ -222,7 +297,7 @@ pub fn rebuild_track_legs(
         state.selected = looks(SELECTED_PATH_COLOR);
     }
 
-    for (entity, leg) in &existing {
+    for (entity, leg, _) in &existing {
         if stale.contains(&leg.craft) {
             commands.entity(entity).despawn();
         }
@@ -230,15 +305,15 @@ pub fn rebuild_track_legs(
 
     for track in missions.tracks().values().filter(|track| stale.contains(&track.craft)) {
         let Some(frame) = frame_of(track.craft) else { continue };
+        let body = em_mission::install::body_name(track.craft);
         for (index, leg) in track.legs.iter().enumerate() {
+            let turn = leg_turn(leg, frame, now);
             let mut spawn = |drawn: Drawn, would_be: bool| {
                 if drawn.points.len() < 2 {
                     return;
                 }
-                let points: Vec<Vec3> =
-                    drawn.points.iter().map(|(_, p)| p.to_render_scaled_f32(scale)).collect();
                 commands.spawn((
-                    Mesh3d(meshes.add(tube(&points))),
+                    Mesh3d(meshes.add(to_mesh(&drawn))),
                     // `place_track_legs` picks the look before the leg is shown.
                     MeshMaterial3d(state.plain.idle.clone()),
                     Transform::default(),
@@ -247,7 +322,9 @@ pub fn rebuild_track_legs(
                     NoFrustumCulling,
                     TrackLeg {
                         craft: track.craft,
+                        body: body.clone(),
                         start: leg.start,
+                        turn,
                         span: (leg.start, leg.end),
                         origin: drawn.origin,
                         would_be,
@@ -255,7 +332,7 @@ pub fn rebuild_track_legs(
                 ));
             };
 
-            spawn(flown(&system.0, leg, frame, now), false);
+            spawn(flown(&system.0, leg, frame, turn), false);
             if let Some((from, to)) = would_be_span(&system.0, track, index, frame) {
                 spawn(draw(&system.0, leg, from, to, frame), true);
             }
@@ -288,7 +365,7 @@ pub fn place_track_legs(
     });
 
     for (leg, mut transform, mut visibility, mut material) in legs.iter_mut() {
-        let looks = state.looks(focused.is_focused(&em_mission::install::body_name(leg.craft)));
+        let looks = state.looks(focused.is_focused(&leg.body));
         let wanted = if leg.would_be {
             &looks.would_be
         } else {
@@ -298,7 +375,7 @@ pub fn place_track_legs(
         if material.0 != *wanted {
             material.0 = wanted.clone();
         }
-        let shown = craft_shown(&view_settings, &focused, leg.craft)
+        let shown = craft_shown(&view_settings, &focused, &leg.body)
             && (!leg.would_be || view.show_would_be);
         let origin = shown
             .then(|| leg.origin.now(&system.0))
@@ -368,7 +445,6 @@ pub fn draw_craft_markers(
             ],
             egui::Stroke::new(1.5, color),
         ));
-        // The craft's body has the name label every body has.
     }
 
     let ring = hover.0.and_then(|keyframe| {
@@ -398,7 +474,7 @@ pub(crate) enum Frame {
     Primary,
     /// One body for every leg.
     Body(BodyId),
-    /// Nothing: positions in the ecliptic frame.
+    /// Points are positions in the ecliptic frame, measured from no body.
     Ecliptic,
 }
 
@@ -477,13 +553,13 @@ pub(crate) fn drawn_position(
     now: Instant,
 ) -> Option<DVec3> {
     let leg = track.leg_at(time).or(track.legs.last())?;
-    // Only one revolution of an endless closed leg is drawn, so the point is the one the
-    // craft is at a whole number of periods from `time`.
-    let (from, to) = flown_span(system, leg, frame, now);
-    let time = match leg.period().filter(|period| period.to_seconds() > 0.0) {
-        Some(period) if leg.end.is_none() && !frame.own(leg) && !(from..to).contains(&time) => {
+    // Where only one revolution of the leg is drawn, the point is the one the craft is at
+    // a whole number of periods from `time`.
+    let (from, to) = flown_span(system, leg, frame, leg_turn(leg, frame, now));
+    let time = match revolution_drawn(leg, frame) {
+        Some(period) if !(from..to).contains(&time) => {
             let turns = ((time - from).to_seconds() / period.to_seconds()).floor();
-            time - period * turns
+            (time - period * turns).min(to)
         }
         _ => time,
     };
@@ -522,49 +598,67 @@ pub(super) struct Drawn {
 
 fn draw(system: &System, leg: &Leg, from: Instant, to: Instant, frame: Frame) -> Drawn {
     let place = |time: Instant| place(system, leg, frame, time);
-    match frame.about(leg) {
+    let drawn = match frame.about(leg) {
         Some(body) => Drawn { points: sample_timed(from, to, place), origin: Origin::Body(body) },
         None => {
             let anchor = place(from).unwrap_or_default();
             let points = sample_timed(from, to, |time| Some(place(time)? - anchor));
             Drawn { points, origin: Origin::Fixed(anchor) }
         }
+    };
+    // A body that is integrated has no state at another instant, so the leg cannot be
+    // placed against it. It is drawn about its primary instead of not at all.
+    if drawn.points.len() < 2 && !frame.own(leg) {
+        return draw(system, leg, from, to, Frame::Primary);
     }
+    drawn
 }
 
-/// The stretch of `leg` the craft flies, as its tube is baked.
-pub(super) fn flown(system: &System, leg: &Leg, frame: Frame, now: Instant) -> Drawn {
-    let (from, to) = flown_span(system, leg, frame, now);
+/// The stretch of `leg` the craft flies, as its tube is baked for [`leg_turn`] `turn`.
+pub(super) fn flown(system: &System, leg: &Leg, frame: Frame, turn: i64) -> Drawn {
+    let (from, to) = flown_span(system, leg, frame, turn);
     draw(system, leg, from, to, frame)
 }
 
-/// Which revolution of a closed leg with no end is drawn when it is not drawn about its own
-/// primary: the one the clock is in, counted from the leg's start. There each revolution
-/// is in a different place, and the leg has no last one to stop at. Zero for any other leg.
-fn leg_turn(leg: &Leg, frame: Frame, now: Instant) -> i64 {
-    let endless = !frame.own(leg) && leg.end.is_none() && matches!(leg.motion, Motion::Coast { .. });
-    match leg.period().filter(|period| endless && period.to_seconds() > 0.0) {
-        Some(period) => ((now - leg.start).to_seconds() / period.to_seconds()).floor().max(0.0) as i64,
-        None => 0,
+/// A closed leg with more revolutions than this is drawn one revolution at a time when it
+/// is not drawn about its own primary. The samples a leg gets cannot follow more.
+const MAX_DRAWN_REVOLUTIONS: f64 = 16.0;
+
+/// The period of a leg that is drawn one revolution at a time: a closed coast outside its
+/// own primary's frame, where each revolution is in a different place, that has no end or
+/// more than [`MAX_DRAWN_REVOLUTIONS`].
+fn revolution_drawn(leg: &Leg, frame: Frame) -> Option<TimeDelta> {
+    if frame.own(leg) || !matches!(leg.motion, Motion::Coast { .. }) {
+        return None;
     }
+    let period = leg.period().filter(|period| period.to_seconds() > 0.0)?;
+    let few = leg.end.is_some_and(|end| (end - leg.start).to_seconds() <= period.to_seconds() * MAX_DRAWN_REVOLUTIONS);
+    (!few).then_some(period)
 }
 
-/// Changes when a track's baked legs have to follow the clock. Only the last leg can.
-pub(super) fn track_turn(track: &Track, frame: Frame, now: Instant) -> i64 {
-    track.legs.last().map_or(0, |leg| leg_turn(leg, frame, now))
+/// Which revolution of a leg that is drawn one at a time holds the clock, counted from the
+/// leg's start: the first before the leg, and the last after it. Zero for any other leg.
+pub(super) fn leg_turn(leg: &Leg, frame: Frame, now: Instant) -> i64 {
+    let Some(period) = revolution_drawn(leg, frame) else { return 0 };
+    let turns = |time: Instant| (time - leg.start).to_seconds() / period.to_seconds();
+    // The last revolution is the one that ends at the leg's end, or before it.
+    let last = leg.end.map_or(f64::MAX, |end| (turns(end).ceil() - 1.0).max(0.0));
+    turns(now).floor().clamp(0.0, last) as i64
 }
 
 /// The stretch of a leg the craft flies. About its own primary every revolution is the
-/// same path, so one is drawn. Otherwise all of them are, or [`leg_turn`]'s when the leg
-/// has no end.
-fn flown_span(system: &System, leg: &Leg, frame: Frame, now: Instant) -> (Instant, Instant) {
-    let about_primary = frame.own(leg);
-    let turn = leg_turn(leg, frame, now) as f64;
+/// same path, so one is drawn. Otherwise all of them are, or revolution `turn` alone for a
+/// leg [`revolution_drawn`] names.
+fn flown_span(system: &System, leg: &Leg, frame: Frame, turn: i64) -> (Instant, Instant) {
+    if let Some(period) = revolution_drawn(leg, frame) {
+        let from = leg.start + period * turn as f64;
+        return (from, leg.end.map_or(from + period, |end| end.min(from + period)));
+    }
     match (&leg.motion, leg.end, leg.period()) {
         (Motion::Burn(table), _, _) => (leg.start, table.end()),
-        (_, Some(end), Some(period)) if about_primary => (leg.start, end.min(leg.start + period)),
+        (_, Some(end), Some(period)) if frame.own(leg) => (leg.start, end.min(leg.start + period)),
         (_, Some(end), _) => (leg.start, end),
-        (_, None, Some(period)) => (leg.start + period * turn, leg.start + period * (turn + 1.0)),
+        (_, None, Some(period)) => (leg.start, leg.start + period),
         (_, None, None) => (leg.start, open_reach(system, leg, leg.start)),
     }
 }
@@ -794,7 +888,6 @@ mod tests {
         Instant::J2000 + TimeDelta::from_seconds(s)
     }
 
-    /// A craft parked about Earth, then sent at Luna: two Earth legs and a Luna leg.
     fn event(craft: CraftId, time: Instant, kind: EventKind) -> Event {
         Event { id: EventId::new(), author: AuthorId::new(), craft, time, kind }
     }
@@ -814,6 +907,7 @@ mod tests {
         (system, log, craft)
     }
 
+    /// A craft parked about Earth, then sent at Luna: two Earth legs and a Luna leg.
     fn lunar_flight() -> (System, Track) {
         let (system, mut log, craft) = parked_flight();
         let event = |time, kind| event(craft, time, kind);
@@ -835,7 +929,9 @@ mod tests {
     fn drawn(leg: &Leg) -> TrackLeg {
         TrackLeg {
             craft: CraftId::from_u128(1),
+            body: String::new(),
             start: leg.start,
+            turn: 0,
             span: (leg.start, leg.end),
             origin: Origin::Body(leg.primary),
             would_be: false,
@@ -866,7 +962,7 @@ mod tests {
         let earth = system.id(system.by_name("Earth").unwrap());
         for frame in [Frame::Ecliptic, Frame::Body(earth)] {
             let ends = |leg: &Leg| {
-                let drawn = flown(&system, leg, frame, now);
+                let drawn = flown(&system, leg, frame, leg_turn(leg, frame, now));
                 let origin = drawn.origin.now(&system).unwrap();
                 let (first, last) = (drawn.points[0], *drawn.points.last().unwrap());
                 ((first.0, origin + first.1), (last.0, origin + last.1))
@@ -879,7 +975,7 @@ mod tests {
         }
 
         let arrival = coast.end.unwrap();
-        let drawn = flown(&system, coast, Frame::Ecliptic, now);
+        let drawn = flown(&system, coast, Frame::Ecliptic, 0);
         let end_of_coast = drawn.origin.now(&system).unwrap() + drawn.points.last().unwrap().1;
         propagate::evaluate_at(&mut system, arrival);
         let (craft_then, _) = track.state_at(&system, arrival).unwrap();
@@ -895,7 +991,7 @@ mod tests {
         // Before the craft is on the leg, and the leg still sits on Luna.
         let now = seconds(10.0);
         propagate::evaluate_at(&mut system, now);
-        let drawn = flown(&system, approach, Frame::Primary, now);
+        let drawn = flown(&system, approach, Frame::Primary, 0);
         let origin = drawn.origin.now(&system).unwrap();
         let luna = system.position(system.by_name("Luna").unwrap());
         assert_eq!(origin, luna);
@@ -930,18 +1026,42 @@ mod tests {
         assert!(parked.end.is_none());
         let period = parked.period().unwrap();
         let now = parked.start + period * 3.5;
-        assert_eq!(flown_span(&system, parked, Frame::Primary, now), (parked.start, parked.start + period));
+        assert_eq!(flown_span(&system, parked, Frame::Primary, 0), (parked.start, parked.start + period));
+        assert_eq!(leg_turn(parked, Frame::Primary, now), 0);
         assert_eq!(leg_turn(parked, Frame::Ecliptic, now), 3);
-        let (from, to) = flown_span(&system, parked, Frame::Ecliptic, now);
+        assert_eq!(leg_turn(parked, Frame::Ecliptic, parked.start - period), 0);
+        let (from, to) = flown_span(&system, parked, Frame::Ecliptic, 3);
         assert!(from <= now && now < to && ((to - from) - period).to_seconds().abs() < 1e-6);
 
         let early = parked.start + period * 0.25;
         let ring = drawn_position(&system, &track, early, Frame::Ecliptic, now).unwrap();
-        let drawn = flown(&system, parked, Frame::Ecliptic, now);
+        let drawn = flown(&system, parked, Frame::Ecliptic, 3);
         let origin = drawn.origin.now(&system).unwrap();
         let nearest = drawn.points.iter().map(|(_, p)| (origin + *p - ring).length()).fold(f64::MAX, f64::min);
         let spacing = (drawn.points[1].1 - drawn.points[0].1).length();
         assert!(nearest <= spacing, "the ring is {nearest} m from the tube");
+    }
+
+    /// A long parked leg with an end is drawn a revolution at a time too, and stops at the
+    /// last one. A short one is drawn whole.
+    #[test]
+    fn a_leg_of_many_revolutions_is_drawn_one_at_a_time() {
+        let (system, log, craft) = parked_flight();
+        let track = compile(&system, &log, &Options::default()).tracks.remove(&craft).unwrap();
+        let period = track.legs[0].period().unwrap();
+        let ending = |revolutions: f64| Leg { end: Some(track.legs[0].start + period * revolutions), ..track.legs[0].clone() };
+
+        let short = ending(3.5);
+        assert_eq!(flown_span(&system, &short, Frame::Ecliptic, 0), (short.start, short.end.unwrap()));
+        assert_eq!(leg_turn(&short, Frame::Ecliptic, short.start + period * 2.5), 0);
+
+        let long = ending(400.5);
+        assert_eq!(leg_turn(&long, Frame::Ecliptic, long.start + period * 120.25), 120);
+        let after = long.end.unwrap() + period * 50.0;
+        assert_eq!(leg_turn(&long, Frame::Ecliptic, after), 400);
+        let (from, to) = flown_span(&system, &long, Frame::Ecliptic, 400);
+        assert!(from < to && to == long.end.unwrap());
+        assert_eq!(leg_turn(&long, Frame::Primary, after), 0);
     }
 
     #[test]
@@ -1051,13 +1171,12 @@ mod tests {
 
     #[test]
     fn samples_crowd_where_the_path_bends() {
-        let (system, track) = lunar_flight();
+        let (_, track) = lunar_flight();
         let coast = &track.legs[1];
         let points = sample(coast, coast.start, coast.end.unwrap());
         assert!(points.len() > BASE_SAMPLES + 1);
         let bends = points.windows(3).map(|w| (w[1] - w[0]).angle_between(w[2] - w[1]));
         let sharpest = bends.fold(0.0, f64::max);
         assert!(sharpest <= MAX_BEND * 1.01, "a bend of {sharpest} rad is left");
-        let _ = system;
     }
 }

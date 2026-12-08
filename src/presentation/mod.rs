@@ -30,6 +30,7 @@ mod starfield_material;
 mod trajectory;
 mod line_frame;
 mod trajectory_material;
+mod tube_mesh;
 
 pub use body_material::{BodyWireframeMaterial, BodyWireframeMaterialPlugin, OccluderMaterial, OccluderMaterialPlugin, BASE_TUBE_RADIUS};
 pub use body_mesh::{

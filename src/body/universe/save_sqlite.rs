@@ -375,9 +375,11 @@ fn load_bodies(conn: &Connection) -> Result<Vec<SomeBody>, SqliteSaveError> {
         let mut tag_stmt = conn.prepare(
             "SELECT tag_name FROM tag_members WHERE body_id = ?1"
         )?;
+        // A save from before the panel's own tag was kept out of the file may hold it.
         let tags: Vec<String> = tag_stmt
             .query_map([&id], |row| row.get(0))?
             .filter_map(|r| r.ok())
+            .filter(|tag: &String| tag != super::save::PRIMARY_TAG)
             .collect();
         
         let info = BodyInfo {

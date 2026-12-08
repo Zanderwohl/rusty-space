@@ -11,7 +11,7 @@ use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Leg, Motion};
 
-use super::mission_tracks::{Drawn, Frame, craft_frame, craft_shown, flown, overlay_color, track_turn};
+use super::mission_tracks::{BakedFrom, Drawn, Frame, baked_from, craft_shown, flown, leg_turn, overlay_color};
 use super::render_space::ToRender;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -27,13 +27,22 @@ const GRAB_PX: f32 = 7.0;
 /// A right press that moves the mouse further than this is a camera drag.
 const CLICK_SLOP_PX: f32 = 4.0;
 
-/// What a craft's sampled legs were made from: its track's print, its frame and
-/// [`track_turn`].
-type SampledFrom = (u64, Frame, i64);
+/// Real seconds between two samplings of legs for a new revolution, as for their meshes.
+const TURN_RESAMPLE_SECONDS: f64 = 0.1;
 
-/// Each craft's flown legs as they are drawn, kept until they would be baked again.
+/// A craft's flown legs as they are drawn, each with the [`leg_turn`] it was sampled for.
+struct SampledTrack {
+    from: BakedFrom,
+    legs: Vec<(i64, Drawn)>,
+}
+
+/// Kept until the legs would be baked again.
 #[derive(Default)]
-pub struct Sampled(BTreeMap<CraftId, (SampledFrom, Vec<Drawn>)>);
+pub struct Sampled {
+    tracks: BTreeMap<CraftId, SampledTrack>,
+    /// Real seconds since startup when legs were last sampled again for a new revolution.
+    turned_at: f64,
+}
 
 /// The last pass at or before `now` and the first after it, for a point the craft is at
 /// at `hit`. Drawn about its own primary, a closed coast passes the point once a period
@@ -72,9 +81,12 @@ pub fn hover_tracks(
     sim_time: Res<SimTime>,
     view_settings: Res<ViewSettings>,
     clock: Res<MissionClockSettings>,
-    settings: Res<Settings>,
-    focused: Res<FocusedBodyState>,
-    over_strip: Res<crate::gui::planetarium::PointerOverStrip>,
+    (settings, focused, over_strip, time): (
+        Res<Settings>,
+        Res<FocusedBodyState>,
+        Res<crate::gui::planetarium::PointerOverStrip>,
+        Res<Time>,
+    ),
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut menu: ResMut<TrackMenu>,
@@ -106,17 +118,35 @@ pub fn hover_tracks(
     }
 
     let now = sim_time.time;
-    let from = |craft: &CraftId| -> Option<SampledFrom> {
-        let track = missions.tracks().get(craft)?;
-        let frame = craft_frame(&system.0, track, &settings, &focused, now);
-        Some((missions.track_print(*craft)?, frame, track_turn(track, frame, now)))
-    };
-    sampled.0.retain(|craft, (made_from, _)| from(craft) == Some(*made_from));
+    let real_now = time.elapsed_secs_f64();
+    let Sampled { tracks: sampled, turned_at } = &mut *sampled;
+    let may_turn = real_now - *turned_at >= TURN_RESAMPLE_SECONDS;
+    sampled.retain(|craft, _| missions.tracks().contains_key(craft));
     for (craft, track) in missions.tracks() {
-        let Some(made_from) = from(craft) else { continue };
-        sampled.0.entry(*craft).or_insert_with(|| {
-            (made_from, track.legs.iter().map(|leg| flown(&system.0, leg, made_from.1, now)).collect())
-        });
+        let Some(from) = baked_from(&system.0, &missions, track, &settings, &focused, now) else {
+            sampled.remove(craft);
+            continue;
+        };
+        let frame = from.1;
+        let sample = |leg: &Leg| {
+            let turn = leg_turn(leg, frame, now);
+            (turn, flown(&system.0, leg, frame, turn))
+        };
+        match sampled.get_mut(craft).filter(|kept| kept.from == from) {
+            None => {
+                let legs = track.legs.iter().map(sample).collect();
+                sampled.insert(*craft, SampledTrack { from, legs });
+            }
+            Some(kept) if may_turn => {
+                for (leg, kept) in track.legs.iter().zip(&mut kept.legs) {
+                    if kept.0 != leg_turn(leg, frame, now) {
+                        *kept = sample(leg);
+                        *turned_at = real_now;
+                    }
+                }
+            }
+            Some(_) => {}
+        }
     }
 
     let scale = view_settings.distance_factor();
@@ -141,11 +171,11 @@ pub fn hover_tracks(
 
     // (distance, craft, leg, instant on the leg, where on screen)
     let mut best: Option<(f32, CraftId, Frame, usize, Instant, egui::Pos2)> = None;
-    for (craft, ((_, frame, _), legs)) in &sampled.0 {
-        if !craft_shown(&view_settings, &focused, *craft) {
+    for (craft, SampledTrack { from: (_, frame, _), legs }) in sampled.iter() {
+        if !craft_shown(&view_settings, &focused, &em_mission::install::body_name(*craft)) {
             continue;
         }
-        for (index, drawn) in legs.iter().enumerate() {
+        for (index, (_, drawn)) in legs.iter().enumerate() {
             let points = &drawn.points;
             let Some(origin) = drawn.origin.now(&system.0) else { continue };
             let mut before: Option<egui::Pos2> = None;
