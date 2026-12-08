@@ -12,7 +12,7 @@ use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind, Motion, Track, i
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
 use em_sim::system::System;
-use em_sim::{burn, influence};
+use em_sim::{burn, influence, propagate};
 
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -50,21 +50,25 @@ enum Operation {
     Circularize,
     ChangeApoapsis,
     ChangePeriapsis,
+    ChangePlane,
     Transfer,
     MatchVelocity,
+    MatchPlane,
 }
 
 impl Operation {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Circularize,
         Self::ChangeApoapsis,
         Self::ChangePeriapsis,
+        Self::ChangePlane,
         Self::Transfer,
         Self::MatchVelocity,
+        Self::MatchPlane,
     ];
 
     fn has_target(self) -> bool {
-        matches!(self, Self::Transfer | Self::MatchVelocity)
+        matches!(self, Self::Transfer | Self::MatchVelocity | Self::MatchPlane)
     }
 
     fn label(self) -> &'static str {
@@ -74,6 +78,8 @@ impl Operation {
             Self::ChangePeriapsis => "Change periapsis",
             Self::Transfer => "Transfer to",
             Self::MatchVelocity => "Match velocity with",
+            Self::ChangePlane => "Change plane",
+            Self::MatchPlane => "Match plane with",
         }
     }
 }
@@ -95,12 +101,37 @@ impl Place {
     }
 }
 
+/// Where a plane change burns. The nodes are the crossings of the primary's equator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanePlace {
+    AscendingNode,
+    DescendingNode,
+    Clock,
+}
+
+impl PlanePlace {
+    fn label(self) -> &'static str {
+        match self {
+            Self::AscendingNode => "At ascending node",
+            Self::DescendingNode => "At descending node",
+            Self::Clock => "At the clock",
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct ManeuverPanel {
     operation: Operation,
     place: Place,
     /// Above the primary's surface. Negative is below it, where the craft ends at impact.
     altitude_km: f64,
+    plane_place: PlanePlace,
+    /// Degrees the plane turns about the craft's position. Positive tilts the direction of
+    /// motion toward the orbit normal, which raises the inclination at an ascending node.
+    plane_angle_deg: f64,
+    /// Altitude of the far side of the orbit after a plane change, and whether it is set.
+    /// Unset, the orbit keeps its shape.
+    opposite_altitude_km: (bool, f64),
     target: Option<String>,
     /// Limits on the transfer candidates, each with whether it is on.
     arrive_within: (bool, f64),
@@ -121,6 +152,9 @@ impl Default for ManeuverPanel {
             operation: Operation::Circularize,
             place: Place::Apoapsis,
             altitude_km: 500.0,
+            plane_place: PlanePlace::AscendingNode,
+            plane_angle_deg: 0.0,
+            opposite_altitude_km: (false, 500.0),
             target: None,
             arrive_within: (false, 3.0),
             approach_within: (false, 100.0),
@@ -582,6 +616,27 @@ fn plan_node(
         }
         Operation::ChangeApoapsis => opposite(Apsis::Periapsis),
         Operation::ChangePeriapsis => opposite(Apsis::Apoapsis),
+        Operation::ChangePlane => {
+            let time = plane_change_time(panel, system, track, from)?;
+            let surface = system.radius(system.index_of(track.leg_at(time)?.primary)?);
+            let opposite = panel.opposite_altitude_km.0.then(|| surface + panel.opposite_altitude_km.1 * 1_000.0);
+            let delta_v = maneuver::change_plane(track, time, panel.plane_angle_deg.to_radians(), opposite)?;
+            Some(orbital(time, delta_v))
+        }
+        Operation::MatchPlane => {
+            let target = system.by_name(panel.target.as_deref()?)?;
+            // The cheaper of the next crossing each way: the slower one, further out.
+            [true, false]
+                .into_iter()
+                .filter_map(|ascending| {
+                    let (position, velocity) = propagate::local_state_at(system, target, from)?;
+                    let normal = position.cross(velocity).try_normalize()?;
+                    let (time, _) = maneuver::next_plane_crossing(track, from, normal, Some(ascending))?;
+                    Some((time, maneuver::match_plane(track, time, normal)?))
+                })
+                .min_by(|a, b| a.1.length().total_cmp(&b.1.length()))
+                .map(|(time, delta_v)| orbital(time, delta_v))
+        }
         // Made from a candidate instead.
         Operation::Transfer => None,
         Operation::MatchVelocity => {
@@ -593,6 +648,18 @@ fn plan_node(
             })
         }
     }
+}
+
+/// When the Change plane operation burns, at or after `from`.
+fn plane_change_time(panel: &ManeuverPanel, system: &System, track: &Track, from: Instant) -> Option<Instant> {
+    let ascending = match panel.plane_place {
+        PlanePlace::Clock => return Some(from),
+        PlanePlace::AscendingNode => true,
+        PlanePlace::DescendingNode => false,
+    };
+    let primary = system.index_of(track.leg_at(from)?.primary)?;
+    let pole = em_mission::Plane::Equator.to_ecliptic(system, primary) * DVec3::Z;
+    maneuver::next_plane_crossing(track, from, pole, Some(ascending)).map(|(time, _)| time)
 }
 
 /// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
@@ -779,7 +846,7 @@ fn planner(
     now: Instant,
     actions: &mut Vec<Action>,
 ) {
-    let before = (panel.operation, panel.place, panel.altitude_km, panel.target.clone());
+    let before = (panel.operation, panel.place, panel.altitude_km, panel.target.clone(), panel.plane_place, panel.plane_angle_deg, panel.opposite_altitude_km);
     egui::ComboBox::from_id_salt("maneuver_operation")
         .selected_text(panel.operation.label())
         .show_ui(ui, |ui| {
@@ -815,6 +882,39 @@ fn planner(
                 );
             });
         }
+        Operation::ChangePlane => {
+            egui::ComboBox::from_id_salt("maneuver_plane_place")
+                .selected_text(panel.plane_place.label())
+                .show_ui(ui, |ui| {
+                    for place in [PlanePlace::AscendingNode, PlanePlace::DescendingNode, PlanePlace::Clock] {
+                        ui.selectable_value(&mut panel.plane_place, place, place.label());
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.label("Angle");
+                ui.add(egui::DragValue::new(&mut panel.plane_angle_deg).speed(0.1).range(-180.0..=180.0).suffix("°"));
+            });
+            // Unset, the field shows the far side's altitude as it is at the burn.
+            let from = track.start().map_or(now, |start| now.max(start));
+            let time = plane_change_time(panel, system, track, from);
+            let current_km = time.and_then(|time| {
+                let surface = system.radius(system.index_of(track.leg_at(time)?.primary)?);
+                Some((maneuver::opposite_radius(track, time)? - surface) / 1_000.0)
+            });
+            if let (false, Some(current_km)) = (panel.opposite_altitude_km.0, current_km) {
+                panel.opposite_altitude_km.1 = current_km;
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut panel.opposite_altitude_km.0, "Opposite altitude");
+                ui.add_enabled(
+                    panel.opposite_altitude_km.0,
+                    egui::DragValue::new(&mut panel.opposite_altitude_km.1).speed(10.0).suffix(" km"),
+                );
+            });
+        }
+        Operation::MatchPlane => {
+            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
+        }
         Operation::Transfer => {
             target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
             let real = ui.input(|input| input.time);
@@ -825,7 +925,7 @@ fn planner(
             target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
         }
     }
-    if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone()) {
+    if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone(), panel.plane_place, panel.plane_angle_deg, panel.opposite_altitude_km) {
         panel.no_solution = false;
     }
 }
@@ -937,5 +1037,42 @@ mod tests {
         assert_eq!(duration_text(3.0 * 3_600.0 + 12.0 * 60.0), "3 h 12 m");
         assert_eq!(duration_text(2.0 * 86_400.0 + 5.0 * 3_600.0), "2 d 5 h");
         assert_eq!(duration_text(-4.0), "0 m 0 s");
+    }
+
+    /// A station 3 degrees out of the ship's plane. The planned node, committed, leaves the
+    /// ship's orbit normal along the station's.
+    #[test]
+    fn match_plane_puts_the_craft_in_its_targets_plane() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut missions = Missions::default();
+        let ship = deploy(&mut missions, "Ship");
+        let station = CraftId::new();
+        missions.insert_event(station, Instant::J2000, EventKind::Deploy {
+            name: "Station".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(7.2e6, 3.0),
+        });
+        recompile(&mut system, &mut missions);
+        let normal = |missions: &Missions, craft: CraftId, time: Instant| {
+            let (position, velocity) = missions.tracks()[&craft].local_state_at(time).unwrap();
+            position.cross(velocity).normalize()
+        };
+        let apart = normal(&missions, ship, Instant::J2000).angle_between(normal(&missions, station, Instant::J2000));
+        assert!((apart.to_degrees() - 3.0).abs() < 1e-6, "{}", apart.to_degrees());
+
+        let panel = ManeuverPanel {
+            operation: Operation::MatchPlane,
+            target: Some(install::body_name(station)),
+            ..Default::default()
+        };
+        let node = plan_node(&panel, &missions, &system, &missions.tracks()[&ship], Instant::J2000)
+            .expect("the planes cross");
+        let after = node.time + TimeDelta::from_seconds(60.0);
+        missions.draft_new(node);
+        missions.commit_draft();
+        recompile(&mut system, &mut missions);
+        let off = normal(&missions, ship, after).angle_between(normal(&missions, station, after));
+        assert!(off.to_degrees() < 1e-6, "{}", off.to_degrees());
     }
 }

@@ -225,6 +225,15 @@ adding one of each per frame.
   body selected the target and keeps the craft selected, whether it is selected in the view
   or on the timeline. A body the craft cannot transfer to is ignored and picking goes on.
   There is no list of targets, because a system may hold hundreds of craft.
+- **Plane changes.** "Change plane" turns the orbit's plane about the craft's position by
+  an angle, at the next ascending or descending node on the primary's equator, or at the
+  clock. A positive angle tilts the direction of motion toward the orbit normal, which
+  raises the inclination at an ascending node. "Opposite altitude" is the altitude of the
+  far side of the orbit after the burn. Unset, it shows that altitude as it is and the orbit
+  keeps its shape; set, the burn point becomes an apsis. "Match plane with" burns where the
+  craft next crosses the target's orbital plane, at whichever of the two crossings costs
+  less, and keeps the orbit's shape. The math is `change_plane`, `match_plane` and
+  `next_plane_crossing` in `em_sim::flight::maneuver`.
 - **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`):
   when each departs, its delta-v, and how near it comes. Choosing one adds its node. Two
   kinds are found. A half-ellipse makes the departure point one apsis and the target's
@@ -326,7 +335,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
-| Maneuver editor, the rest | Finite burns, separation and docking have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
+| Maneuver editor, the rest | Finite burns, separation and docking have no editor. A planned transfer adds the departure impulse only; matching velocity is a second node. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
