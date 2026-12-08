@@ -140,6 +140,10 @@ fn orbital_delta_v(kind: &EventKind, basis: DMat3) -> Option<DVec3> {
 }
 
 fn set_orbital_delta_v(missions: &mut Missions, wanted: DVec3) {
+    // A typed `inf` or `nan` parses as a number.
+    if !wanted.is_finite() {
+        return;
+    }
     if let Some(Event { kind: EventKind::Impulse { delta_v, frame, .. }, .. }) = missions.edit_draft() {
         *delta_v = wanted;
         *frame = BurnFrame::Orbital;
@@ -461,7 +465,9 @@ pub fn maneuver_window(
             }
             Action::DeltaV(wanted) => set_orbital_delta_v(&mut missions, wanted),
             Action::Time(time) => {
-                if let Some(event) = missions.edit_draft() {
+                if time.is_finite()
+                    && let Some(event) = missions.edit_draft()
+                {
                     event.time = time;
                 }
             }

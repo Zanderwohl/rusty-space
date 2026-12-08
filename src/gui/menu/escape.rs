@@ -126,8 +126,6 @@ pub fn perform_save(
     missions: &mut Missions,
     path: PathBuf,
 ) -> Result<(), String> {
-    // A node still being edited is part of what the player sees.
-    missions.commit_draft();
     eprintln!("Saving {} bodies to {:?}", system.len(), path);
     eprintln!("  Time: {} Julian days (J2000 seconds: {})", 
         sim_time.time.to_julian_day(), 
@@ -138,13 +136,15 @@ pub fn perform_save(
         physics,
         view_settings,
         system,
-        missions.log(),
+        // A node still being edited is part of what the player sees.
+        &missions.log_to_save(),
         Some(path.clone()),
     );
 
     match universe_file.save_as(path.clone(), SaveFormat::Sqlite) {
         Ok(()) => {
             eprintln!("Save successful!");
+            missions.mark_saved();
             universe.path = Some(path);
             Ok(())
         }
@@ -195,14 +195,12 @@ pub fn handle_escape_key(
 pub fn track_unsaved_changes(
     sim_time: Res<SimTime>,
     missions: Res<Missions>,
-    mut authored: Local<u64>,
     mut unsaved: ResMut<UnsavedChanges>,
 ) {
     if sim_time.is_changed() && sim_time.playing {
         unsaved.0 = true;
     }
-    if *authored != missions.authored() {
-        *authored = missions.authored();
+    if missions.has_unsaved() && !unsaved.0 {
         unsaved.0 = true;
     }
 }

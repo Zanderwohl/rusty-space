@@ -36,8 +36,12 @@ pub struct Missions {
     demo_tried: bool,
     draft: Option<Draft>,
     author: AuthorId,
-    /// Counts the edits a player made, for the unsaved-changes prompt.
+    /// Counts the changes a player made to the log, for the unsaved-changes prompt.
     authored: u64,
+    /// `authored` at the last save or load.
+    saved: u64,
+    /// The log is the demo and nothing has changed it, so it is not worth saving.
+    demo_untouched: bool,
 }
 
 /// An event being edited. It compiles with the log but joins it only on commit, so a drag
@@ -64,6 +68,8 @@ impl Default for Missions {
             draft: None,
             author: AuthorId::new(),
             authored: 0,
+            saved: 0,
+            demo_untouched: false,
         }
     }
 }
@@ -73,21 +79,60 @@ impl Missions {
         &self.log
     }
 
-    /// The tracks are recompiled before the next frame draws.
-    pub fn edit(&mut self) -> &mut MissionLog {
+    /// Not a player's edit: the unsaved-changes prompt is left alone. The tracks are
+    /// recompiled before the next frame draws.
+    pub fn replace_log(&mut self, log: MissionLog) {
         self.log_revision += 1;
-        &mut self.log
+        self.draft = None;
+        self.demo_untouched = false;
+        self.log = log;
+    }
+
+    /// What a save stores: the log with the draft applied. Empty while the log is still
+    /// the demo, whose ids are minted on each machine and would double up in a merge.
+    pub fn log_to_save(&self) -> MissionLog {
+        match (self.draft_changes_log(), self.demo_untouched) {
+            (true, _) => self.working_log().into_owned(),
+            (false, true) => MissionLog::new(),
+            (false, false) => self.log.clone(),
+        }
+    }
+
+    /// True when finishing the draft would change the log.
+    pub fn draft_changes_log(&self) -> bool {
+        let Some(draft) = &self.draft else { return false };
+        if !draft.event.is_finite() {
+            return false;
+        }
+        match draft.replaces.and_then(|id| self.log.get(id)) {
+            Some(original) => {
+                (original.time, &original.kind) != (draft.event.time, &draft.event.kind)
+            }
+            // A new node nobody pulled would only split the leg it sits on.
+            None => !matches!(
+                draft.event.kind,
+                em_mission::EventKind::Impulse { delta_v, .. } if delta_v == bevy::math::DVec3::ZERO
+            ),
+        }
     }
 
     /// Replace the log with a saved one. A save with a log of its own does not get the demo.
     pub fn load(&mut self, log: MissionLog) {
         self.demo_tried = !log.is_empty() || log.removed().next().is_some();
-        self.draft = None;
-        *self.edit() = log;
+        self.replace_log(log);
+        self.saved = self.authored;
     }
 
-    pub fn authored(&self) -> u64 {
-        self.authored
+    /// True when the player changed the log since the last save or load, or is editing a
+    /// node that would change it.
+    pub fn has_unsaved(&self) -> bool {
+        self.authored != self.saved || self.draft_changes_log()
+    }
+
+    /// Finish the edit a save included, and count the log as saved.
+    pub fn mark_saved(&mut self) {
+        self.commit_draft();
+        self.saved = self.authored;
     }
 
     pub fn tracks(&self) -> &BTreeMap<CraftId, Track> {
@@ -136,7 +181,6 @@ impl Missions {
         self.commit_draft();
         self.draft = Some(Draft { event, replaces: None });
         self.log_revision += 1;
-        self.authored += 1;
     }
 
     /// Start editing a logged event. The draft takes a new id, because a changed event is a
@@ -157,7 +201,6 @@ impl Missions {
     pub fn edit_draft(&mut self) -> Option<&mut Event> {
         let draft = self.draft.as_mut()?;
         self.draft_revision += 1;
-        self.authored += 1;
         Some(&mut draft.event)
     }
 
@@ -166,24 +209,17 @@ impl Missions {
         self.track_prints.get(&craft).copied()
     }
 
+    /// The draft joins the log if it changes it. An untouched copy of a logged event, or
+    /// one with a number that is not finite, is dropped.
     pub fn commit_draft(&mut self) {
+        let changes = self.draft_changes_log();
         let Some(draft) = self.draft.take() else { return };
-        // An untouched copy of a logged event changes nothing worth a removal.
-        let unchanged = match draft.replaces.and_then(|id| self.log.get(id)) {
-            Some(original) => {
-                (original.time, &original.kind) == (draft.event.time, &draft.event.kind)
-            }
-            // A new node nobody pulled would only split the leg it sits on.
-            None => matches!(
-                draft.event.kind,
-                em_mission::EventKind::Impulse { delta_v, .. } if delta_v == bevy::math::DVec3::ZERO
-            ),
-        };
-        if !unchanged {
+        if changes {
             if let Some(replaced) = draft.replaces {
                 self.log.remove(replaced);
             }
             self.log.insert(draft.event);
+            self.changed_by_player();
         }
         self.log_revision += 1;
     }
@@ -193,9 +229,14 @@ impl Missions {
         let Some(draft) = self.draft.take() else { return };
         if let Some(replaced) = draft.replaces {
             self.log.remove(replaced);
+            self.changed_by_player();
         }
         self.log_revision += 1;
+    }
+
+    fn changed_by_player(&mut self) {
         self.authored += 1;
+        self.demo_untouched = false;
     }
 
     /// The log with the draft applied: what the tracks are compiled from.
@@ -214,6 +255,7 @@ impl Missions {
             track_revision: self.track_revision + 1,
             author: self.author,
             authored: self.authored,
+            saved: self.authored,
             ..Default::default()
         };
     }
@@ -251,7 +293,8 @@ pub fn load_demo_missions(
     }
     missions.demo_tried = true;
     if let Some(log) = demo::log(&system.0, sim_time.time) {
-        *missions.edit() = log;
+        missions.replace_log(log);
+        missions.demo_untouched = true;
     }
 }
 
@@ -456,7 +499,7 @@ mod tests {
         let mut system = System::from_contents(&soi_test()).expect("the test system builds");
         propagate::evaluate_at(&mut system, Instant::J2000);
         let mut missions = Missions::default();
-        *missions.edit() = demo::log(&system, Instant::J2000).expect("Earth and Luna are present");
+        missions.replace_log(demo::log(&system, Instant::J2000).expect("Earth and Luna are present"));
         let mut world = World::new();
         world.insert_resource(SimSystem(system));
         world.insert_resource(missions);
@@ -496,5 +539,41 @@ mod tests {
         for (craft, track) in missions.tracks() {
             assert_eq!(track.keyframes, whole.tracks[craft].keyframes);
         }
+    }
+
+    /// The prompt must not fire for an edit that changes nothing, and the demo must stay
+    /// out of a save until the player changes the log.
+    #[test]
+    fn only_a_real_change_is_unsaved_and_the_untouched_demo_is_not_saved() {
+        let mut missions = Missions::default();
+        let logged = impulse(&missions, 10.0);
+        let mut demo = MissionLog::new();
+        demo.insert(logged.clone());
+        missions.replace_log(demo);
+        missions.demo_untouched = true;
+        assert!(missions.log_to_save().is_empty() && !missions.has_unsaved());
+
+        // A node nobody pulled, and a look at a logged event.
+        missions.draft_new(impulse(&missions, 0.0));
+        assert!(!missions.has_unsaved());
+        missions.commit_draft();
+        missions.draft_existing(logged.id);
+        missions.commit_draft();
+        missions.draft_new(impulse(&missions, 0.0));
+        missions.delete_draft();
+        assert!(!missions.has_unsaved() && missions.log_to_save().is_empty());
+
+        // A typed infinity is dropped, not logged.
+        missions.draft_new(impulse(&missions, f64::INFINITY));
+        missions.commit_draft();
+        assert_eq!(missions.log().len(), 1);
+
+        missions.draft_new(impulse(&missions, 5.0));
+        assert!(missions.has_unsaved());
+        assert_eq!(missions.log_to_save().len(), 2);
+        missions.mark_saved();
+        assert!(!missions.has_unsaved() && missions.draft().is_none());
+        assert_eq!(missions.log_to_save(), *missions.log());
+        assert_eq!(missions.log().len(), 2);
     }
 }

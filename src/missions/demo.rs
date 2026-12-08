@@ -1,4 +1,4 @@
-//! Hard-coded missions, until there is an editor to author them with.
+//! Hard-coded missions, shown in a file that has no mission log of its own.
 
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::plan;

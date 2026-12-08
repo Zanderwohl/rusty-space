@@ -166,12 +166,20 @@ adding one of each per frame.
 | `Delete` | Remove the impulse. |
 
 **Persistence.** Migration 9 adds two tables to the `.em` SQLite file. `mission_events`
-holds one row an event: its id and the `em_mission::Event` as JSON. `mission_removed` holds
+holds one row per event: its id and the `em_mission::Event` as JSON. `mission_removed` holds
 the removed ids, which a later merge with another copy needs. The app's `serde_json` has
 `float_roundtrip` on, so a saved event reads back bit for bit. Tracks and craft bodies are
-derived and are not saved. Saving finishes a node that is being edited. A mission edit sets
-the unsaved-changes prompt. A loaded file with any event or removed id keeps its own log and
-does not get the demo. The TOML format does not store the log.
+derived and are not saved. A save includes the node being edited, and finishes the edit once
+the file is written. A change to the log, or an edited node, sets the unsaved-changes prompt.
+
+An event with a NaN or infinite number has no JSON form. The editor ignores such input, and
+a save of a log that holds one is refused before the old file is replaced. On load, a row
+that cannot be read is skipped with a warning and the rest of the file opens.
+
+A loaded file with any event or removed id keeps its own log and does not get the demo. The
+demo is not saved until the player changes the log, because its ids are minted on each
+machine and two saved copies would show every demo craft twice in a merge. The TOML format
+does not store the log.
 
 ## Not built
 

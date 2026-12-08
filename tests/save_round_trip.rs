@@ -9,7 +9,7 @@ use em_sim::motive::MotiveSelection;
 use em_sim::system::System;
 use em_sim::universe::{SomeBody, UniverseFileContents};
 use em_foundations::time::Instant;
-use exotic_matters::body::universe::save_sqlite;
+use exotic_matters::body::universe::{save_missions, save_sqlite};
 
 mod common;
 use common::ScratchFile;
@@ -279,7 +279,7 @@ fn the_mission_log_round_trips() {
 
     let (ship, probe) = (CraftId::new(), CraftId::new());
     let author = AuthorId::new();
-    // Values a shortest-digits parse is known to get one bit wrong.
+    // Long decimal expansions, and the smallest normal number.
     let awkward = DVec3::new(0.1 + 0.2, 1.0 / 3.0, -2.2250738585072014e-308);
     let kinds = [
         EventKind::Deploy {
@@ -320,7 +320,7 @@ fn the_mission_log_round_trips() {
     let scratch = ScratchFile::new("missions");
     let contents = em_sim::presets::soi_test();
     save_sqlite::save_to_em_with_missions(&scratch.to_path_buf(), &contents, &log).expect("save");
-    let loaded = save_sqlite::load_missions_from_em(&scratch.to_path_buf()).expect("load");
+    let loaded = save_missions::load_from_em(&scratch.to_path_buf()).expect("load");
     assert_eq!(loaded, log);
     assert_eq!(loaded.len(), 6);
     assert_eq!(loaded.removed().count(), 2);
@@ -330,6 +330,60 @@ fn the_mission_log_round_trips() {
 #[test]
 fn a_save_without_a_mission_log_loads_an_empty_one() {
     let bundled = ScratchFile::bundled_solar_system("no-missions");
-    let log = save_sqlite::load_missions_from_em(&bundled.to_path_buf()).expect("load");
+    let log = save_missions::load_from_em(&bundled.to_path_buf()).expect("load");
     assert!(log.is_empty() && log.removed().next().is_none());
+}
+
+/// A NaN or an infinity is written as `null`, which does not read back. The save is refused
+/// while the file it would replace is still there.
+#[test]
+fn a_log_with_a_non_finite_number_is_refused_and_the_old_file_kept() {
+    use em_mission::{AuthorId, BurnFrame, CraftId, Event, EventId, EventKind, MissionLog};
+
+    let scratch = ScratchFile::new("non-finite");
+    let contents = em_sim::presets::soi_test();
+    save_sqlite::save_to_em(&scratch.to_path_buf(), &contents).expect("save");
+
+    let mut log = MissionLog::new();
+    log.insert(Event {
+        id: EventId::new(),
+        author: AuthorId::new(),
+        craft: CraftId::new(),
+        time: Instant::J2000,
+        kind: EventKind::Impulse {
+            delta_v: bevy::math::DVec3::new(f64::INFINITY, 0.0, 0.0),
+            frame: BurnFrame::Orbital,
+            exhaust_velocity_m_s: None,
+        },
+    });
+    assert!(save_sqlite::save_to_em_with_missions(&scratch.to_path_buf(), &contents, &log).is_err());
+    let kept = save_sqlite::load_from_em(&scratch.to_path_buf()).expect("the old file still loads");
+    assert_eq!(kept.bodies.len(), contents.bodies.len());
+}
+
+/// One bad row must not stop the bodies, or the other events, from loading.
+#[test]
+fn an_unreadable_mission_row_is_skipped() {
+    use em_mission::{AuthorId, CraftId, Event, EventId, EventKind, MissionLog};
+
+    let mut log = MissionLog::new();
+    let good = Event {
+        id: EventId::new(),
+        author: AuthorId::new(),
+        craft: CraftId::new(),
+        time: Instant::J2000,
+        kind: EventKind::End,
+    };
+    log.insert(good.clone());
+    let scratch = ScratchFile::new("bad-row");
+    let path = scratch.to_path_buf();
+    save_sqlite::save_to_em_with_missions(&path, &em_sim::presets::soi_test(), &log).expect("save");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("INSERT INTO mission_events (id, event) VALUES ('x', '{\"kind\":\"Warp\"}')", [])
+            .unwrap();
+        conn.execute("INSERT INTO mission_removed (id) VALUES ('not an id')", []).unwrap();
+    }
+    let loaded = save_missions::load_from_em(&path).expect("load");
+    assert_eq!(loaded, log);
 }

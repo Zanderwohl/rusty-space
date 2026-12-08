@@ -534,7 +534,7 @@ mod tests {
         let mut system = System::from_contents(&soi_test()).expect("the test system builds");
         em_sim::propagate::evaluate_at(&mut system, Instant::J2000);
         let mut missions = Missions::default();
-        *missions.edit() = demo::log(&system, Instant::J2000).expect("Earth and Luna are present");
+        missions.replace_log(demo::log(&system, Instant::J2000).expect("Earth and Luna are present"));
 
         let mut timeline = Timeline::default();
         timeline.view = timeline::View::new(0.0, 600.0);

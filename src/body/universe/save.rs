@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::ffi::OsStr;
 use bevy::prelude::*;
-use crate::body::universe::save_sqlite;
+use crate::body::universe::{save_missions, save_sqlite};
 
 /// Data types re-exported so `crate::body::universe::save::…` paths keep resolving.
 pub use em_sim::universe::{
@@ -76,7 +76,7 @@ impl UniverseFile {
     pub fn load_from_path_sqlite(path: &PathBuf) -> Result<Self, String> {
         let contents = save_sqlite::load_from_em(path)
             .map_err(|e| format!("could not load {path:?}: {e:?}"))?;
-        let missions = save_sqlite::load_missions_from_em(path)
+        let missions = save_missions::load_from_em(path)
             .map_err(|e| format!("could not load the missions in {path:?}: {e:?}"))?;
         Ok(Self { file: Some(path.clone()), contents, missions })
     }

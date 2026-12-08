@@ -45,6 +45,40 @@ impl OrbitElements {
     }
 }
 
+impl Event {
+    /// False when the time or any number in the request is NaN or infinite. Such an event
+    /// has no JSON form: the number is written as `null` and the event cannot be read back.
+    pub fn is_finite(&self) -> bool {
+        let numbers = match &self.kind {
+            EventKind::Deploy { mass_kg, orbit, .. } => {
+                mass_kg.is_finite()
+                    && [
+                        orbit.semi_major_axis,
+                        orbit.eccentricity,
+                        orbit.inclination_deg,
+                        orbit.longitude_of_ascending_node_deg,
+                        orbit.argument_of_periapsis_deg,
+                        orbit.true_anomaly_deg,
+                    ]
+                    .iter()
+                    .all(|value| value.is_finite())
+            }
+            EventKind::Impulse { delta_v, exhaust_velocity_m_s, .. } => {
+                delta_v.is_finite() && exhaust_velocity_m_s.is_none_or(f64::is_finite)
+            }
+            EventKind::Burn { direction, thrust_n, exhaust_velocity_m_s, duration, .. } => {
+                direction.is_finite()
+                    && thrust_n.is_finite()
+                    && exhaust_velocity_m_s.is_finite()
+                    && duration.is_finite()
+            }
+            EventKind::Separate { mass_kg, delta_v, .. } => mass_kg.is_finite() && delta_v.is_finite(),
+            EventKind::Dock { .. } | EventKind::End => true,
+        };
+        self.time.is_finite() && numbers
+    }
+}
+
 impl EventKind {
     /// Order among events at one instant: what creates a craft, then what moves one, then
     /// what ends one. A burn on a craft at the instant it is deployed therefore applies,

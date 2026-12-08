@@ -8,6 +8,7 @@ use crate::foundations::time::Instant;
 use crate::sim::SimTime;
 
 pub mod save;
+pub mod save_missions;
 pub mod save_sqlite;
 pub mod migrations;
 pub mod solar_system;
