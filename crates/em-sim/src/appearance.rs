@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub enum Appearance {
     #[default]
     Empty,
@@ -10,7 +10,7 @@ pub enum Appearance {
     Star(StarBall),
 }
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct AppearanceColor {
     pub r: u16,
     pub g: u16,
@@ -27,7 +27,7 @@ impl Appearance {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct DebugBall {
     pub radius: f64,
     pub color: AppearanceColor,
@@ -42,7 +42,7 @@ impl DebugBall {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct StarBall {
     pub radius: f64,
     pub color: AppearanceColor,

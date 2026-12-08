@@ -261,20 +261,25 @@ Event window, opens it again. Deleting a deploy removes the craft's other events
 
 ### Undo
 
-Cmd-Z or Ctrl-Z undoes the last edit. Shift-Cmd-Z, Cmd-Y and their Ctrl forms redo it. A
-focused text field keeps these keys for its own undo. The code is
-`src/gui/planetarium/undo.rs`.
+Cmd-Z undoes the last edit and Shift-Cmd-Z or Cmd-Y redoes it. Off macOS the keys use Ctrl.
+macOS does not take Ctrl, because Left Ctrl is the free camera's descend key. The keys do
+nothing while an egui widget has keyboard focus, and a focused text field uses them for its
+own undo. The code is `src/gui/planetarium/undo.rs`.
 
 The history covers two kinds of edit:
 
 - **Mission log.** Each change to the log is one edit: a committed draft, an inserted event,
   a deleted event. The entry holds the whole log before and after. An open draft is committed
   before the step is taken, so undo takes it back and redo returns it. A deploy that does not
-  apply cannot be committed, so it is canceled instead.
+  apply cannot be committed, so it is canceled instead. Redo does nothing while a draft that
+  would change the log is open, because committing it would be a new edit and end redo. An
+  entry also holds whether the log was the untouched demo, so undoing back to the demo does
+  not make it worth saving.
 - **Bodies.** Each change made in the Editor window is one edit holding the body before and
   after: its info, motive, rotation and appearance. All the changes from one drag, or from one
-  stay in a text field, are a single edit. Craft are excluded, because their values come from
-  mission events.
+  stay in a text field, are a single edit, and no edit when they end where they began. Craft
+  are excluded, because their values come from mission events. The solver's joins and its
+  progress are left out of the snapshot, so an undone body is solved again.
 
 The history keeps the newest 100 edits in a ring buffer, lasts for the session and is not
 saved. Leaving the universe clears it. Undoing a mission edit restores a log in which the

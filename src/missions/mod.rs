@@ -89,12 +89,19 @@ impl Missions {
     }
 
     /// Put back a log that undo or redo kept. A player's change, so it counts as unsaved.
-    pub fn restore_log(&mut self, log: MissionLog) {
+    /// `demo_untouched` is what [`Self::demo_untouched`] gave when the log was kept.
+    pub fn restore_log(&mut self, log: MissionLog, demo_untouched: bool) {
         self.replace_log(log);
-        self.changed_by_player();
+        self.authored += 1;
+        self.demo_untouched = demo_untouched;
     }
 
-    /// Changes whenever the log or the draft's existence does.
+    pub fn demo_untouched(&self) -> bool {
+        self.demo_untouched
+    }
+
+    /// Changes whenever the log or the draft's existence does. Never repeats, across
+    /// [`Self::clear`] included.
     pub fn log_revision(&self) -> u64 {
         self.log_revision
     }
@@ -330,6 +337,7 @@ impl Missions {
     pub fn clear(&mut self) {
         *self = Self {
             track_revision: self.track_revision + 1,
+            log_revision: self.log_revision + 1,
             author: self.author,
             authored: self.authored,
             saved: self.authored,
@@ -431,8 +439,11 @@ pub fn mark_craft_entities(
 }
 
 pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Missions>) {
-    let missions = &mut *missions;
-    let from = (missions.log_revision, system.0.generation());
+    recompile(&mut system.0, &mut missions);
+}
+
+pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
+    let from = (missions.log_revision, system.generation());
     let whole = missions.compiled_from != Some(from);
     if !whole && missions.compiled_draft == missions.draft_revision {
         return;
@@ -450,7 +461,7 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     let options = Options::default();
     let recompiled: Vec<CraftId> = match &family {
         Some(family) => {
-            let part = em_mission::compile_family(&system.0, &working, &options, family);
+            let part = em_mission::compile_family(&*system, &working, &options, family);
             let compiled = &mut missions.compiled;
             compiled.tracks.retain(|craft, _| !family.contains(craft));
             compiled.issues.retain(|issue| {
@@ -461,7 +472,7 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
             family.iter().copied().collect()
         }
         None => {
-            missions.compiled = compile(&system.0, &working, &options);
+            missions.compiled = compile(&*system, &working, &options);
             missions.track_prints.retain(|craft, _| missions.compiled.tracks.contains_key(craft));
             missions.compiled.tracks.keys().copied().collect()
         }
@@ -483,7 +494,7 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     let same = changed.is_empty() && issues_print == missions.issues_print && !first;
     // A loaded universe replaces the arena, and the craft with it.
     let arena_replaced = missions.compiled.tracks.values().any(|track| !track.legs.is_empty())
-        && !system.0.indices().any(|i| install::is_craft(&system.0, i));
+        && !system.indices().any(|i| install::is_craft(&*system, i));
     if same && !arena_replaced {
         return;
     }
@@ -496,14 +507,14 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
 
     // The generation also moves on edits that change no track, every frame while the body
     // editor is open or a chain is being solved, so tracks that did not change are left.
-    install::sync_changed(&mut system.0, &missions.compiled.tracks, |craft| {
+    install::sync_changed(&mut *system, &missions.compiled.tracks, |craft| {
         arena_replaced || changed.contains(&craft)
     });
     // Places the new bodies this frame, and brings the derived columns in line with them.
-    let time = system.0.time();
-    propagate::evaluate_at(&mut system.0, time);
+    let time = system.time();
+    propagate::evaluate_at(&mut *system, time);
     // Installing moved the generation; without this the next frame would compile again.
-    missions.compiled_from = Some((missions.log_revision, system.0.generation()));
+    missions.compiled_from = Some((missions.log_revision, system.generation()));
     if !same {
         missions.track_revision += 1;
     }

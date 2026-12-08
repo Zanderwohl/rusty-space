@@ -39,7 +39,7 @@ impl std::fmt::Display for SystemError {
 impl std::error::Error for SystemError {}
 
 /// Everything needed to add a body.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct BodyDef {
     pub info: BodyInfo,
     pub motive: Motive,

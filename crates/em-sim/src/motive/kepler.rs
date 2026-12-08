@@ -6,7 +6,7 @@ use em_foundations::kepler::{anomaly, state, angular_motion, apoapsis, eccentric
 use em_foundations::time::{Instant, TimeDelta};
 use em_foundations::mappings;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct KeplerMotive {
     pub primary_id: String,
     pub shape: KeplerShape,
@@ -297,7 +297,7 @@ impl KeplerMotive {
 
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub enum KeplerShape {
     EccentricitySMA(EccentricitySMA),
     Apsides(Apsides),
@@ -382,19 +382,19 @@ impl KeplerShape {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct EccentricitySMA {
     pub eccentricity: f64,
     pub semi_major_axis: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Apsides {
     pub periapsis: f64,
     pub apoapsis: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub enum KeplerRotation {
     EulerAngles(KeplerEulerAngles),
     FlatAngles(KeplerFlatAngles),
@@ -462,14 +462,14 @@ impl KeplerRotation {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct KeplerEulerAngles {
     pub inclination: f64,
     pub longitude_of_ascending_node: f64, // "Right ascension of ascending node"
     pub argument_of_periapsis: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct KeplerPrecessingEulerAngles {
     pub inclination: f64,
     pub longitude_of_ascending_node: f64, // "Right ascension of ascending node"
@@ -514,7 +514,7 @@ fn rate_of(period: TimeDelta) -> f64 {
     if seconds == 0.0 { 0.0 } else { std::f64::consts::TAU / seconds }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct KeplerFlatAngles {
     pub longitude_of_periapsis: f64,
 }
@@ -535,7 +535,7 @@ fn mean_from_true_degrees(true_anomaly_deg: f64, eccentricity: f64) -> f64 {
     mean.to_degrees()
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub enum KeplerEpoch {
     MeanAnomaly(MeanAnomalyAtEpoch),
     TimeAtPeriapsisPassage(Instant),
@@ -607,7 +607,7 @@ impl KeplerEpoch {
 }
 
 /// Mean anomaly at a specified epoch.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct MeanAnomalyAtEpoch {
     pub epoch: Instant,
     /// **Degrees**.
@@ -615,7 +615,7 @@ pub struct MeanAnomalyAtEpoch {
 }
 
 /// True anomaly at a specified epoch.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct TrueAnomalyAtEpoch {
     pub epoch: Instant,
     /// **Degrees**.
@@ -623,7 +623,7 @@ pub struct TrueAnomalyAtEpoch {
 }
 
 /// Mean anomaly at the J2000 epoch.
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct MeanAnomalyAtJ2000 {
     /// **Degrees**.
     pub mean_anomaly: f64,

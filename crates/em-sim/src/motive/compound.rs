@@ -5,7 +5,7 @@ use crate::motive::kepler::{KeplerMotive, KeplerRotation, KeplerShape, KeplerEpo
 use em_foundations::time::Instant;
 use crate::time_map::SortedTimes;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Motive {
     times: SortedTimes,
     motives: HashMap<Instant, (TransitionEvent, MotiveSelection)>,
@@ -66,7 +66,7 @@ impl Frontier {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum TransitionEvent {
     Epoch,
     SOIChange,
@@ -76,7 +76,7 @@ pub enum TransitionEvent {
     Release,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub enum MotiveSelection {
     /// Fixed position relative to a parent, or to the origin when `primary_id` is `None`.
     Fixed { 

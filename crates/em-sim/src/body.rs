@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use em_foundations::time::Instant;
 use crate::time_map::TimeMap;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct BodyInfo {
     pub name: Option<String>,
     pub id: String,
@@ -66,7 +66,7 @@ impl Default for BodyInfo {
 }
 
 /// Epoch reference for body rotation data.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Copy, Debug)]
 pub enum RotationEpoch {
     /// 2000-01-01 12:00 TT.
     J2000,
@@ -84,7 +84,7 @@ impl RotationEpoch {
 }
 
 /// Rotation mode for a body.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum RotationMode {
     /// Body spins around a fixed pole axis at constant angular velocity.
     Spinning {
@@ -103,7 +103,7 @@ pub enum RotationMode {
 }
 
 /// How a body's orientation changes over time.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct BodyRotation {
     pub mode: RotationMode,
 }

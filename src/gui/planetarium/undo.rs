@@ -7,13 +7,14 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
+use em_foundations::time::Instant;
 use em_mission::MissionLog;
 use em_sim::system::{BodyDef, System};
 
 use crate::body::universe::Universe;
 use crate::gui::menu::escape::UnsavedChanges;
 use crate::gui::planetarium::input::egui_wants_keyboard;
-use crate::missions::Missions;
+use crate::missions::{recompile, Missions};
 use crate::sim::world::SimSystem;
 use crate::sim::{BodySelection, CalculateTrajectory};
 
@@ -68,9 +69,13 @@ impl<T> History<T> {
         self.done.back().map(|(_, edit)| edit)
     }
 
-    pub fn clear(&mut self) {
-        self.done.clear();
-        self.undone.clear();
+    /// Drop the newest edit, if it is still the one `serial` names.
+    pub fn discard(&mut self, serial: u64) -> bool {
+        let newest = self.done.back().is_some_and(|(newest, _)| *newest == serial);
+        if newest && self.undone.is_empty() {
+            self.done.pop_back();
+        }
+        newest && self.undone.is_empty()
     }
 
     #[cfg(test)]
@@ -81,7 +86,8 @@ impl<T> History<T> {
 
 #[derive(Clone)]
 pub enum State {
-    Missions(MissionLog),
+    /// The log, and whether it was the demo with nothing changed.
+    Missions(MissionLog, bool),
     Body(Box<BodyDef>),
 }
 
@@ -93,13 +99,20 @@ pub struct Edit {
 #[derive(Resource)]
 pub struct Undo {
     history: History<Edit>,
-    /// The log as of the last look, and the revision it had.
+    /// The log as of the last look, and the revision it had. `None` until the first look.
     log: MissionLog,
-    log_revision: u64,
+    demo_untouched: bool,
+    log_revision: Option<u64>,
     authored: u64,
-    /// The egui widget a body edit came from, and that edit's serial. While the widget stays
-    /// dragged or focused, further changes join the same edit.
-    gesture: Option<(egui::Id, u64)>,
+    /// While `widget` stays dragged or focused, further changes to `body` join one edit.
+    gesture: Option<Gesture>,
+}
+
+struct Gesture {
+    widget: egui::Id,
+    body: String,
+    serial: u64,
+    before: Box<BodyDef>,
 }
 
 impl Default for Undo {
@@ -107,7 +120,8 @@ impl Default for Undo {
         Self {
             history: History::new(UNDO_LIMIT),
             log: MissionLog::new(),
-            log_revision: 0,
+            demo_untouched: false,
+            log_revision: None,
             authored: 0,
             gesture: None,
         }
@@ -115,50 +129,72 @@ impl Default for Undo {
 }
 
 impl Undo {
-    /// Forget everything, as on loading or leaving a universe.
+    /// Forget the history and the log it was measured against, as on leaving a universe.
     pub fn clear(&mut self) {
-        self.history.clear();
-        self.gesture = None;
+        *self = Self::default();
     }
 
     /// Record the log's change since the last look, if a player made it. A change from a
     /// load or the demo only moves the baseline.
     pub fn observe_missions(&mut self, missions: &Missions) {
-        if missions.log_revision() == self.log_revision {
+        if Some(missions.log_revision()) == self.log_revision {
             return;
         }
-        self.log_revision = missions.log_revision();
-        let authored = missions.authored() != self.authored;
+        let first = self.log_revision.is_none();
+        self.log_revision = Some(missions.log_revision());
+        let authored = missions.authored() != self.authored && !first;
         self.authored = missions.authored();
+        let demo_before = std::mem::replace(&mut self.demo_untouched, missions.demo_untouched());
         if missions.log() == &self.log {
             return;
         }
         let before = std::mem::replace(&mut self.log, missions.log().clone());
         if authored {
-            self.history
-                .push(Edit { before: State::Missions(before), after: State::Missions(self.log.clone()) });
+            self.history.push(Edit {
+                before: State::Missions(before, demo_before),
+                after: State::Missions(self.log.clone(), self.demo_untouched),
+            });
         }
     }
 
     /// `active` is the egui widget being dragged or holding focus this frame.
     pub fn end_gesture_unless(&mut self, active: Option<egui::Id>) {
-        if self.gesture.map(|(widget, _)| widget) != active {
+        if self.gesture.as_ref().map(|gesture| gesture.widget) != active {
             self.gesture = None;
         }
     }
 
     /// Record a change to one body. Changes from one drag or one stay in a text field are
-    /// a single edit.
+    /// a single edit, and none at all when they end where they began.
     pub fn record_body(&mut self, before: BodyDef, after: BodyDef, active: Option<egui::Id>) {
-        let after = State::Body(Box::new(after));
-        if let Some((widget, serial)) = self.gesture
-            && Some(widget) == active
-            && self.history.amend(serial, |edit| edit.after = after.clone())
+        if let Some(gesture) = &self.gesture
+            && Some(gesture.widget) == active
+            && gesture.body == after.info.id
         {
+            let unchanged = *gesture.before == after;
+            let serial = gesture.serial;
+            let amended = match unchanged {
+                true => self.history.discard(serial),
+                false => self.history.amend(serial, |edit| edit.after = State::Body(Box::new(after.clone()))),
+            };
+            if amended {
+                if unchanged {
+                    self.gesture = None;
+                }
+                return;
+            }
+        }
+        self.gesture = None;
+        if before == after {
             return;
         }
-        let serial = self.history.push(Edit { before: State::Body(Box::new(before)), after });
-        self.gesture = active.map(|widget| (widget, serial));
+        let body = after.info.id.clone();
+        let kept = Box::new(before);
+        let serial = self.history.push(Edit {
+            before: State::Body(kept.clone()),
+            after: State::Body(Box::new(after)),
+        });
+        self.gesture = active.map(|widget| Gesture { widget, body, serial, before: kept });
     }
 
     fn step(&mut self, direction: Direction) -> Option<State> {
@@ -178,6 +214,12 @@ impl Undo {
         system: &mut System,
         universe: &mut Universe,
     ) -> Option<bool> {
+        // Whether a drafted deploy applies is read from the compile, which may be a frame old.
+        recompile(system, missions);
+        // Committing a changed draft is a new edit, which would end redo.
+        if direction == Direction::Redo && missions.draft_changes_log() {
+            return None;
+        }
         // An open edit is finished first, so that undo takes it back and redo can return it.
         if missions.draft_refused_deploy() {
             missions.cancel_draft();
@@ -187,10 +229,11 @@ impl Undo {
         self.observe_missions(missions);
 
         match self.step(direction)? {
-            State::Missions(log) => {
-                missions.restore_log(log.clone());
+            State::Missions(log, demo_untouched) => {
+                missions.restore_log(log.clone(), demo_untouched);
                 self.log = log;
-                self.log_revision = missions.log_revision();
+                self.demo_untouched = demo_untouched;
+                self.log_revision = Some(missions.log_revision());
                 self.authored = missions.authored();
                 Some(false)
             }
@@ -208,10 +251,14 @@ pub enum Direction {
     Redo,
 }
 
+/// The body as authored. The solver's joins and its progress are left out: they were worked
+/// out against the system as it was, and they change every frame a solve runs.
 pub fn body_def(system: &System, index: em_sim::id::BodyIndex) -> BodyDef {
+    let mut motive = system.motive(index).clone();
+    motive.remove_derived_events_after(Instant::from_seconds_since_j2000(f64::NEG_INFINITY));
     BodyDef {
         info: system.info(index).clone(),
-        motive: system.motive(index).clone(),
+        motive,
         rotation: system.rotation(index).cloned(),
         appearance: system.appearance(index).clone(),
     }
@@ -236,8 +283,8 @@ pub fn record_mission_edits(missions: Res<Missions>, mut undo: ResMut<Undo>) {
     undo.observe_missions(&missions);
 }
 
-/// Cmd-Z or Ctrl-Z undoes. With Shift, or as Cmd-Y or Ctrl-Y, it redoes. A focused text
-/// field keeps the keys for its own undo.
+/// Cmd-Z undoes on macOS, Ctrl-Z elsewhere. With Shift, or with Y, it redoes. Nothing
+/// happens while an egui widget has keyboard focus: a text field has its own undo.
 pub fn undo_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     mut contexts: EguiContexts,
@@ -248,12 +295,12 @@ pub fn undo_shortcuts(
     mut calc: MessageWriter<CalculateTrajectory>,
     mut unsaved: ResMut<UnsavedChanges>,
 ) {
-    let command = keys.any_pressed([
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-    ]);
+    // Left Ctrl is the free camera's descend key, so macOS does not take it.
+    let command = keys.any_pressed(if cfg!(target_os = "macos") {
+        [KeyCode::SuperLeft, KeyCode::SuperRight]
+    } else {
+        [KeyCode::ControlLeft, KeyCode::ControlRight]
+    });
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let direction = match (keys.just_pressed(KeyCode::KeyZ), keys.just_pressed(KeyCode::KeyY)) {
         (true, _) if shift => Direction::Redo,
@@ -328,6 +375,7 @@ mod tests {
         let mut universe = Universe::default();
         let mut missions = Missions::default();
         let mut undo = Undo::default();
+        undo.observe_missions(&missions);
 
         let first = end(&mut missions, 10.0);
         undo.observe_missions(&missions);
@@ -346,10 +394,77 @@ mod tests {
         assert_eq!(undo.history.len(), 2, "undo and redo are not edits themselves");
     }
 
+    /// Without the reset, the first edit in the next universe would record the previous
+    /// universe's log as what to undo to.
+    #[test]
+    fn leaving_a_universe_forgets_its_log() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut universe = Universe::default();
+        let mut missions = Missions::default();
+        let mut undo = Undo::default();
+        undo.observe_missions(&missions);
+        let old = end(&mut missions, 10.0);
+        undo.observe_missions(&missions);
+
+        missions.clear();
+        undo.clear();
+        missions.load(MissionLog::new());
+        undo.observe_missions(&missions);
+        assert_eq!(undo.history.len(), 0);
+
+        end(&mut missions, 20.0);
+        undo.observe_missions(&missions);
+        undo.apply(Direction::Undo, &mut missions, &mut system, &mut universe);
+        assert!(missions.log().get(old).is_none());
+        assert!(missions.log().is_empty());
+    }
+
+    #[test]
+    fn redo_waits_while_a_changed_draft_is_open() {
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut universe = Universe::default();
+        let mut missions = Missions::default();
+        let mut undo = Undo::default();
+        undo.observe_missions(&missions);
+        let first = end(&mut missions, 10.0);
+        undo.observe_missions(&missions);
+        let second = end(&mut missions, 20.0);
+        undo.observe_missions(&missions);
+        undo.apply(Direction::Undo, &mut missions, &mut system, &mut universe);
+
+        assert!(missions.draft_existing(first));
+        missions.edit_draft().expect("a draft is open").time = Instant::from_seconds_since_j2000(15.0);
+        assert_eq!(undo.apply(Direction::Redo, &mut missions, &mut system, &mut universe), None);
+        assert!(missions.draft().is_some(), "the draft stays open");
+
+        missions.cancel_draft();
+        assert_eq!(undo.apply(Direction::Redo, &mut missions, &mut system, &mut universe), Some(false));
+        assert!(missions.log().get(second).is_some());
+    }
+
+    #[test]
+    fn a_change_that_is_typed_back_leaves_no_edit() {
+        let system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut undo = Undo::default();
+        let index = system.indices().next().expect("the test system has a body");
+        let widget = Some(egui::Id::new("name"));
+        let original = body_def(&system, index);
+        let mut typed = original.clone();
+        typed.info.name = Some("x".into());
+
+        undo.record_body(original.clone(), original.clone(), widget);
+        assert_eq!(undo.history.len(), 0);
+        undo.record_body(original.clone(), typed.clone(), widget);
+        assert_eq!(undo.history.len(), 1);
+        undo.record_body(typed, original, widget);
+        assert_eq!(undo.history.len(), 0);
+    }
+
     #[test]
     fn a_loaded_log_is_not_an_edit() {
         let mut missions = Missions::default();
         let mut undo = Undo::default();
+        undo.observe_missions(&missions);
         let mut log = MissionLog::new();
         let mut other = Missions::default();
         let id = end(&mut other, 10.0);

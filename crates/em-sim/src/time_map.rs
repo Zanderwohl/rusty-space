@@ -184,7 +184,7 @@ impl<V: Clone + Lerpable> TimeMap<V> {
 }
 
 /// A sorted, deduplicated list of keys supporting binary-search lookups.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SortedTimes<K = Instant> {
     in_order: Vec<K>,
 }

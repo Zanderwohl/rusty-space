@@ -27,7 +27,7 @@ const MAX_STEP_OF_TIMESCALE: f64 = 0.02;
 const MIN_STEPS: usize = 8;
 const MAX_STEPS: usize = 20_000;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Copy, Debug)]
 struct Sample {
     position: DVec3,
     velocity: DVec3,
@@ -35,7 +35,7 @@ struct Sample {
 }
 
 /// State through a burn, relative to its primary, at a fixed step from `start`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct BurnTable {
     start: Instant,
     step_seconds: f64,
