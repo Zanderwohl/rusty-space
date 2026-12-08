@@ -6,13 +6,13 @@
 
 /// Laplace sphere of influence. Least accurate of the three.
 pub fn laplace(semi_major_axis: f64, body_mass: f64, primary_mass: f64) -> f64 {
-    semi_major_axis * f64::powf(body_mass / primary_mass, 2.0 / 5.0)
+    semi_major_axis * crate::math::powf(body_mass / primary_mass, 2.0 / 5.0)
 }
 
 /// Laplace SOI at angle `theta` from the primary.
 pub fn laplace_angled(semi_major_axis: f64, body_mass: f64, primary_mass: f64, theta: f64) -> f64 {
-    let cos = f64::cos(theta);
-    let denominator = f64::powf(1.0 + (3.0 * cos * cos), 0.1);
+    let cos = crate::math::cos(theta);
+    let denominator = crate::math::powf(1.0 + (3.0 * cos * cos), 0.1);
     laplace(semi_major_axis, body_mass, primary_mass) / denominator
 }
 
@@ -29,7 +29,7 @@ pub fn laplace_integrated(semi_major_axis: f64, body_mass: f64, primary_mass: f6
 /// distance *and* scale by `(1 - e)` again.
 pub fn hill_at_separation(separation: f64, body_mass: f64, primary_mass: f64) -> f64 {
     let frac = body_mass / (3.0 * (body_mass + primary_mass));
-    separation * f64::cbrt(frac)
+    separation * crate::math::cbrt(frac)
 }
 
 /// Hill sphere at the orbit's periapsis: the smallest it gets, and so the radius to use

@@ -517,3 +517,98 @@ fn an_event_inside_a_burn_is_refused() {
     assert_eq!(compiled.issues.len(), 1);
     assert_eq!(compiled.issues[0].reason, Reason::NotCoasting);
 }
+
+/// Each body's primary comes from its motive at the instant asked, so where a machine's own
+/// clock stands, or whether the system was ever placed, changes nothing.
+#[test]
+fn tracks_do_not_depend_on_the_systems_clock() {
+    let luna_flight = |system: &System| {
+        let luna = system.by_name("Luna").unwrap();
+        let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS)]);
+        let parked = compile(system, &log, &Options::default());
+        let target = BodyPath::new(system, luna);
+        let depart = seconds(1_963.0);
+        let transfer = plan::transfer(
+            system, &parked.tracks[&SHIP], depart, &target, depart + TimeDelta::from_days(5.0),
+        ).unwrap();
+        log.insert(event(2, SHIP, depart, transfer.departure_impulse()));
+        compile(system, &log, &Options::default()).tracks.remove(&SHIP).unwrap()
+    };
+
+    let unplaced = System::from_contents(&soi_test()).unwrap();
+    let mut later = System::from_contents(&soi_test()).unwrap();
+    propagate::evaluate_at(&mut later, Instant::J2000 + TimeDelta::from_days(4_000.0));
+
+    let reference = luna_flight(&system());
+    assert!(reference.keyframes.len() >= 4, "{:?}", kinds(&reference));
+    for other in [luna_flight(&unplaced), luna_flight(&later)] {
+        assert_eq!(other.keyframes, reference.keyframes);
+        let at = seconds(300_000.0);
+        assert_eq!(other.local_state_at(at), reference.local_state_at(at));
+    }
+}
+
+#[test]
+fn events_at_one_instant_apply_by_kind_whatever_their_ids() {
+    let system = system();
+    let at = seconds(50.0);
+    let grandchild = CraftId::from_u128(12);
+    // Ids run against the order the events have to apply in.
+    let log = log_of([
+        event(1, grandchild, at, EventKind::End),
+        event(2, PROBE, at, EventKind::Separate {
+            child: grandchild,
+            name: "Cubesat".into(),
+            mass_kg: 5.0,
+            delta_v: DVec3::Y,
+            frame: BurnFrame::Orbital,
+        }),
+        prograde(3, PROBE, at, 4.0),
+        separate(4, at, 1.0),
+        prograde(5, SHIP, at, 10.0),
+        deploy(6, SHIP, at, 2_000.0, LEO_RADIUS),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]),
+        [KeyframeKind::Deploy, KeyframeKind::Separate, KeyframeKind::Impulse]);
+    assert_eq!(kinds(&compiled.tracks[&PROBE]),
+        [KeyframeKind::Separated, KeyframeKind::Separate, KeyframeKind::Impulse]);
+    assert_eq!(kinds(&compiled.tracks[&grandchild]), [KeyframeKind::Separated, KeyframeKind::End]);
+    assert_eq!(compiled.tracks[&PROBE].mass_at(at), Some(495.0));
+}
+
+#[test]
+fn a_deploy_beyond_the_named_bodys_sphere_is_refused() {
+    let system = system();
+    let log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, 5.0e9)]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues[0].reason, Reason::OutsideSphere);
+    assert!(compiled.tracks.is_empty());
+}
+
+/// Exactly escape speed is a parabola, which has no finite elements. The state is given a
+/// little more speed and compiles as a hyperbola.
+#[test]
+fn a_burn_to_exactly_escape_speed_still_gives_a_track() {
+    let system = system();
+    let earth = system.by_name("Earth").unwrap();
+    let mu = earth_mu(&system);
+    let to_escape = (2.0 * mu / LEO_RADIUS).sqrt() - (mu / LEO_RADIUS).sqrt();
+    let at = seconds(500.0);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, at, to_escape),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    let Motion::Coast { arc, .. } = &track.legs[1].motion else { panic!("a coast") };
+    assert!(arc.is_open() && arc.semi_major_axis() < 0.0);
+
+    let speed = track.legs[1].local_state_at(at).unwrap().1.length();
+    let asked = (2.0 * mu / LEO_RADIUS).sqrt();
+    assert!((speed - asked).abs() < 0.2, "nudged by {} m/s", speed - asked);
+    assert!(kinds(track).contains(&KeyframeKind::SoiExit(system.id(earth))), "{:?}", kinds(track));
+}
+

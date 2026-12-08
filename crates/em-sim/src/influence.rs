@@ -118,7 +118,7 @@ impl Soi {
             SoiModel::Laplace => patched_conics::laplace(a, m, big),
             SoiModel::LaplaceIntegrated => patched_conics::laplace_integrated(a, m, big),
             SoiModel::LaplaceAngled => {
-                patched_conics::laplace_angled(a, m, big, cos_theta.acos())
+                patched_conics::laplace_angled(a, m, big, em_foundations::math::acos(cos_theta))
             }
             SoiModel::Bondi { velocity_dispersion } => {
                 patched_conics::black_hole(self.gravitational_constant, m, velocity_dispersion)
@@ -133,11 +133,17 @@ impl Soi {
 /// Every heuristic lives here, so retuning which bodies get which sphere is a
 /// one-function edit.
 pub fn default_model(system: &System, i: BodyIndex) -> SoiModel {
+    model_about(system, i, system.parent(i))
+}
+
+/// [`default_model`] with the primary given, for an instant the parent column does not
+/// describe.
+fn model_about(system: &System, i: BodyIndex, primary: Option<BodyIndex>) -> SoiModel {
     let mass = system.mass(i);
     if mass <= 0.0 {
         return SoiModel::None; // a massless body dominates nothing
     }
-    let Some(primary) = system.parent(i) else {
+    let Some(primary) = primary else {
         // A root's influence is unbounded — see `containment_chain`. There is no surface
         // to draw and no radius to quote.
         return SoiModel::None;
@@ -190,7 +196,7 @@ pub fn soi_now_with(system: &System, i: BodyIndex, model: SoiModel) -> Option<So
 /// Newtonian — integrated state has no closed form. This is what patched conics will
 /// search over.
 pub fn soi_at(system: &System, i: BodyIndex, time: Instant) -> Option<Soi> {
-    soi_at_with(system, i, time, default_model(system, i))
+    soi_at_with(system, i, time, model_about(system, i, primary_at(system, i, time)))
 }
 
 /// [`soi_at`] with the model chosen by the caller.
@@ -207,11 +213,11 @@ pub fn soi_at_with(system: &System, i: BodyIndex, time: Instant, model: SoiModel
 /// [`soi_at`] for a child of `parent`, whose position at `time` is already known. Falls back to
 /// the full evaluation when the child's primary at that time is some other body.
 fn soi_about(system: &System, i: BodyIndex, time: Instant, parent: BodyIndex, parent_at: DVec3) -> Option<Soi> {
-    let model = default_model(system, i);
+    let primary = primary_at(system, i, time)?;
+    let model = model_about(system, i, Some(primary));
     if matches!(model, SoiModel::None) {
         return None;
     }
-    let primary = primary_at(system, i, time)?;
     if primary != parent {
         return soi_at_with(system, i, time, model);
     }
@@ -221,9 +227,55 @@ fn soi_about(system: &System, i: BodyIndex, time: Instant, parent: BodyIndex, pa
 
 /// The primary in force at `time`, resolved from the motive rather than the derived parent
 /// column, which is only valid for the arena's last rebuild time.
-fn primary_at(system: &System, i: BodyIndex, time: Instant) -> Option<BodyIndex> {
+pub fn primary_at(system: &System, i: BodyIndex, time: Instant) -> Option<BodyIndex> {
     let (_, selection) = system.motive(i).motive_at(time);
     system.by_name(selection.primary_id()?)
+}
+
+/// Bodies whose primary at `time` is `primary`, in index order.
+pub fn children_at(
+    system: &System,
+    primary: BodyIndex,
+    time: Instant,
+) -> impl Iterator<Item = BodyIndex> + '_ {
+    system.indices().filter(move |&i| primary_at(system, i, time) == Some(primary))
+}
+
+/// [`spheres_within`] for the hierarchy as it is at `time`.
+///
+/// Reads motives, not the derived columns, so the answer does not depend on where the
+/// arena's clock was last set. Slower for it: every body's motive is consulted.
+pub fn spheres_within_at(system: &System, primary: BodyIndex, time: Instant) -> Vec<BodyIndex> {
+    let mut candidates = Vec::new();
+    if soi_at(system, primary, time).is_some() {
+        candidates.push(primary);
+    }
+    candidates
+        .extend(children_at(system, primary, time).filter(|&c| soi_at(system, c, time).is_some()));
+    candidates
+}
+
+/// [`containing`] for the hierarchy as it is at `time`, on the same terms as
+/// [`spheres_within_at`].
+pub fn containing_at(system: &System, point: DVec3, time: Instant) -> Option<BodyIndex> {
+    let distance = |i: BodyIndex| {
+        propagate::position_at(system, i, time).map_or(f64::INFINITY, |p| (p - point).length())
+    };
+    let mut current = system
+        .indices()
+        .filter(|&i| primary_at(system, i, time).is_none())
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))?;
+    for _ in 0..MAX_DEPTH {
+        let Some(here) = propagate::position_at(system, current, time) else { break };
+        let next = children_at(system, current, time).find(|&child| {
+            soi_about(system, child, time, current, here).is_some_and(|soi| soi.contains(point))
+        });
+        match next {
+            Some(child) => current = child,
+            None => break,
+        }
+    }
+    Some(current)
 }
 
 fn build(

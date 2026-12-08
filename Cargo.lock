@@ -3226,6 +3226,7 @@ name = "em-foundations"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "libm",
  "num-traits",
  "scilib",
  "serde",

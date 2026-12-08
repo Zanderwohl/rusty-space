@@ -21,7 +21,7 @@ pub mod mean_anomaly {
 
     /// Kepler's equation, `M = E - e sin E`.
     pub fn kepler(eccentric_anomaly: f64, eccentricity: f64) -> f64 {
-        eccentric_anomaly - eccentricity * f64::sin(eccentric_anomaly)
+        eccentric_anomaly - eccentricity * crate::math::sin(eccentric_anomaly)
     }
 }
 
@@ -53,13 +53,13 @@ pub mod local {
     pub mod radius {
         pub fn from_focal_parameter(focal_parameter: f64, eccentricity: f64, true_anomaly: f64) -> f64 {
             let numerator = focal_parameter * eccentricity;
-            let denominator = 1.0 + eccentricity * f64::cos(true_anomaly);
+            let denominator = 1.0 + eccentricity * crate::math::cos(true_anomaly);
             numerator / denominator
         }
 
         pub fn from_semi_major_axis(semi_major_axis: f64, eccentricity: f64, true_anomaly: f64) -> Option<f64> {
             let numerator = 1.0 - eccentricity * eccentricity;
-            let denominator = 1.0 + eccentricity * f64::cos(true_anomaly);
+            let denominator = 1.0 + eccentricity * crate::math::cos(true_anomaly);
             if denominator == 0.0 {
                 None
             } else {
@@ -72,7 +72,7 @@ pub mod local {
         }
 
         pub fn from_eccentric_anomaly(semi_major_axis: f64, eccentricity: f64, eccentric_anomaly: f64) -> f64 {
-            semi_major_axis * (1.0 - eccentricity * f64::cos(eccentric_anomaly))
+            semi_major_axis * (1.0 - eccentricity * crate::math::cos(eccentric_anomaly))
         }
     }
 }
@@ -95,7 +95,7 @@ pub mod semi_major_axis {
 
     pub fn third_law(gravitational_parameter: f64, period: f64) -> f64 {
         let x = (period * period * gravitational_parameter) / third_law::FOUR_PI_SQUARED;
-        x.cbrt()
+        crate::math::cbrt(x)
     }
 
     /// `a = b / sqrt(1 - e^2)`, the inverse of [`super::semi_minor_axis::conic_definition`].
@@ -193,9 +193,9 @@ pub mod eccentric_anomaly {
     ///
     /// `atan2` rather than `atan` of the ratio, for the correct quadrant across the orbit.
     pub fn from_true_anomaly(eccentricity: f64, true_anomaly: f64) -> f64 {
-        let numerator = unit_circle_xy(eccentricity) * f64::sin(true_anomaly);
-        let denominator = eccentricity + f64::cos(true_anomaly);
-        f64::atan2(numerator, denominator)
+        let numerator = unit_circle_xy(eccentricity) * crate::math::sin(true_anomaly);
+        let denominator = eccentricity + crate::math::cos(true_anomaly);
+        crate::math::atan2(numerator, denominator)
     }
 }
 
@@ -206,10 +206,10 @@ pub mod true_anomaly {
 
     pub fn at_time(eccentric_anomaly: f64, eccentricity: f64) -> f64 {
         let beta = eccentricity / (1.0 + unit_circle_xy(eccentricity));
-        let (sin_ea, cos_ea) = eccentric_anomaly.sin_cos();
+        let (sin_ea, cos_ea) = crate::math::sin_cos(eccentric_anomaly);
         let numerator = beta * sin_ea;
         let denominator = 1.0 - beta * cos_ea;
-        eccentric_anomaly + 2.0 * f64::atan(numerator / denominator)
+        eccentric_anomaly + 2.0 * crate::math::atan(numerator / denominator)
     }
 
     /// True anomaly from a state vector, radians on `[0, tau)`.
@@ -233,9 +233,9 @@ pub mod true_anomaly {
         }
 
         if e >= CIRCULAR_TOLERANCE {
-            let mut nu = (eccentricity_vector.dot(local_position) / (e * r))
-                .clamp(-1.0, 1.0)
-                .acos();
+            let mut nu = crate::math::acos(
+                (eccentricity_vector.dot(local_position) / (e * r)).clamp(-1.0, 1.0),
+            );
             // Outbound over the first half of the orbit; past apoapsis `r` falls.
             if local_position.dot(local_velocity) < 0.0 {
                 nu = -nu;
@@ -249,13 +249,13 @@ pub mod true_anomaly {
             // Radial: no orbital plane, so no angle within one.
             return 0.0;
         }
-        let inclination = (h.z / h_len).clamp(-1.0, 1.0).acos();
+        let inclination = crate::math::acos((h.z / h_len).clamp(-1.0, 1.0));
         let equatorial = inclination < EQUATORIAL_TOLERANCE
             || (std::f64::consts::PI - inclination) < EQUATORIAL_TOLERANCE;
 
         if equatorial {
             // True longitude from +X; reversed for a retrograde orbit.
-            let mut lon = (local_position.x / r).clamp(-1.0, 1.0).acos();
+            let mut lon = crate::math::acos((local_position.x / r).clamp(-1.0, 1.0));
             if local_position.y < 0.0 {
                 lon = -lon;
             }
@@ -266,9 +266,9 @@ pub mod true_anomaly {
         } else {
             // Argument of latitude, from the ascending node z_hat x h.
             let node = DVec3::new(-h.y, h.x, 0.0);
-            let mut u = (node.dot(local_position) / (node.length() * r))
-                .clamp(-1.0, 1.0)
-                .acos();
+            let mut u = crate::math::acos(
+                (node.dot(local_position) / (node.length() * r)).clamp(-1.0, 1.0),
+            );
             if local_position.z < 0.0 {
                 u = -u;
             }
@@ -284,19 +284,19 @@ pub mod true_anomaly {
     pub fn from_mean_anomaly(mean_anomaly: f64, eccentricity: f64) -> f64 {
         let e = eccentricity;
         let first_term = mean_anomaly;
-        let second_term = (2.0 * e - (1.0 / 4.0) * e * e * e) * f64::sin(mean_anomaly);
-        let third_term = (5.0 / 4.0) * e * e * f64::sin(2.0 * mean_anomaly);
-        let fourth_term = (13.0 / 12.0) * e * e * e * f64::sin(3.0 * mean_anomaly);
+        let second_term = (2.0 * e - (1.0 / 4.0) * e * e * e) * crate::math::sin(mean_anomaly);
+        let third_term = (5.0 / 4.0) * e * e * crate::math::sin(2.0 * mean_anomaly);
+        let fourth_term = (13.0 / 12.0) * e * e * e * crate::math::sin(3.0 * mean_anomaly);
         first_term + second_term + third_term + fourth_term
     }
 
     pub fn fourier_expansion(mean_anomaly: f64, eccentricity: f64, iterations: usize) -> f64 {
-        let mut true_anomaly = mean_anomaly + eccentricity * mean_anomaly.sin(); // Mikkola's seed
+        let mut true_anomaly = mean_anomaly + eccentricity * crate::math::sin(mean_anomaly); // Mikkola's seed
 
         for k in 1..=iterations {
             let order = k  as i32;
             let k: f64 = k as f64;
-            let term = (2.0 / k) * bessel::j_n(order, eccentricity) * f64::sin(k * mean_anomaly);
+            let term = (2.0 / k) * bessel::j_n(order, eccentricity) * crate::math::sin(k * mean_anomaly);
             true_anomaly += term;
         }
 
@@ -318,11 +318,11 @@ pub mod true_anomaly {
     /// [`precompute_coefficients`]. `eccentricity` is still needed for Mikkola's seed.
     #[inline]
     pub fn fourier_expansion_with_precompute(mean_anomaly: f64, eccentricity: f64, coefficients: &[f64]) -> f64 {
-        let mut true_anomaly = mean_anomaly + eccentricity * mean_anomaly.sin(); // Mikkola's seed
+        let mut true_anomaly = mean_anomaly + eccentricity * crate::math::sin(mean_anomaly); // Mikkola's seed
 
         for (idx, &coeff) in coefficients.iter().enumerate() {
             let k = (idx + 1) as f64;
-            true_anomaly += coeff * f64::sin(k * mean_anomaly);
+            true_anomaly += coeff * crate::math::sin(k * mean_anomaly);
         }
 
         true_anomaly

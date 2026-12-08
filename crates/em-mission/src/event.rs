@@ -54,6 +54,22 @@ impl OrbitElements {
     }
 }
 
+impl EventKind {
+    /// Order among events at one instant: what creates a craft, then what moves one, then
+    /// what ends one. A burn on a craft at the instant it is deployed therefore applies,
+    /// whichever id is lower.
+    pub fn rank(&self) -> u8 {
+        match self {
+            EventKind::Deploy { .. } => 0,
+            EventKind::Separate { .. } => 1,
+            EventKind::Impulse { .. } => 2,
+            EventKind::Burn { .. } => 3,
+            EventKind::Dock { .. } => 4,
+            EventKind::End => 5,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum EventKind {
     /// A craft appears in orbit. Stands in for a launch from the surface.

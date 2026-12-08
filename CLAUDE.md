@@ -30,7 +30,7 @@ corrections.
 
 | crate | what it is | may depend on |
 |---|---|---|
-| `crates/em-foundations` | orbital mechanics, reference frames, epochs | glam, serde, num-traits, scilib |
+| `crates/em-foundations` | orbital mechanics, reference frames, epochs | glam, serde, num-traits, scilib, libm |
 | `crates/em-sim` | simulation state and propagation | em-foundations; `bevy_ecs` only behind the `bevy` feature |
 | `crates/em-mission` | missions as a log of timed events, compiled into craft tracks; no engine | em-foundations, em-sim, glam, serde, uuid |
 | `crates/em-map` | what a spatial map draws; no engine | glam, em-plot, em-foundations |

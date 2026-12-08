@@ -28,6 +28,7 @@
 pub mod reference_frame;
 pub mod gravity;
 pub mod kepler;
+pub mod math;
 pub mod spin;
 pub mod time;
 

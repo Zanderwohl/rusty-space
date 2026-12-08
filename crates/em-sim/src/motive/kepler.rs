@@ -205,7 +205,7 @@ impl KeplerMotive {
         let ta = self.true_anomaly_at(self.mean_anomaly(time, gravitational_parameter));
         let rad = local::radius::from_semi_major_axis(self.shape.semi_major_axis(), ecc, ta)?;
 
-        let (sin_ta, cos_ta) = ta.sin_cos();
+        let (sin_ta, cos_ta) = em_foundations::math::sin_cos(ta);
         Some(DVec3::new(rad * cos_ta, rad * sin_ta, 0.0))
     }
 
@@ -247,7 +247,7 @@ impl KeplerMotive {
         let ta = self.true_anomaly_at(self.mean_anomaly(time, gravitational_parameter));
         let rad = local::radius::from_semi_major_axis(self.shape.semi_major_axis(), ecc, ta)?;
 
-        let (sin_ta, cos_ta) = ta.sin_cos();
+        let (sin_ta, cos_ta) = em_foundations::math::sin_cos(ta);
         let r_pqw = DVec3::new(rad * cos_ta, rad * sin_ta, 0.0);
         let v_pqw = state::perifocal_velocity(gravitational_parameter, p, ecc, ta);
 

@@ -42,9 +42,9 @@ pub fn wrap_pi(angle: f64) -> f64 {
 #[inline]
 fn elliptical_seed(mean_anomaly: f64, eccentricity: f64) -> f64 {
     if eccentricity < 0.8 {
-        mean_anomaly + eccentricity * mean_anomaly.sin()
+        mean_anomaly + eccentricity * crate::math::sin(mean_anomaly)
     } else {
-        let s = mean_anomaly.sin();
+        let s = crate::math::sin(mean_anomaly);
         mean_anomaly + 0.85 * eccentricity * if s >= 0.0 { 1.0 } else { -1.0 }
     }
 }
@@ -61,8 +61,8 @@ pub fn eccentric_from_mean_newton(
     let m = wrap_tau(mean_anomaly);
     let mut ea = elliptical_seed(m, eccentricity);
     for _ in 0..max_iterations {
-        let f = ea - eccentricity * ea.sin() - m;
-        let fp = 1.0 - eccentricity * ea.cos();
+        let f = ea - eccentricity * crate::math::sin(ea) - m;
+        let fp = 1.0 - eccentricity * crate::math::cos(ea);
         let step = f / fp;
         ea -= step;
         if step.abs() < tolerance {
@@ -84,7 +84,7 @@ pub fn eccentric_from_mean_halley(
     let m = wrap_tau(mean_anomaly);
     let mut ea = elliptical_seed(m, eccentricity);
     for _ in 0..max_iterations {
-        let (sin_e, cos_e) = ea.sin_cos();
+        let (sin_e, cos_e) = crate::math::sin_cos(ea);
         let f = ea - eccentricity * sin_e - m;
         let fp = 1.0 - eccentricity * cos_e;
         let fpp = eccentricity * sin_e;
@@ -106,9 +106,9 @@ pub fn eccentric_from_mean_halley(
 pub fn eccentric_from_mean_series(mean_anomaly: f64, eccentricity: f64) -> f64 {
     let m = mean_anomaly;
     let e = eccentricity;
-    m + e * m.sin()
-        + (e * e / 2.0) * (2.0 * m).sin()
-        + (e * e * e / 8.0) * (3.0 * (3.0 * m).sin() - m.sin())
+    m + e * crate::math::sin(m)
+        + (e * e / 2.0) * crate::math::sin(2.0 * m)
+        + (e * e * e / 8.0) * (3.0 * crate::math::sin(3.0 * m) - crate::math::sin(m))
 }
 
 // Hyperbolic: M = e sinh H - H
@@ -126,14 +126,14 @@ pub fn hyperbolic_from_mean_newton(
     // Seed: asinh for small M, logarithmic form once M/e grows.
     let mut h = if mean_anomaly.abs() > 4.0 * eccentricity {
         let sign = if mean_anomaly >= 0.0 { 1.0 } else { -1.0 };
-        sign * (2.0 * mean_anomaly.abs() / eccentricity + 1.8).ln()
+        sign * crate::math::ln(2.0 * mean_anomaly.abs() / eccentricity + 1.8)
     } else {
-        (mean_anomaly / eccentricity).asinh()
+        crate::math::asinh(mean_anomaly / eccentricity)
     };
 
     for _ in 0..max_iterations {
-        let f = eccentricity * h.sinh() - h - mean_anomaly;
-        let fp = eccentricity * h.cosh() - 1.0;
+        let f = eccentricity * crate::math::sinh(h) - h - mean_anomaly;
+        let fp = eccentricity * crate::math::cosh(h) - 1.0;
         let step = f / fp;
         h -= step;
         if step.abs() < tolerance {
@@ -150,9 +150,9 @@ pub fn hyperbolic_from_mean_newton(
 #[inline]
 pub fn true_from_eccentric(eccentric_anomaly: f64, eccentricity: f64) -> f64 {
     let half = eccentric_anomaly / 2.0;
-    2.0 * f64::atan2(
-        (1.0 + eccentricity).sqrt() * half.sin(),
-        (1.0 - eccentricity).sqrt() * half.cos(),
+    2.0 * crate::math::atan2(
+        (1.0 + eccentricity).sqrt() * crate::math::sin(half),
+        (1.0 - eccentricity).sqrt() * crate::math::cos(half),
     )
 }
 
@@ -160,9 +160,9 @@ pub fn true_from_eccentric(eccentric_anomaly: f64, eccentricity: f64) -> f64 {
 #[inline]
 pub fn eccentric_from_true(true_anomaly: f64, eccentricity: f64) -> f64 {
     let half = true_anomaly / 2.0;
-    2.0 * f64::atan2(
-        (1.0 - eccentricity).sqrt() * half.sin(),
-        (1.0 + eccentricity).sqrt() * half.cos(),
+    2.0 * crate::math::atan2(
+        (1.0 - eccentricity).sqrt() * crate::math::sin(half),
+        (1.0 + eccentricity).sqrt() * crate::math::cos(half),
     )
 }
 
@@ -170,8 +170,8 @@ pub fn eccentric_from_true(true_anomaly: f64, eccentricity: f64) -> f64 {
 #[inline]
 pub fn true_from_hyperbolic(hyperbolic_anomaly: f64, eccentricity: f64) -> f64 {
     let half = hyperbolic_anomaly / 2.0;
-    2.0 * f64::atan2(
-        (eccentricity + 1.0).sqrt() * half.tanh(),
+    2.0 * crate::math::atan2(
+        (eccentricity + 1.0).sqrt() * crate::math::tanh(half),
         (eccentricity - 1.0).sqrt(),
     )
 }
@@ -182,14 +182,14 @@ pub fn true_from_hyperbolic(hyperbolic_anomaly: f64, eccentricity: f64) -> f64 {
 /// trajectory.
 #[inline]
 pub fn hyperbolic_from_true(true_anomaly: f64, eccentricity: f64) -> Option<f64> {
-    let half = (true_anomaly / 2.0).tan();
+    let half = crate::math::tan(true_anomaly / 2.0);
     let ratio = ((eccentricity - 1.0) / (eccentricity + 1.0)).sqrt();
     let x = ratio * half;
     // `atanh` is defined on (-1, 1); |x| >= 1 is at or past the asymptote.
     if !x.is_finite() || x.abs() >= 1.0 {
         return None;
     }
-    Some(2.0 * x.atanh())
+    Some(2.0 * crate::math::atanh(x))
 }
 
 /// Equation of the center to `e^3`. Delegates to [`super::true_anomaly::from_mean_anomaly`].
@@ -207,7 +207,7 @@ pub fn true_from_mean_bessel(mean_anomaly: f64, eccentricity: f64, terms: usize)
     for k in 1..=terms {
         let order = k as i32;
         let k = k as f64;
-        true_anomaly += (2.0 / k) * bessel::j_n(order, eccentricity) * f64::sin(k * mean_anomaly);
+        true_anomaly += (2.0 / k) * bessel::j_n(order, eccentricity) * crate::math::sin(k * mean_anomaly);
     }
     true_anomaly
 }
@@ -241,13 +241,13 @@ pub fn true_from_mean(mean_anomaly: f64, eccentricity: f64) -> Option<f64> {
 /// Kepler's equation, `M = E - e sin E`.
 #[inline]
 pub fn mean_from_eccentric(eccentric_anomaly: f64, eccentricity: f64) -> f64 {
-    eccentric_anomaly - eccentricity * eccentric_anomaly.sin()
+    eccentric_anomaly - eccentricity * crate::math::sin(eccentric_anomaly)
 }
 
 /// Mean anomaly from hyperbolic anomaly, `M = e sinh H - H`.
 #[inline]
 pub fn mean_from_hyperbolic(hyperbolic_anomaly: f64, eccentricity: f64) -> f64 {
-    eccentricity * hyperbolic_anomaly.sinh() - hyperbolic_anomaly
+    eccentricity * crate::math::sinh(hyperbolic_anomaly) - hyperbolic_anomaly
 }
 
 /// `sqrt(1 - e^2)`, relating the semi-minor to the semi-major axis.
@@ -443,7 +443,7 @@ mod hyperbolic_true_tests {
     #[test]
     fn past_the_asymptote_is_none() {
         let e = 2.0;
-        let asymptote = (-1.0f64 / e).acos();
+        let asymptote = crate::math::acos(-1.0f64 / e);
         assert!(hyperbolic_from_true(asymptote, e).is_none(), "at the asymptote");
         assert!(hyperbolic_from_true(asymptote + 0.1, e).is_none(), "past it");
         assert!(hyperbolic_from_true(asymptote - 0.05, e).is_some(), "just inside it");

@@ -1,7 +1,8 @@
 //! Turning a [`MissionLog`] into tracks.
 //!
 //! Events apply in time order across all craft, because separation and docking read a
-//! second craft's state. Between events each craft coasts, and the coast is searched for
+//! second craft's state. At one instant, every event that creates a craft applies before any
+//! that does not, and within each group events apply by kind and then by id. Between events each craft coasts, and the coast is searched for
 //! sphere-of-influence crossings and impacts. Compilation reads nothing but the log, the
 //! system and the [`Options`], so machines that share those compute the same tracks.
 //!
@@ -54,6 +55,8 @@ pub enum Reason {
     UnknownBody(String),
     /// The elements describe no orbit: parabolic, or not finite.
     InvalidOrbit,
+    /// A deploy places the craft beyond the sphere of influence of the body it names.
+    OutsideSphere,
     /// Mass is not positive, or a separation takes as much as the parent has.
     InvalidMass,
     /// The event falls inside a finite burn.
@@ -84,13 +87,38 @@ pub struct Compiled {
 const JOIN_CLEARANCE: TimeDelta = TimeDelta::from_seconds(1.0);
 
 pub fn compile(system: &System, log: &MissionLog, options: &Options) -> Compiled {
-    debug_assert!(!system.is_dirty(), "place the system with evaluate_at before compiling");
     let mut builders: BTreeMap<CraftId, Builder> = BTreeMap::new();
     let mut issues = Vec::new();
 
-    for event in log.in_order() {
-        if let Err(reason) = apply(system, options, &mut builders, event) {
-            issues.push(Issue { event: event.id, reason });
+    let events = log.in_order();
+    for instant in events.chunk_by(|a, b| a.time == b.time) {
+        let creates = |event: &&Event| {
+            matches!(event.kind, EventKind::Deploy { .. } | EventKind::Separate { .. })
+        };
+        // A separation can wait on a craft that another separation at this instant makes,
+        // and ids do not say which comes first. Try again while any of them succeeds.
+        let mut waiting: Vec<&Event> = instant.iter().copied().filter(creates).collect();
+        loop {
+            let before = waiting.len();
+            let mut missing = Vec::new();
+            for event in waiting {
+                match apply(system, options, &mut builders, event) {
+                    Ok(()) => {}
+                    Err(Reason::CraftMissing) => missing.push(event),
+                    Err(reason) => issues.push(Issue { event: event.id, reason }),
+                }
+            }
+            waiting = missing;
+            if waiting.is_empty() || waiting.len() == before {
+                break;
+            }
+        }
+        issues.extend(waiting.iter().map(|e| Issue { event: e.id, reason: Reason::CraftMissing }));
+
+        for event in instant.iter().filter(|event| !creates(event)) {
+            if let Err(reason) = apply(system, options, &mut builders, event) {
+                issues.push(Issue { event: event.id, reason });
+            }
         }
     }
     for builder in builders.values_mut() {
@@ -141,7 +169,7 @@ impl Builder {
         time: Instant,
     ) -> Result<(), Reason> {
         let mu = system.gravitational_constant() * system.mass(primary);
-        let arc = patch::arc_from_state(system.name(primary), mu, position, velocity, time)
+        let arc = coast_arc(system.name(primary), mu, position, velocity, time)
             .ok_or(Reason::DegenerateState)?;
         self.close(time);
         self.track.legs.push(Leg {
@@ -208,6 +236,11 @@ fn apply(
         let primary = system.by_name(primary).ok_or_else(|| Reason::UnknownBody(primary.clone()))?;
         let mu = system.gravitational_constant() * system.mass(primary);
         let (position, velocity) = orbit_state(mu, orbit).ok_or(Reason::InvalidOrbit)?;
+        if let Some(soi) = influence::soi_at(system, primary, time)
+            && !soi.contains(soi.center + position)
+        {
+            return Err(Reason::OutsideSphere);
+        }
         let mut builder = Builder::new(event.craft, name, *mass_kg, time);
         builder.push_coast(system, primary, position, velocity, time).map_err(|_| Reason::InvalidOrbit)?;
         builder.keyframe(time, KeyframeKind::Deploy, id);
@@ -229,7 +262,7 @@ fn apply(
                 if exhaust.is_nan() || *exhaust <= 0.0 {
                     return Err(Reason::BurnNotPossible);
                 }
-                builder.mass_kg *= (-delta_v.length() / exhaust).exp();
+                builder.mass_kg *= em_foundations::math::exp(-delta_v.length() / exhaust);
             }
             if let Err(reason) =
                 builder.push_coast(system, coast.primary, coast.position, coast.velocity + delta_v, time)
@@ -270,7 +303,7 @@ fn apply(
             let after = rehome(system, &after, burn_end).unwrap_or(after);
             // Checked before anything changes, so a burn that cannot be followed is skipped whole.
             let after_mu = system.gravitational_constant() * system.mass(after.primary);
-            let coastable = patch::arc_from_state(
+            let coastable = coast_arc(
                 system.name(after.primary), after_mu, after.position, after.velocity, burn_end,
             ).is_some();
             if !hit_surface && !coastable {
@@ -370,6 +403,41 @@ fn apply(
     Ok(())
 }
 
+/// Closer to a parabola than this, in eccentricity, and the conic is not used as it stands.
+const PARABOLIC_BAND: f64 = 1e-6;
+/// The fraction of its speed a near-parabolic state gains to become a usable hyperbola.
+const PARABOLIC_NUDGE: f64 = 1e-5;
+
+/// The conic through this state, for a coast leg.
+///
+/// A parabola has no finite semi-major axis, and next to one the elements lose their digits:
+/// `a` and `e` come from separate formulas and can disagree about which side they are on.
+/// Such a state is given [`PARABOLIC_NUDGE`] more speed, 0.1 m/s at Earth escape, which
+/// makes it a hyperbola with elements that work. The craft's later path differs by that
+/// much from the one asked for.
+fn coast_arc(
+    primary: &str,
+    mu: f64,
+    position: DVec3,
+    velocity: DVec3,
+    time: Instant,
+) -> Option<KeplerMotive> {
+    let usable = |arc: &KeplerMotive| {
+        let (a, e) = (arc.semi_major_axis(), arc.eccentricity());
+        (e - 1.0).abs() > PARABOLIC_BAND && (e < 1.0) == (a > 0.0)
+    };
+    let escape_speed = (2.0 * mu / position.length()).sqrt();
+    let near_escape = (velocity.length() / escape_speed - 1.0).abs() < PARABOLIC_NUDGE;
+    match patch::arc_from_state(primary, mu, position, velocity, time) {
+        Some(arc) if usable(&arc) => Some(arc),
+        _ if near_escape => {
+            let nudged = velocity * (escape_speed * (1.0 + PARABOLIC_NUDGE) / velocity.length());
+            patch::arc_from_state(primary, mu, position, nudged, time).filter(usable)
+        }
+        _ => None,
+    }
+}
+
 fn orbit_state(mu: f64, orbit: &OrbitElements) -> Option<(DVec3, DVec3)> {
     let (position, velocity) = state::to_state(mu, &state::Elements {
         semi_major_axis: orbit.semi_major_axis,
@@ -385,7 +453,7 @@ fn orbit_state(mu: f64, orbit: &OrbitElements) -> Option<(DVec3, DVec3)> {
 /// The same state about whichever body's sphere now contains it, if that is a different one.
 fn rehome(system: &System, coast: &Coast, time: Instant) -> Option<Coast> {
     let (position, velocity) = coast.global(system, time).ok()?;
-    let primary = influence::containing(system, position, time)?;
+    let primary = influence::containing_at(system, position, time)?;
     if primary == coast.primary {
         return None;
     }
@@ -411,11 +479,13 @@ impl ArcPath<'_> {
 }
 
 impl ArcPath<'_> {
-    /// For an open arc, a time by which it has left the primary's sphere.
+    /// For an open arc, a time by which it has left the primary's sphere, and how long
+    /// after periapsis that is, in seconds.
     ///
-    /// A fast hyperbola's time constant shrinks with its speed while the sphere does not,
-    /// so a horizon counted in time constants ends before the craft reaches the edge.
-    fn open_exit_time(&self, from: Instant) -> Option<Instant> {
+    /// The conic's time constant is no guide to this. A fast hyperbola's shrinks with its
+    /// speed while the sphere does not, and one near a parabola has a time constant of
+    /// centuries.
+    fn open_exit(&self, from: Instant) -> Option<(Instant, f64)> {
         /// The sphere is measured at one instant and can be larger later.
         const MARGIN: f64 = 1.5;
         if !self.arc.is_open() {
@@ -424,11 +494,13 @@ impl ArcPath<'_> {
         let edge = influence::soi_at(self.system, self.primary, from)?.bounding_radius() * MARGIN;
         let (a, e) = (self.arc.semi_major_axis(), self.arc.eccentricity());
         // r = a (1 - e cosh H), with a negative.
-        let hyperbolic = ((1.0 - edge / a) / e).max(1.0).acosh();
-        let mean = e * hyperbolic.sinh() - hyperbolic;
+        let hyperbolic = em_foundations::math::acosh(((1.0 - edge / a) / e).max(1.0));
+        let mean = e * em_foundations::math::sinh(hyperbolic) - hyperbolic;
         let rate = (self.mu / (a * a * a).abs()).sqrt();
-        let exit = self.arc.time_at_periapsis_passage(self.mu) + TimeDelta::from_seconds(mean / rate);
-        exit.is_finite().then_some(exit)
+        let after_periapsis = mean / rate;
+        let exit =
+            self.arc.time_at_periapsis_passage(self.mu) + TimeDelta::from_seconds(after_periapsis);
+        (exit.is_finite() && after_periapsis > 0.0).then_some((exit, after_periapsis))
     }
 }
 
@@ -449,8 +521,13 @@ impl Traveler for ArcPath<'_> {
         (!self.arc.is_open() && period.is_finite() && period.to_seconds() > 0.0).then_some(period)
     }
 
-    fn timescale_at(&self, _time: Instant) -> Option<TimeDelta> {
-        let scale = self.timescale();
+    fn timescale_at(&self, time: Instant) -> Option<TimeDelta> {
+        // Sets the sampling density. An open arc is sampled no more coarsely than its
+        // passage through the sphere calls for.
+        let scale = match self.open_exit(time) {
+            Some((_, after_periapsis)) => self.timescale().min(after_periapsis),
+            None => self.timescale(),
+        };
         scale.is_finite().then(|| TimeDelta::from_seconds(scale))
     }
 }
@@ -470,10 +547,10 @@ fn advance(system: &System, options: &Options, builder: &mut Builder, until: Opt
             return;
         }
         // Anchored at the leg's start, so searching in slices does not move the horizon.
-        let mut horizon = leg.start + TimeDelta::from_seconds(scale * options.search_revolutions);
-        if let Some(exit) = path.open_exit_time(leg.start) {
-            horizon = horizon.max(exit);
-        }
+        let horizon = match path.open_exit(leg.start) {
+            Some((exit, _)) => exit,
+            None => leg.start + TimeDelta::from_seconds(scale * options.search_revolutions),
+        };
         let window_end = until.map_or(horizon, |until| until.min(horizon));
         if window_end <= builder.cursor {
             return;
@@ -537,7 +614,7 @@ fn next_join(
     primary: BodyIndex,
     window: (Instant, Instant),
 ) -> Option<(Crossing, BodyIndex)> {
-    let targets = influence::spheres_within(system, primary);
+    let targets = influence::spheres_within_at(system, primary, window.0);
     if targets.is_empty() {
         return None;
     }
@@ -545,7 +622,7 @@ fn next_join(
     while from < end {
         let found = crossing::first_crossing_of(system, path, &targets, from, end - from)?;
         let next_primary = match (found.body == primary, found.entering) {
-            (true, false) => system.parent(primary),
+            (true, false) => influence::primary_at(system, primary, found.time),
             (false, true) => Some(found.body),
             _ => None,
         };

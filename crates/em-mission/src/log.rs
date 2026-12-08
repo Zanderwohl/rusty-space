@@ -67,11 +67,13 @@ impl MissionLog {
         self.events.is_empty()
     }
 
-    /// Events in the order they apply: by simulation time, then by id so every copy of the
-    /// log breaks ties the same way.
+    /// Events in the order they apply: by simulation time, then by kind, then by id, so
+    /// every copy of the log breaks ties the same way. See [`EventKind::rank`].
     pub fn in_order(&self) -> Vec<&Event> {
         let mut events: Vec<&Event> = self.events.values().collect();
-        events.sort_by(|a, b| a.time.cmp(&b.time).then(a.id.cmp(&b.id)));
+        events.sort_by(|a, b| {
+            a.time.cmp(&b.time).then(a.kind.rank().cmp(&b.kind.rank())).then(a.id.cmp(&b.id))
+        });
         events
     }
 

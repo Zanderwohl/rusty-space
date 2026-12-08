@@ -32,7 +32,7 @@ pub const EQUATORIAL_TOLERANCE: f64 = 1e-11;
 /// direction of motion, +W along angular momentum. `semi_latus_rectum` is `p = a(1 - e²)`.
 #[inline]
 pub fn perifocal_position(semi_latus_rectum: f64, eccentricity: f64, true_anomaly: f64) -> DVec3 {
-    let (sin_nu, cos_nu) = true_anomaly.sin_cos();
+    let (sin_nu, cos_nu) = crate::math::sin_cos(true_anomaly);
     let r = semi_latus_rectum / (1.0 + eccentricity * cos_nu);
     DVec3::new(r * cos_nu, r * sin_nu, 0.0)
 }
@@ -45,7 +45,7 @@ pub fn perifocal_velocity(
     eccentricity: f64,
     true_anomaly: f64,
 ) -> DVec3 {
-    let (sin_nu, cos_nu) = true_anomaly.sin_cos();
+    let (sin_nu, cos_nu) = crate::math::sin_cos(true_anomaly);
     let k = (gravitational_parameter / semi_latus_rectum).sqrt();
     DVec3::new(-k * sin_nu, k * (eccentricity + cos_nu), 0.0)
 }
@@ -57,9 +57,14 @@ pub fn perifocal_to_inertial(
     inclination: f64,
     argument_of_periapsis: f64,
 ) -> DMat3 {
-    DMat3::from_rotation_z(longitude_of_ascending_node)
-        * DMat3::from_rotation_x(inclination)
-        * DMat3::from_rotation_z(argument_of_periapsis)
+    // Written out, not `DMat3::from_rotation_*`: glam takes its sines from the platform.
+    let rotation_z = |angle: f64| {
+        let (sin, cos) = crate::math::sin_cos(angle);
+        DMat3::from_cols(DVec3::new(cos, sin, 0.0), DVec3::new(-sin, cos, 0.0), DVec3::Z)
+    };
+    let (sin, cos) = crate::math::sin_cos(inclination);
+    let rotation_x = DMat3::from_cols(DVec3::X, DVec3::new(0.0, cos, sin), DVec3::new(0.0, -sin, cos));
+    rotation_z(longitude_of_ascending_node) * rotation_x * rotation_z(argument_of_periapsis)
 }
 
 /// Position and velocity implied by a set of elements.
@@ -92,7 +97,7 @@ pub fn to_state(gravitational_parameter: f64, elements: &Elements) -> Option<(DV
 /// near 0 and pi, which is exactly where a burn at an apsis leaves a craft. That cost
 /// 0.1 m of position at low Earth orbit.
 fn angle_about(h: DVec3, from: DVec3, to: DVec3) -> f64 {
-    f64::atan2(from.cross(to).dot(h) / h.length(), from.dot(to))
+    crate::math::atan2(from.cross(to).dot(h) / h.length(), from.dot(to))
 }
 
 /// Elements implied by a Cartesian state.
@@ -137,7 +142,7 @@ pub fn from_state(
         -mu / (2.0 * energy)
     };
 
-    let inclination = (h.z / h_len).clamp(-1.0, 1.0).acos();
+    let inclination = crate::math::acos((h.z / h_len).clamp(-1.0, 1.0));
     let equatorial = inclination < EQUATORIAL_TOLERANCE
         || (std::f64::consts::PI - inclination) < EQUATORIAL_TOLERANCE;
     let circular = e < CIRCULAR_TOLERANCE;
@@ -148,20 +153,20 @@ pub fn from_state(
     let (longitude_of_ascending_node, argument_of_periapsis, true_anomaly) =
         match (equatorial, circular) {
             (false, false) => {
-                let raan = f64::atan2(node.y, node.x);
+                let raan = crate::math::atan2(node.y, node.x);
                 let argp = angle_about(h, node, e_vec);
                 let nu = angle_about(h, e_vec, position);
                 (raan, argp, nu)
             }
             (false, true) => {
                 // Circular, inclined: argument of latitude, from the node.
-                let raan = f64::atan2(node.y, node.x);
+                let raan = crate::math::atan2(node.y, node.x);
                 let u = angle_about(h, node, position);
                 (raan, 0.0, u)
             }
             (true, false) => {
                 // Equatorial, eccentric: longitude of periapsis, from +X.
-                let mut lon_peri = f64::atan2(e_vec.y, e_vec.x);
+                let mut lon_peri = crate::math::atan2(e_vec.y, e_vec.x);
                 let nu = angle_about(h, e_vec, position);
                 // Retrograde equatorial: the perifocal frame is flipped about +X, so the
                 // longitude runs the other way. `nu` is already measured along the motion.
@@ -172,7 +177,7 @@ pub fn from_state(
             }
             (true, true) => {
                 // Circular equatorial: true longitude from +X.
-                let mut lon = f64::atan2(position.y, position.x);
+                let mut lon = crate::math::atan2(position.y, position.x);
                 if h.z < 0.0 {
                     lon = -lon;
                 }

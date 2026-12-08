@@ -21,7 +21,9 @@ no track rendering, no persistence and no exchange between players.
   removing it and inserting a replacement. Two different events under one id remove the id.
 - **Ids** are UUID version 7: local clock milliseconds plus random bits. No name and no
   central authority is involved.
-- **Compiling** the log gives one track per craft. Events apply in order of time, then id.
+- **Compiling** the log gives one track per craft. Events apply in order of time. At one
+  instant, events that create a craft apply first, then the rest by kind (impulse, burn,
+  dock, end) and then by id.
   An event that cannot apply becomes an issue and is skipped. This is how an event inserted
   in the past breaks later ones.
 - **A track** is a list of legs. A coast leg is a conic about one body. A burn leg is a table
@@ -30,6 +32,20 @@ no track rendering, no persistence and no exchange between players.
   burn ends, impacts. They are what the timeline draws.
 - **Would-be paths.** A coast leg still evaluates after its end. That is the path the craft
   would have flown without the event that ended the leg, and a view draws it dimly.
+
+## Same log, same tracks
+
+Machines agree on tracks bit for bit, given the same log, system and `Options`:
+
+- Sines, logarithms and the rest come from `em_foundations::math`, which is the `libm` crate,
+  not the platform's math library. New code between an event and a craft's position must use
+  it too.
+- Each body's primary is read from its motive at the instant asked, never from where the
+  system's clock was last set.
+- A state within 1e-6 of parabolic in eccentricity is given 1e-5 more speed, because a
+  parabola has no finite elements. Every machine applies the same nudge.
+- JSON logs need `serde_json`'s `float_roundtrip` feature, or a float can change by one bit
+  when parsed.
 
 ## Not built
 
@@ -45,11 +61,8 @@ no track rendering, no persistence and no exchange between players.
 | Incremental compile | `compile` redoes every craft. An edit at time T only needs the craft it touches, from T on. |
 | Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
-| Bit-identical results | `sin`, `atan2`, `exp` and the rest come from each platform's math library and can differ in the last bit, so a docking at the edge of its range can pass on one machine and fail on another. Routing the mission path through the `libm` crate would fix it. |
-| Time-varying hierarchy | The compiler reads each body's parent and children as they were at the system's last `evaluate_at`. No bundled body changes primary, so this is correct today. |
 | Long low-thrust burns | A burn is refused when 20,000 steps cannot cover it at a usable step: about two days in low Earth orbit. |
 | Collisions between craft | See below. |
-| Deploy outside the primary's sphere | Not checked. The craft stays about the named body. |
 
 ## Collisions between craft (design only)
 

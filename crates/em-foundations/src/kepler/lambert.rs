@@ -22,9 +22,9 @@ fn stumpff_c(z: f64) -> f64 {
     if z.abs() < SERIES_BELOW {
         0.5 - z / 24.0 + z * z / 720.0 - z * z * z / 40_320.0
     } else if z > 0.0 {
-        (1.0 - z.sqrt().cos()) / z
+        (1.0 - crate::math::cos(z.sqrt())) / z
     } else {
-        ((-z).sqrt().cosh() - 1.0) / -z
+        (crate::math::cosh((-z).sqrt()) - 1.0) / -z
     }
 }
 
@@ -34,10 +34,10 @@ fn stumpff_s(z: f64) -> f64 {
         1.0 / 6.0 - z / 120.0 + z * z / 5_040.0 - z * z * z / 362_880.0
     } else if z > 0.0 {
         let s = z.sqrt();
-        (s - s.sin()) / (s * s * s)
+        (s - crate::math::sin(s)) / (s * s * s)
     } else {
         let s = (-z).sqrt();
-        (s.sinh() - s) / (s * s * s)
+        (crate::math::sinh(s) - s) / (s * s * s)
     }
 }
 
@@ -75,7 +75,7 @@ pub fn solve(
     let excess = |z: f64| {
         let y = y(z);
         (y >= 0.0).then(|| {
-            (y / stumpff_c(z)).powf(1.5) * stumpff_s(z) + a * y.sqrt()
+            crate::math::powf(y / stumpff_c(z), 1.5) * stumpff_s(z) + a * y.sqrt()
                 - mu.sqrt() * time_of_flight
         })
     };
@@ -129,19 +129,79 @@ mod tests {
         assert!((v2 + DVec3::X * circular).length() < 1e-6, "{v2:?}");
     }
 
-    /// Both ends lie on one conic: the elements from each end agree.
+    /// Where a body at `position` with `velocity` is after `seconds`, by Kepler's equation.
+    fn coast(position: DVec3, velocity: DVec3, seconds: f64) -> (DVec3, DVec3) {
+        use crate::kepler::anomaly;
+        let mut elements = state::from_state(MU, position, velocity).unwrap();
+        let (a, e) = (elements.semi_major_axis, elements.eccentricity);
+        let rate = (MU / (a * a * a).abs()).sqrt();
+        let mean = if e < 1.0 {
+            anomaly::mean_from_eccentric(anomaly::eccentric_from_true(elements.true_anomaly, e), e)
+        } else {
+            let hyperbolic = anomaly::hyperbolic_from_true(elements.true_anomaly, e).unwrap();
+            anomaly::mean_from_hyperbolic(hyperbolic, e)
+        };
+        elements.true_anomaly = anomaly::true_from_mean(mean + rate * seconds, e).unwrap();
+        state::to_state(MU, &elements).unwrap()
+    }
+
+    /// The definition of the problem: leave `from` at the departure velocity, coast for the
+    /// flight time, and be at `to` with the arrival velocity. Elliptic and hyperbolic
+    /// transfers, both ways round, in and out of the plane.
     #[test]
-    fn both_ends_describe_the_same_orbit() {
-        let from = DVec3::new(7.0e6, 1.0e6, 2.0e5);
-        let to = DVec3::new(-2.0e7, 3.0e7, 4.0e6);
-        for (time, way) in [(9_000.0, Way::Short), (40_000.0, Way::Long), (900.0, Way::Short)] {
-            let (v1, v2) = solve(MU, from, to, time, way).unwrap();
-            let a = state::from_state(MU, from, v1).unwrap();
-            let b = state::from_state(MU, to, v2).unwrap();
-            let scale = a.semi_major_axis.abs();
-            assert!((a.semi_major_axis - b.semi_major_axis).abs() < scale * 1e-8, "{way:?} {time}");
-            assert!((a.eccentricity - b.eccentricity).abs() < 1e-8, "{way:?} {time}");
+    fn the_departure_velocity_arrives_at_the_target_on_time() {
+        let leo = DVec3::new(7.0e6, 1.0e6, 2.0e5);
+        let cases = [
+            ("short ellipse", leo, DVec3::new(-2.0e7, 3.0e7, 4.0e6), 9_000.0, Way::Short),
+            ("long ellipse", leo, DVec3::new(-2.0e7, 3.0e7, 4.0e6), 40_000.0, Way::Long),
+            ("fast hyperbola", leo, DVec3::new(-2.0e7, 3.0e7, 4.0e6), 900.0, Way::Short),
+            ("slow, near apoapsis", leo, DVec3::new(-4.0e7, 1.0e6, -3.0e6), 30_000.0, Way::Short),
+            ("out of plane", leo, DVec3::new(1.0e6, 2.0e6, 4.2e7), 20_000.0, Way::Short),
+            ("small angle", leo, DVec3::new(7.2e6, 1.5e6, 2.1e5), 80.0, Way::Short),
+            ("nearly opposite", leo, DVec3::new(-1.4e7, -1.9e6, 1.0e6), 12_000.0, Way::Long),
+            ("to a higher orbit the long way", leo, DVec3::new(3.0e7, -3.0e7, 0.0), 50_000.0, Way::Long),
+        ];
+        for (name, from, to, time, way) in cases {
+            let (v1, v2) = solve(MU, from, to, time, way).unwrap_or_else(|| panic!("{name}"));
+            let (arrived, arriving) = coast(from, v1, time);
+            assert!((arrived - to).length() < to.length() * 1e-8,
+                "{name}: missed by {} m", (arrived - to).length());
+            assert!((arriving - v2).length() < v2.length() * 1e-8,
+                "{name}: arrival velocity off by {} m/s", (arriving - v2).length());
         }
+    }
+
+    /// The two ways are different orbits between the same points, in opposite directions.
+    #[test]
+    fn the_two_ways_go_round_opposite_sides() {
+        let (from, to) = (DVec3::X * 7.0e6, DVec3::new(0.0, 9.0e6, 1.0e6));
+        let (short, _) = solve(MU, from, to, 5_000.0, Way::Short).unwrap();
+        let (long, _) = solve(MU, from, to, 5_000.0, Way::Long).unwrap();
+        let plane = from.cross(to);
+        assert!(from.cross(short).dot(plane) > 0.0);
+        assert!(from.cross(long).dot(plane) < 0.0);
+    }
+
+    /// Faster than the minimum-energy transfer, a shorter flight needs more speed. Slower
+    /// than it, the path is lofted and needs more speed again, so those times are left out.
+    #[test]
+    fn a_shorter_fast_flight_needs_more_speed() {
+        let (from, to) = (DVec3::X * 7.0e6, DVec3::new(-1.0e7, 2.0e7, 0.0));
+        let speeds: Vec<f64> = [8_000.0, 3_000.0, 1_000.0, 300.0]
+            .iter()
+            .map(|&time| solve(MU, from, to, time, Way::Short).unwrap().0.length())
+            .collect();
+        assert!(speeds.windows(2).all(|pair| pair[0] < pair[1]), "{speeds:?}");
+    }
+
+    #[test]
+    fn unusable_inputs_have_no_answer() {
+        let (from, to) = (DVec3::X * 7.0e6, DVec3::Y * 7.0e6);
+        assert!(solve(MU, from, to, 0.0, Way::Short).is_none());
+        assert!(solve(MU, from, to, -5.0, Way::Short).is_none());
+        assert!(solve(0.0, from, to, 1_000.0, Way::Short).is_none());
+        assert!(solve(MU, DVec3::ZERO, to, 1_000.0, Way::Short).is_none());
+        assert!(solve(MU, from, from * 2.0, 1_000.0, Way::Short).is_none());
     }
 
     #[test]

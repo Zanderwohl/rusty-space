@@ -9,9 +9,9 @@
 //! craft's own events and the bodies, except where an event names a second craft
 //! (separation and docking).
 //!
-//! The system passed to [`compile`] and [`plan`] must have been placed once with
-//! `em_sim::propagate::evaluate_at`, because the sphere-of-influence search reads the
-//! derived parent links.
+//! Nothing here reads where the system's clock stands. Each body's primary is taken from
+//! its motive at the instant in question, so every machine gets the same tracks from the
+//! same log wherever its own clock is.
 //!
 //! # Units and frame
 //!
