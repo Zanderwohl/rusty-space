@@ -330,7 +330,8 @@ adding one of each per frame.
   and the Draft's transfer a red one. A click takes the nearest candidate. Dragging the red
   cross solves the transfer under the pointer (`plan::transfer`) each frame. The part the
   clock has passed is darkened, and the plot is made again when a quarter of it has
-  passed. Its 96 by 48 cells are worked out 4 ms a frame. The image comes from
+  passed. Each of its 96 columns of 48 cells is worked out in a task on the compute pool,
+  coarse columns first, and a column not back yet shows the nearest one that is. The image comes from
   `em_plot::Grid`; the code is `windows/maneuver/porkchop.rs`.
 - **Closest approach.** While an operation with a target is chosen, a cross on the craft's
   track marks where it comes nearest the target, with the distance and the relative speed

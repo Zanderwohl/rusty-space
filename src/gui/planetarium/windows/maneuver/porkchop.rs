@@ -2,7 +2,10 @@
 //! it flies. The candidates are marked on it, and the Draft's transfer can be picked from
 //! them or dragged anywhere.
 
-use bevy::platform::time::Instant as RealInstant;
+use std::sync::Arc;
+
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Track, install, plan};
@@ -16,8 +19,6 @@ use crate::missions::Missions;
 
 const COLUMNS: usize = 96;
 const ROWS: usize = 48;
-/// Real time spent on the plot's cells in one frame.
-const FRAME_BUDGET_SECONDS: f64 = 0.004;
 /// The colors run from the cheapest transfer to this many times its cost.
 const COST_SPAN: f64 = 3.0;
 /// The plot is made again when the clock has passed this share of its departures.
@@ -35,16 +36,19 @@ const CHOSEN_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 60, 50);
 /// The craft, its target, and a hash of each one's track.
 type PlottedFor = (CraftId, String, Option<u64>, Option<u64>);
 
-/// The cost of the transfers on a grid of departure times and flight times, filled in over
-/// several frames.
+/// The cost of the transfers on a grid of departure times and flight times. Each column, one
+/// departure time, is worked out in a task of its own.
 pub(super) struct Field {
     plotted_for: PlottedFor,
     departures: (Instant, Instant),
     /// Seconds.
     flights: (f64, f64),
     /// Meters a second for the departure burn and the arrival's relative speed together.
-    /// Column by departure, each from the shortest flight up; as many as are worked out.
+    /// Column by departure, each from the shortest flight up.
     costs: Vec<Option<f64>>,
+    /// Which columns are worked out.
+    arrived: [bool; COLUMNS],
+    pending: Vec<Task<(usize, Vec<Option<f64>>)>>,
 }
 
 impl Field {
@@ -62,7 +66,9 @@ impl Field {
             plotted_for,
             departures: (from, from + TimeDelta::from_seconds(span)),
             flights: (0.5 * shortest, 1.5 * longest),
-            costs: Vec::with_capacity(COLUMNS * ROWS),
+            costs: vec![None; COLUMNS * ROWS],
+            arrived: [false; COLUMNS],
+            pending: Vec::new(),
         })
     }
 
@@ -76,43 +82,98 @@ impl Field {
             && (self.flights.0..=self.flights.1).contains(&flight)
     }
 
-    fn complete(&self) -> bool {
-        self.costs.len() >= COLUMNS * ROWS
+    fn arrived(&self) -> usize {
+        self.arrived.iter().filter(|arrived| **arrived).count()
     }
 
-    fn cell(&self, index: usize) -> (Instant, f64) {
+    fn cell(&self, column: usize, row: usize) -> (Instant, f64) {
         let fraction = |i: usize, of: usize| i as f64 / (of - 1) as f64;
         (
-            self.departures.0 + TimeDelta::from_seconds(self.span_seconds() * fraction(index / ROWS, COLUMNS)),
-            self.flights.0 + (self.flights.1 - self.flights.0) * fraction(index % ROWS, ROWS),
+            self.departures.0 + TimeDelta::from_seconds(self.span_seconds() * fraction(column, COLUMNS)),
+            self.flights.0 + (self.flights.1 - self.flights.0) * fraction(row, ROWS),
         )
     }
 
-    /// Work out more cells until `out_of_time` says to stop.
-    fn advance(&mut self, system: &System, track: &Track, mut out_of_time: impl FnMut() -> bool) {
-        let Some(body) = system.by_name(&self.plotted_for.1) else { return };
-        let target = BodyPath::new(system, body);
+    /// Start a task for each column. Every 32nd column goes first, then every 16th and so
+    /// on, so the whole span is covered coarsely before it is covered finely.
+    fn start(&mut self, system: &System, track: &Track) {
+        let shared = Arc::new((system.clone(), track.clone(), self.plotted_for.1.clone()));
         let primary = track.leg_at(self.departures.0).map(|leg| leg.primary);
-        while !self.complete() && !out_of_time() {
-            let (depart, flight) = self.cell(self.costs.len());
-            // A departure after the craft has left this primary is about another body.
-            let here = track.leg_at(depart).map(|leg| leg.primary) == primary;
-            let transfer = here
-                .then(|| plan::transfer(system, track, depart, &target, depart + TimeDelta::from_seconds(flight)))
-                .flatten();
-            self.costs.push(transfer.map(|transfer| transfer.total_delta_v()));
+        let mut queued = [false; COLUMNS];
+        let mut stride = 32;
+        while stride > 0 {
+            for column in (0..COLUMNS).step_by(stride).filter(|column| !std::mem::replace(&mut queued[*column], true)) {
+                let shared = shared.clone();
+                let flights: Vec<f64> = (0..ROWS).map(|row| self.cell(column, row).1).collect();
+                let depart = self.cell(column, 0).0;
+                self.pending.push(AsyncComputeTaskPool::get().spawn(async move {
+                    let (system, track, target) = &*shared;
+                    (column, column_costs(system, track, target, primary, depart, &flights))
+                }));
+            }
+            stride /= 2;
         }
+    }
+
+    /// Take the columns that have finished. Returns whether any did.
+    fn collect(&mut self) -> bool {
+        let before = self.pending.len();
+        let (costs, arrived) = (&mut self.costs, &mut self.arrived);
+        self.pending.retain_mut(|task| match check_ready(task) {
+            Some((column, column_costs)) => {
+                costs[column * ROWS..(column + 1) * ROWS].copy_from_slice(&column_costs);
+                arrived[column] = true;
+                false
+            }
+            None => true,
+        });
+        self.pending.len() != before
     }
 
     fn grid(&self) -> Grid<'_> {
         Grid { columns: COLUMNS, rows: ROWS, values: &self.costs }
     }
+
+    /// The costs to draw: a column not worked out yet shows the nearest one that is.
+    fn shown(&self) -> Vec<Option<f64>> {
+        let mut shown = self.costs.clone();
+        for column in (0..COLUMNS).filter(|column| !self.arrived[*column]) {
+            let nearest = (0..COLUMNS).filter(|other| self.arrived[*other]).min_by_key(|other| other.abs_diff(column));
+            if let Some(nearest) = nearest {
+                shown.copy_within(nearest * ROWS..(nearest + 1) * ROWS, column * ROWS);
+            }
+        }
+        shown
+    }
+}
+
+/// What the transfers leaving at `depart` cost, one for each flight time. `primary` is the
+/// body the plot's craft orbits where the plot starts.
+fn column_costs(
+    system: &System,
+    track: &Track,
+    target: &str,
+    primary: Option<em_sim::id::BodyId>,
+    depart: Instant,
+    flights: &[f64],
+) -> Vec<Option<f64>> {
+    let target = system.by_name(target).map(|body| BodyPath::new(system, body));
+    // A departure after the craft has left this primary is about another body.
+    let here = track.leg_at(depart).map(|leg| leg.primary) == primary;
+    flights
+        .iter()
+        .map(|flight| {
+            let target = target.as_ref().filter(|_| here)?;
+            let arrive = depart + TimeDelta::from_seconds(*flight);
+            Some(plan::transfer(system, track, depart, target, arrive)?.total_delta_v())
+        })
+        .collect()
 }
 
 /// The plot's field and the image drawn from it.
 pub(super) struct Porkchop {
     field: Field,
-    /// The image, and how many cells it was made from.
+    /// The image, and how many columns it was made from.
     texture: Option<(egui::TextureHandle, usize)>,
     /// The chosen transfer's mark is held and follows the pointer.
     dragging: bool,
@@ -181,7 +242,7 @@ fn cross(painter: &egui::Painter, center: egui::Pos2, arm: f32, color: egui::Col
 }
 
 impl ManeuverPanel {
-    /// Bring the plot's field up to date with the candidates and work out more of it.
+    /// Bring the plot's field up to date with the candidates and take its finished columns.
     fn advance_porkchop(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant) {
         let Some(target) = self.target.clone() else {
             self.porkchop = None;
@@ -200,12 +261,13 @@ impl ManeuverPanel {
         // A held mark keeps the plot under it.
         if !kept && !self.porkchop.as_ref().is_some_and(|porkchop| porkchop.dragging) {
             let from = track.start().map_or(now, |start| now.max(start));
-            self.porkchop = Field::spanning(wanted, track, from, &ahead)
-                .map(|field| Porkchop { field, texture: None, dragging: false });
+            self.porkchop = Field::spanning(wanted, track, from, &ahead).map(|mut field| {
+                field.start(system, track);
+                Porkchop { field, texture: None, dragging: false }
+            });
         }
         if let Some(porkchop) = &mut self.porkchop {
-            let started = RealInstant::now();
-            porkchop.field.advance(system, track, || started.elapsed().as_secs_f64() > FRAME_BUDGET_SECONDS);
+            porkchop.field.collect();
         }
     }
 }
@@ -225,19 +287,21 @@ pub(super) fn porkchop(
         panel.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
     let porkchop = panel.porkchop.as_mut()?;
     let field = &porkchop.field;
-    let cheapest = field.grid().range()?.0;
 
-    if porkchop.texture.as_ref().is_none_or(|(_, cells)| *cells != field.costs.len()) {
-        let pixels = field.grid().rgba8(ColorMap::Viridis, (cheapest, COST_SPAN * cheapest), NO_TRANSFER);
+    if porkchop.texture.as_ref().is_none_or(|(_, columns)| *columns != field.arrived()) {
+        let shown = field.shown();
+        let shown = Grid { columns: COLUMNS, rows: ROWS, values: &shown };
+        let cheapest = shown.range().map_or(0.0, |range| range.0);
+        let pixels = shown.rgba8(ColorMap::Viridis, (cheapest, COST_SPAN * cheapest), NO_TRANSFER);
         let image = egui::ColorImage::from_rgba_unmultiplied([COLUMNS, ROWS], pixels.as_flattened());
         match &mut porkchop.texture {
-            Some((texture, cells)) => {
+            Some((texture, columns)) => {
                 texture.set(image, egui::TextureOptions::LINEAR);
-                *cells = field.costs.len();
+                *columns = field.arrived();
             }
             None => {
                 let texture = ui.ctx().load_texture("maneuver_porkchop", image, egui::TextureOptions::LINEAR);
-                porkchop.texture = Some((texture, field.costs.len()));
+                porkchop.texture = Some((texture, field.arrived()));
             }
         }
     }
@@ -347,23 +411,21 @@ mod tests {
     }
 
     #[test]
-    fn the_field_holds_every_candidate_and_fills_over_several_frames() {
+    fn the_field_holds_every_candidate_and_its_columns_come_back_from_tasks() {
         let (system, missions, ship) = parked();
         let track = &missions.tracks()[&ship];
         let (mut field, found) = field_for(&system, &missions, ship);
         assert!(!found.is_empty() && found.iter().all(|candidate| field.holds(candidate)), "{found:?}");
 
-        let mut frames = 0;
-        while !field.complete() {
-            let mut left = 1_000;
-            field.advance(&system, track, || {
-                left -= 1;
-                left < 0
-            });
-            frames += 1;
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        field.start(&system, track);
+        assert_eq!(field.pending.len(), COLUMNS);
+        while !field.pending.is_empty() {
+            field.collect();
+            std::thread::yield_now();
         }
-        assert_eq!(frames, (COLUMNS * ROWS).div_ceil(1_000));
-        assert_eq!(field.costs.len(), COLUMNS * ROWS);
+        assert_eq!(field.arrived(), COLUMNS);
+        assert_eq!(field.shown(), field.costs);
 
         // The same numbers as the planner's own grid.
         let luna = BodyPath::new(&system, system.by_name("Luna").unwrap());
@@ -388,6 +450,19 @@ mod tests {
             .count();
         assert_eq!(differing, 0);
         assert!(field.grid().range().is_some());
+    }
+
+    #[test]
+    fn a_column_not_worked_out_shows_the_nearest_one_that_is() {
+        let (system, missions, ship) = parked();
+        let (mut field, _) = field_for(&system, &missions, ship);
+        assert!(field.shown().iter().all(Option::is_none));
+        for (column, cost) in [(0, 1.0), (32, 2.0)] {
+            field.costs[column * ROWS..(column + 1) * ROWS].fill(Some(cost));
+            field.arrived[column] = true;
+        }
+        let shown = field.shown();
+        assert_eq!((shown[10 * ROWS], shown[20 * ROWS], shown[95 * ROWS]), (Some(1.0), Some(2.0), Some(2.0)));
     }
 
     #[test]
