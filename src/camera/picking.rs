@@ -328,6 +328,9 @@ fn pick_trajectory_segment(
                 None
             }
         })?;
+    if !cache.about_primary() {
+        return None;
+    }
     
     // Get primary position offset for Keplerian orbits
     let primary_offset: DVec3 = cache

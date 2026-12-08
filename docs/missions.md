@@ -105,24 +105,37 @@ mass is its mass at deployment; it does not follow a burn. The track renderer st
 craft paths, since a track keeps what a body does not: keyframes and legs evaluable past
 their end.
 
-**Frames.** Settings has a Frames tab with two references and presets that set both.
+**Frames.** Settings has a Frames tab: a position reference for the focused craft or body,
+one for everything else, an orientation reference, and presets that set all three.
 
-The position reference says where a track is drawn:
+The position reference says what a path is drawn about. It applies to craft tracks
+(`presentation/mission_tracks.rs`) and to the orbit lines of bodies
+(`presentation/line_frame.rs`).
 
 - *Primary.* Each leg is its path about its primary, placed where that body is now. A closed
   leg is drawn for one revolution. Legs about different bodies do not meet, because each
   sits on its own primary.
-- *Ecliptic.* Each point is where the craft is in the ecliptic frame at that instant, so
-  legs meet, and a leg about a moving body is stretched along that body's path. A closed leg
-  is drawn for its whole span. One with no end is drawn for the revolution the clock is in,
-  and is baked again when the clock enters the next one.
+- *Primary's primary.* One body for the whole track: the body that the primary of the leg in
+  flight orbits. Each point is where the craft is about that body at that instant, placed
+  where the body is now. A craft near a moon is drawn about the planet, and legs meet. The
+  body changes when the craft's primary does, and the track is baked again. A body's orbit
+  line is drawn about the body its primary orbits.
+- *Ecliptic.* Each point is where the craft or body is in the ecliptic frame at that
+  instant.
+
+Outside its own primary's frame a closed leg is drawn for its whole span. One with no end is
+drawn for the revolution the clock is in, and is baked again when the clock enters the next
+one; a keyframe on another revolution is marked at the same point of the one drawn. A body's
+closed orbit is drawn for the cycle the clock is in, and its apsis markers and the pointer's
+hit on the line are off, because both are worked out for the orbit about the primary.
 
 The orientation reference says which plane a new craft's elements are measured from: the
-primary's equator, or the ecliptic. The plane is stored in the deploy
-(`OrbitElements::plane`), so the setting changes no craft that exists; the Craft window
-changes a craft's plane and keeps its orbit. The equator's frame has +Z along the body's pole
-and +X at the equator's ascending node on the ecliptic. A body with no rotation has the
-ecliptic as its equator. A deploy saved before the plane existed reads as ecliptic.
+primary's equator, the equator of the body the primary orbits, or the ecliptic. The plane is
+stored in the deploy (`OrbitElements::plane`), so the setting changes no craft that exists;
+the Craft window changes a craft's plane and keeps its orbit. An equator's frame is fixed to
+the stars: +Z along the body's pole and +X at the equator's ascending node on the ecliptic.
+It does not turn with the body. A body with no rotation has the ecliptic as its equator. A
+deploy saved before the plane existed reads as ecliptic.
 
 **Timeline.** A Bevy UI strip along the bottom (`gui/planetarium/timeline`), with the view
 math in `em_ui::timeline`. The ruler follows the mission clock's mode; in UTC its ticks fall

@@ -28,6 +28,7 @@ mod star_cache;
 mod starfield;
 mod starfield_material;
 mod trajectory;
+mod line_frame;
 mod trajectory_material;
 
 pub use body_material::{BodyWireframeMaterial, BodyWireframeMaterialPlugin, OccluderMaterial, OccluderMaterialPlugin, BASE_TUBE_RADIUS};

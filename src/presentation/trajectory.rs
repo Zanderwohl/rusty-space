@@ -22,6 +22,7 @@ use crate::sim::SimTime;
 use crate::presentation::render_space::{ToRender, ToRenderRotation};
 use bevy_egui::{egui, EguiContexts};
 
+use super::line_frame::{self, LineFrame};
 use super::trajectory_material::{TrajectoryMaterial, TRAJECTORY_BASE_TUBE_RADIUS};
 
 /// Marker component for trajectory mesh entities.
@@ -83,8 +84,21 @@ pub struct TrajectoryCache {
     /// space and does not depend on the clock or the camera, so this is set only when the
     /// sampled points themselves change.
     pub mesh_dirty: bool,
-    /// World scale the geometry was baked at. The only other thing that can invalidate it.
+    /// World scale the geometry was baked at.
     pub last_distance_scale: Option<f64>,
+    /// The frame the geometry was baked in and, outside the primary's, which cycle.
+    pub baked_as: Option<(LineFrame, i64)>,
+    /// Where the geometry is measured from when that is a fixed place in the ecliptic
+    /// frame, meters.
+    pub fixed_origin: Option<DVec3>,
+}
+
+impl TrajectoryCache {
+    /// True when the line is the orbit about its primary. The apsis markers and the
+    /// pointer's hit on the line are worked out for that curve only.
+    pub fn about_primary(&self) -> bool {
+        self.baked_as.is_none_or(|(frame, _)| frame == LineFrame::Own)
+    }
 }
 
 pub fn build_working_trajectory_points(
@@ -298,6 +312,7 @@ pub fn build_trajectory_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
     view_settings: Res<ViewSettings>,
+    settings: Res<Settings>,
     focused_body_state: Res<FocusedBodyState>,
     hover_state: Res<HoverState>,
     fcam: Single<&Freecam, With<PlanetariumCamera>>,
@@ -356,16 +371,75 @@ pub fn build_trajectory_meshes(
         // A named primary that does not resolve leaves the ellipse unplaceable. Anchoring
         // it at the origin drew a correctly shaped orbit around the Sun, which reads as
         // real; hide it instead.
-        let primary_world_pos = match &cache.primary_id {
+        let primary = match &cache.primary_id {
             Some(pid) => match system.0.by_name(pid) {
-                Some(i) => system.0.position(i),
+                Some(i) => Some(i),
                 None => {
                     *visibility = Visibility::Hidden;
                     continue;
                 }
             },
-            None => DVec3::ZERO,
+            None => None,
         };
+        let current_time = sim_time.time.to_j2000_seconds();
+        // Only a closed orbit has a cycle to draw in another frame.
+        let frame = match (primary, cache.interval_start, cache.interval_size) {
+            (Some(primary), Some(start), Some(size)) if size > 0.0 => {
+                let frame = line_frame::line_frame(&system.0, &settings, &focused_body_state, body_index, primary);
+                let cycle = line_frame::cycle(current_time, start, size);
+                (frame != LineFrame::Own).then_some((frame, primary, start + size * cycle as f64, cycle))
+            }
+            _ => None,
+        };
+        let baked_as = frame.map_or((LineFrame::Own, 0), |(frame, _, _, cycle)| (frame, cycle));
+        if cache.baked_as != Some(baked_as) {
+            cache.mesh_dirty = true;
+        }
+        let scale_changed = cache.last_distance_scale != Some(distance_scale);
+
+        if let Some((frame, primary, cycle_start, _)) = frame {
+            if cache.mesh_dirty || scale_changed {
+                let Some((points, fixed_origin)) =
+                    line_frame::cycle_points(&system.0, primary, frame, &cache.local_points, cycle_start)
+                else {
+                    *visibility = Visibility::Hidden;
+                    continue;
+                };
+                let size = cache.interval_size.unwrap_or(1.0);
+                let vertices: Vec<(Vec3, f32, f32, f32)> = points
+                    .iter()
+                    .zip(&cache.local_points)
+                    .map(|(point, (into_cycle, _))| {
+                        let phase = (into_cycle / size) as f32;
+                        (point.to_render_scaled_f32(distance_scale), phase, 1.0, TRAJECTORY_BASE_TUBE_RADIUS)
+                    })
+                    .collect();
+                if vertices.len() >= 2 && let Some(mut mesh_asset) = meshes.get_mut(&mesh3d.0) {
+                    *mesh_asset = generate_tube_mesh(&vertices, TUBE_SIDES, None);
+                }
+                cache.fixed_origin = fixed_origin;
+                cache.baked_as = Some(baked_as);
+                cache.mesh_dirty = false;
+                cache.last_distance_scale = Some(distance_scale);
+            }
+            let origin = match frame {
+                LineFrame::Body(body) => system.0.position(body),
+                _ => cache.fixed_origin.unwrap_or_default(),
+            };
+            transform.translation = origin.to_render_relative(distance_scale, camera_pos);
+            transform.rotation = Quat::IDENTITY;
+            let phase_now = orbit_phase(current_time, cache.interval_start, cache.interval_size).unwrap_or(0.0);
+            let phase_changed = materials
+                .get(&material_handle.0)
+                .is_some_and(|m| (m.phase_now - phase_now).abs() > 1e-7 || m.phase_wrap != 1.0);
+            if phase_changed && let Some(mut material) = materials.get_mut(&material_handle.0) {
+                material.phase_now = phase_now;
+                material.phase_wrap = 1.0;
+            }
+            continue;
+        }
+
+        let primary_world_pos = primary.map_or(DVec3::ZERO, |primary| system.0.position(primary));
         transform.translation = primary_world_pos.to_render_relative(distance_scale, camera_pos);
 
         let current_perifocal_to_reference = match motive.motive_at(sim_time.time) {
@@ -380,7 +454,6 @@ pub fn build_trajectory_meshes(
         // Where the body is along its own sampled cycle, 0..1. This is the only thing the
         // passage of time changes about a trajectory, and it is one float in a uniform —
         // the geometry below is untouched by it.
-        let current_time = sim_time.time.to_j2000_seconds();
         let (phase_now, phase_wrap) = match orbit_phase(current_time, cache.interval_start, cache.interval_size) {
             Some(phase) => (phase, 1.0),
             None => (0.0, 0.0),
@@ -400,7 +473,6 @@ pub fn build_trajectory_meshes(
         // uniforms above account for entirely. So it survives both the clock advancing and
         // the camera moving, and is rebuilt only when the sampled points or the world
         // scale actually change.
-        let scale_changed = cache.last_distance_scale != Some(distance_scale);
         if !cache.mesh_dirty && !scale_changed {
             continue;
         }
@@ -437,6 +509,7 @@ pub fn build_trajectory_meshes(
         }
 
         cache.mesh_dirty = false;
+        cache.baked_as = Some(baked_as);
         cache.last_distance_scale = Some(distance_scale);
     }
 }
@@ -512,6 +585,14 @@ pub fn update_focused_trajectory_markers(
     let traj_link = bodies.iter()
         .find(|(_, body_ref, _)| body_ref.0 == system.0.id(focused_index))
         .and_then(|(_, _, link)| link);
+
+    let about_primary = traj_link
+        .and_then(|link| trajectory_caches.get(link.0).ok())
+        .is_none_or(|cache| cache.about_primary());
+    if !about_primary {
+        despawn_all_focused_trajectory_markers(&mut commands, &mut markers);
+        return;
+    }
 
     let (_, selection) = motive.motive_at(sim_time.time);
     let MotiveSelection::Keplerian(kepler) = selection else {
@@ -685,7 +766,7 @@ pub fn update_mouse_hit_marker(
         despawn_trajectory_marker(&mut commands, &mut markers, FocusedTrajectoryMarkerKind::MouseHit);
         return;
     };
-    if !cache.valid || cache.local_points.is_empty() {
+    if !cache.valid || cache.local_points.is_empty() || !cache.about_primary() {
         despawn_trajectory_marker(&mut commands, &mut markers, FocusedTrajectoryMarkerKind::MouseHit);
         return;
     }
