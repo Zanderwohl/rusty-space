@@ -24,8 +24,12 @@ struct VertexOutput {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) distance_dim: f32,
-    // Render units from the start of the path. Only dashed materials read it.
-    @location(3) path_distance: f32,
+    // Render units from the start of the path, as whole steps (x) and the rest (y). The
+    // sum does not fit one f32 on a long path seen from close in. Only dashed materials
+    // read these.
+    @location(3) path_distance: vec2<f32>,
+    // A power of two, the same at every vertex of a mesh.
+    @location(4) @interpolate(flat) path_step: f32,
     @location(5) color: vec4<f32>,
 }
 
@@ -112,7 +116,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
     // Pass through vertex color (contains brightness or phase in alpha)
     out.color = vertex.color;
-    out.path_distance = vertex.color.g;
+    out.path_distance = vertex.color.rg;
+    out.path_step = vertex.color.b;
     
     return out;
 }
@@ -134,27 +139,34 @@ fn dash_coverage(along: f32, footprint: f32) -> f32 {
 // the two patterns are blended and neighboring marks merge or split. That is visible while
 // zooming, and as a step in spacing along a path that recedes. Marks also shorten where
 // the path runs toward or away from the camera.
-fn dash_alpha(path_distance: f32, path_per_pixel: f32, range: f32) -> f32 {
+fn dash_alpha(in: VertexOutput, path_per_pixel: f32, range: f32) -> f32 {
     let wanted = log2(max(material.dash_period * range, 1e-30));
     let octave = floor(wanted);
     let period = exp2(octave);
-    let along = path_distance / period;
-    let footprint = path_per_pixel / period;
     return mix(
-        dash_coverage(along, footprint),
-        dash_coverage(0.5 * along, 0.5 * footprint),
+        dash_coverage(periods_along(in, period), path_per_pixel / period),
+        dash_coverage(periods_along(in, 2.0 * period), 0.5 * path_per_pixel / period),
         smoothstep(0.75, 1.0, wanted - octave)
     );
+}
+
+// Path distance in periods, right in its fractional part. The whole steps are a multiple
+// of any period that is no longer than the step, since both are powers of two, so they
+// are left out: added in, they would round the rest away.
+fn periods_along(in: VertexOutput, period: f32) -> f32 {
+    let whole_steps = select(in.path_distance.x, 0.0, period <= in.path_step);
+    return (whole_steps + in.path_distance.y) / period;
 }
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // A derivative has to be taken before any branch.
-    let path_per_pixel = fwidth(in.path_distance);
+    // Whole steps are constant across a triangle, so the rest has the path's derivative.
+    let path_per_pixel = fwidth(in.path_distance.y);
     let dist_to_camera = length(in.world_position.xyz - view.world_position.xyz);
     var cut = 1.0;
     if material.dash_period > 0.0 {
-        cut = dash_alpha(in.path_distance, path_per_pixel, dist_to_camera);
+        cut = dash_alpha(in, path_per_pixel, dist_to_camera);
         if cut <= 0.0 {
             discard;
         }
@@ -164,7 +176,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     //   alpha = along-length lerp factor t (0..1), or a static phase when phase_wrap is set
     //   r     = per-vertex amplitude; superseded by the shader's own dimming when
     //           distance_dim is set. 1.0 = no attenuation
-    //   g     = distance along the path in render units, read only when dash_period is set
+    //   r,g,b = when dash_period is set, distance along the path in render units instead:
+    //           whole steps, the rest, and the step
     // Final brightness lerps front->back by t, scaled by amplitude and exposure.
     // Markers bake a final brightness into alpha and use the identity range
     // (front=0, back=1, exposure=0), so mix(0, 1, alpha) == alpha leaves them unchanged.

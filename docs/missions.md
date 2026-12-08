@@ -64,8 +64,9 @@ craft would have gone when an impulse, a burn or a sphere entry cut the leg shor
 the craft is on at the clock's instant is solid. Every other leg, flown or to come, is
 dashed. Would-be paths are dim and dotted, and have a toggle in the Controls window.
 
-Each tube carries distance along its path in vertex green, and `trajectory.wgsl` cuts the
-pattern from it. A leg changes between solid and dashed by taking another material, so
+Each tube carries distance along its path in vertex color, and `trajectory.wgsl` cuts the
+pattern from it. The distance is split into whole steps of a power of two and a remainder,
+because one f32 is too coarse for a long leg seen from close in. A leg changes between solid and dashed by taking another material, so
 nothing is rebaked and no uniform is written as the clock moves. A dash or dot holds
 roughly one size on screen: its period is a fixed fraction of the range to the camera,
 rounded down to a power of two, so it varies by up to a factor of two. Marks stay fixed to

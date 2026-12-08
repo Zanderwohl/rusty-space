@@ -90,7 +90,8 @@ pub struct TrajectoryMaterial {
 
     /// Length of one dash and its gap as a fraction of range, at its longest: the shader
     /// lets it shrink to half of this before doubling it. Zero draws a solid tube. When
-    /// set, vertex green must hold distance along the path in render units.
+    /// set, vertex color must hold distance along the path in render units: whole steps of a
+    /// power of two in red, the rest in green, the step in blue.
     #[uniform(0)]
     pub dash_period: f32,
 
