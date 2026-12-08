@@ -64,7 +64,7 @@ pub fn find_closest_approach(
     *last = Some((wanted, now));
 }
 
-fn distance_text(meters: f64) -> String {
+pub fn distance_text(meters: f64) -> String {
     match meters {
         m if m < 1_000.0 => format!("{m:.0} m"),
         m if m < 1.0e6 => format!("{:.1} km", m / 1_000.0),
@@ -72,7 +72,7 @@ fn distance_text(meters: f64) -> String {
     }
 }
 
-fn speed_text(meters_a_second: f64) -> String {
+pub fn speed_text(meters_a_second: f64) -> String {
     match meters_a_second {
         v if v < 1_000.0 => format!("{v:.1} m/s"),
         v => format!("{:.2} km/s", v / 1_000.0),

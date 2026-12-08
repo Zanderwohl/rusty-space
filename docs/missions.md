@@ -220,17 +220,26 @@ adding one of each per frame.
 - **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
   circularize at an apsis or at the clock, set the apoapsis or periapsis altitude, or
-  transfer to another body about the same primary (`em_mission::plan::cheapest`), or
-  match velocity with one. Each operation adds one node. The two with a target show its
-  name, a filter field and a list of the bodies and craft about the same primary. "Pick in
-  view" makes the next body selected the target and keeps the craft selected; a body the
-  craft cannot transfer to is ignored and picking goes on. The
-  transfer search tries departures over one period of the craft's orbit and flight times
-  from 0.5 to 7.5 times the Hohmann time. For each pair it takes the cheapest of both ways
-  round and every count of whole revolutions the time allows, up to 8, so a transfer may
-  wait in its orbit for a target that is badly placed now. A transfer that passes below the
-  primary's surface is left out. The waiting revolutions are not checked against the
-  primary's sphere or a moon's, so such a transfer can compile into a different flight. The
+  transfer to another body about the same primary, or match velocity with one. Each adds
+  one node. The two with a target show its name and "Pick in view", which makes the next
+  body selected the target and keeps the craft selected, whether it is selected in the view
+  or on the timeline. A body the craft cannot transfer to is ignored and picking goes on.
+  There is no list of targets, because a system may hold hundreds of craft.
+- **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`):
+  when each departs, its delta-v, and how near it comes. Choosing one adds its node. Two
+  kinds are found. A half-ellipse makes the departure point one apsis and the target's
+  distance the other; it meets the target only at the right phase, which recurs once a
+  synodic period, so each departure time where its miss is least is a candidate. The search
+  covers two synodic periods, or 8 revolutions of the craft for a target with no period,
+  and at most 400 revolutions. The other kind is the cheapest Lambert transfer leaving
+  within one revolution: both ways round and every count of whole revolutions the time
+  allows, up to 8, leaving out any that passes below the primary's surface. Its waiting
+  revolutions are not checked against the primary's sphere or a moon's. It meets the target
+  exactly, so its approach is 0, and it costs more when the phase is wrong. "Arrive within"
+  limits the search to that many days, and "Approach within" keeps the candidates that come
+  that near; with it off, a half-ellipse counts when it misses by under 5% of the target's
+  distance from the primary. At most 8 candidates are listed; beyond that the costliest
+  half-ellipses are dropped. With none, the window says "No candidates.". The
   planner reads the state after any event already at the instant it picks, and looks for an
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface. A target on the near side of the burn point,

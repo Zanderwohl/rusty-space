@@ -260,6 +260,194 @@ const APPROACH_SAMPLES: usize = 2_048;
 /// How far [`closest_approach`] looks along a last leg with no period.
 pub const OPEN_APPROACH_SPAN_SECONDS: f64 = 30.0 * 86_400.0;
 
+/// One way to reach a target, as a single departure impulse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candidate {
+    pub depart: Instant,
+    /// When the craft is nearest the target.
+    pub arrive: Instant,
+    /// Change of velocity at departure, simulation axes, meters a second.
+    pub delta_v: DVec3,
+    /// Meters between the two at `arrive`, center to center, as planned on conics.
+    pub approach: f64,
+    /// Meters a second between the two at `arrive`.
+    pub relative_speed: f64,
+}
+
+impl Candidate {
+    pub fn departure_impulse(&self) -> EventKind {
+        EventKind::Impulse { delta_v: self.delta_v, frame: BurnFrame::Inertial, exhaust_velocity_m_s: None }
+    }
+}
+
+/// What a [`Candidate`] has to meet. `None` leaves that limit off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limits {
+    /// Arrive no later than this long after the search starts.
+    pub arrive_within: Option<TimeDelta>,
+    /// Come at least this near, meters.
+    pub approach_within: Option<f64>,
+}
+
+/// With no distance limit, a half-ellipse counts when it misses by less than this share of
+/// the target's distance from the primary.
+const WINDOW_MISS: f64 = 0.05;
+/// Departure times tried, at most. They are a 32nd of the craft's period apart, or further
+/// when the span is long.
+const WINDOW_SAMPLES: usize = 4_096;
+/// With no time limit and a target with no period, the craft's revolutions searched.
+const WINDOW_REVOLUTIONS: f64 = 8.0;
+/// With no time limit, the craft's revolutions searched at most.
+const WINDOW_REVOLUTIONS_MOST: f64 = 400.0;
+pub const MAX_CANDIDATES: usize = 8;
+
+/// Departures from `track` that reach `target` within `limits`, in order of departure.
+///
+/// Two kinds are found. The first is a half-ellipse: a burn that makes the departure point
+/// one apsis and the target's distance the other. It arrives half a revolution on, and it
+/// meets the target only when the target is at the right phase at departure, which recurs
+/// once a synodic period. Each departure time where the miss is least is a candidate, and
+/// its miss is its approach. The second is the cheapest [`transfer`] leaving within one
+/// revolution, which meets the target exactly and costs more when the phase is wrong.
+///
+/// The search covers the time limit, or two synodic periods when there is none.
+pub fn candidates(
+    system: &System,
+    track: &Track,
+    target: &dyn Traveler,
+    now: Instant,
+    limits: Limits,
+) -> Vec<Candidate> {
+    let from = track.start().map_or(now, |start| now.max(start));
+    let Some(leg) = track.leg_at(from) else { return Vec::new() };
+    let Some(primary) = system.index_of(leg.primary) else { return Vec::new() };
+    let mu = system.gravitational_constant() * system.mass(primary);
+    let surface = system.radius(primary);
+    let target_local = |time: Instant| {
+        let (position, velocity) = target.state_at(time)?;
+        let (primary_position, primary_velocity) = propagate::state_at(system, primary, time)?;
+        Some((position - primary_position, velocity - primary_velocity))
+    };
+    let half_ellipse = |depart: Instant| {
+        if track.leg_at(depart)?.primary != leg.primary {
+            return None;
+        }
+        let (position, velocity) = track.local_state_at(depart)?;
+        let radius = position.length();
+        let horizontal = position.cross(velocity).cross(position).try_normalize()?;
+        // The flight time depends on how far out the target is when the craft arrives.
+        let mut there = target_local(depart)?.0.length();
+        let mut flight = 0.0;
+        let mut semi_major_axis = 0.0;
+        for _ in 0..3 {
+            semi_major_axis = 0.5 * (radius + there);
+            flight = std::f64::consts::PI * (semi_major_axis.powi(3) / mu).sqrt();
+            there = target_local(depart + TimeDelta::from_seconds(flight))?.0.length();
+        }
+        if radius.min(there) < surface {
+            return None;
+        }
+        let arrive = depart + TimeDelta::from_seconds(flight);
+        let speed = |at: f64| (mu * (2.0 / at - 1.0 / semi_major_axis)).max(0.0).sqrt();
+        let (target_position, target_velocity) = target_local(arrive)?;
+        Some(Candidate {
+            depart,
+            arrive,
+            delta_v: horizontal * speed(radius) - velocity,
+            approach: (target_position + position / radius * there).length(),
+            relative_speed: (target_velocity + horizontal * speed(there)).length(),
+        })
+    };
+    let within = |candidate: &Candidate| {
+        limits.arrive_within.is_none_or(|limit| candidate.arrive <= from + limit)
+            && match limits.approach_within {
+                Some(limit) => candidate.approach <= limit,
+                None => true,
+            }
+    };
+
+    let mut found = Vec::new();
+    let hohmann = half_ellipse(from).map(|first| (first.arrive - from).to_seconds());
+    let revolution = leg.period().map(|period| period.to_seconds());
+
+    if let (Some(hohmann), Some(revolution)) = (hohmann, revolution) {
+        let synodic = target.period_at(from).map(|period| {
+            let rate = (1.0 / revolution - 1.0 / period.to_seconds()).abs();
+            if rate > 0.0 { 1.0 / rate } else { f64::INFINITY }
+        });
+        let span = match limits.arrive_within {
+            Some(limit) => limit.to_seconds() - hohmann,
+            None => synodic
+                .map_or(WINDOW_REVOLUTIONS * revolution, |synodic| 2.0 * synodic)
+                .min(WINDOW_REVOLUTIONS_MOST * revolution),
+        };
+        let step = (revolution / 32.0).max(span / WINDOW_SAMPLES as f64);
+        let miss = |seconds: f64| {
+            half_ellipse(from + TimeDelta::from_seconds(seconds)).map_or(f64::INFINITY, |c| c.approach)
+        };
+        let count = if span > 0.0 { (span / step) as usize } else { 0 };
+        let sampled: Vec<f64> = (0..=count).map(|i| miss(i as f64 * step)).collect();
+        let mut windows = Vec::new();
+        for i in 1..count {
+            if !(sampled[i] <= sampled[i - 1] && sampled[i] < sampled[i + 1]) {
+                continue;
+            }
+            let (mut low, mut high) = ((i - 1) as f64 * step, (i + 1) as f64 * step);
+            for _ in 0..40 {
+                let third = (high - low) / 3.0;
+                if miss(low + third) < miss(high - third) {
+                    high -= third;
+                } else {
+                    low += third;
+                }
+            }
+            let Some(window) = half_ellipse(from + TimeDelta::from_seconds(0.5 * (low + high))) else { continue };
+            let target_distance = (window.approach, target_local(window.arrive).map(|(p, _)| p.length()));
+            let near = match (limits.approach_within, target_distance) {
+                (Some(_), _) => true,
+                (None, (approach, Some(distance))) => approach <= WINDOW_MISS * distance,
+                (None, (_, None)) => false,
+            };
+            if near && within(&window) {
+                windows.push(window);
+            }
+        }
+        // Room for the exact transfer below.
+        if windows.len() > MAX_CANDIDATES - 1 {
+            windows.sort_by(|a, b| a.delta_v.length().total_cmp(&b.delta_v.length()));
+            windows.truncate(MAX_CANDIDATES - 1);
+        }
+        found.extend(windows);
+    }
+
+    if let Some(hohmann) = hohmann {
+        let limit = limits.arrive_within.map_or(f64::INFINITY, |limit| limit.to_seconds());
+        let flights = ((0.5 * hohmann).min(0.5 * limit), (1.5 * hohmann).min(limit));
+        let departures = revolution.unwrap_or(hohmann).min(limit - flights.0).max(0.0);
+        let exact = cheapest(
+            system,
+            track,
+            target,
+            (from, from + TimeDelta::from_seconds(departures)),
+            (TimeDelta::from_seconds(flights.0), TimeDelta::from_seconds(flights.1)),
+            (32, 32),
+        );
+        found.extend(
+            exact
+                .map(|transfer| Candidate {
+                    depart: transfer.depart,
+                    arrive: transfer.arrive,
+                    delta_v: transfer.departure_delta_v,
+                    approach: 0.0,
+                    relative_speed: transfer.arrival_velocity.length(),
+                })
+                .filter(within),
+        );
+    }
+    found.sort_by(|a, b| a.depart.cmp(&b.depart));
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

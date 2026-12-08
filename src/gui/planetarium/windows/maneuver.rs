@@ -12,14 +12,14 @@ use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind, Motion, Track, i
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
 use em_sim::system::System;
-use em_sim::{burn, influence, propagate};
+use em_sim::{burn, influence};
 
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::planetarium::input::egui_wants_keyboard;
 use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings, format_sim_time_for_mode};
 use crate::missions::Missions;
-use crate::presentation::drawn_position;
+use crate::presentation::{distance_text, drawn_position, speed_text};
 use crate::presentation::render_space::ToRender;
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
@@ -102,7 +102,12 @@ pub struct ManeuverPanel {
     /// Above the primary's surface. Negative is below it, where the craft ends at impact.
     altitude_km: f64,
     target: Option<String>,
-    target_filter: String,
+    /// Limits on the transfer candidates, each with whether it is on.
+    arrive_within: (bool, f64),
+    approach_within: (bool, f64),
+    candidates: Vec<plan::Candidate>,
+    /// What `candidates` were found for, the clock then, and egui's time then.
+    candidates_for: Option<(SearchedFor, Instant, f64)>,
     /// The next body selected becomes the target, and the craft stays selected.
     picking: bool,
     no_solution: bool,
@@ -117,11 +122,57 @@ impl Default for ManeuverPanel {
             place: Place::Apoapsis,
             altitude_km: 500.0,
             target: None,
-            target_filter: String::new(),
+            arrive_within: (false, 3.0),
+            approach_within: (false, 100.0),
+            candidates: Vec::new(),
+            candidates_for: None,
             picking: false,
             no_solution: false,
             shown: None,
         }
+    }
+}
+
+/// The craft, its target, a hash of each one's track, and the limits.
+type SearchedFor = (CraftId, String, Option<u64>, Option<u64>, plan::Limits);
+
+/// Candidates are found again when the clock has moved this share of the craft's period,
+/// and at most this often in seconds of real time.
+const SEARCH_AGAIN_PERIODS: f64 = 1.0 / 32.0;
+const SEARCH_AGAIN_SECONDS: f64 = 0.5;
+
+impl ManeuverPanel {
+    fn limits(&self) -> plan::Limits {
+        plan::Limits {
+            arrive_within: self.arrive_within.0.then(|| TimeDelta::from_days(self.arrive_within.1)),
+            approach_within: self.approach_within.0.then_some(self.approach_within.1 * 1_000.0),
+        }
+    }
+
+    /// Bring `candidates` up to date with the target, the tracks, the limits and the clock.
+    fn find_candidates(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant, real: f64) {
+        let Some(target) = self.target.clone() else {
+            self.candidates.clear();
+            self.candidates_for = None;
+            return;
+        };
+        let target_track = install::craft_of(&target).and_then(|craft| missions.track_print(craft));
+        let wanted = (track.craft, target, missions.track_print(track.craft), target_track, self.limits());
+        let stale = |moved: f64| {
+            let period = track.leg_at(now).and_then(|leg| leg.period()).map(|period| period.to_seconds());
+            period.is_none_or(|period| moved.abs() > SEARCH_AGAIN_PERIODS * period)
+        };
+        if let Some((searched, at, real_then)) = &self.candidates_for
+            && *searched == wanted
+            && (real - real_then < SEARCH_AGAIN_SECONDS || !stale((now - *at).to_seconds()))
+        {
+            return;
+        }
+        self.candidates = system
+            .by_name(&wanted.1)
+            .map(|body| plan::candidates(system, track, &BodyPath::new(system, body), now, wanted.4))
+            .unwrap_or_default();
+        self.candidates_for = Some((wanted, now, real));
     }
 }
 
@@ -419,44 +470,70 @@ pub fn pick_target_by_selecting(
     *last = focused.current_body_id.clone();
 }
 
-/// The target of an operation that has one: its name, a way to pick it by selecting it, and
-/// a list to filter by name. A dropdown would not do, since a system may hold hundreds of
-/// craft.
+/// The target of an operation that has one: its name, and a way to pick it by selecting
+/// it. There is no list, since a system may hold hundreds of craft.
 fn target_picker(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, targets: &[String]) {
     if panel.target.as_ref().is_some_and(|target| !targets.contains(target)) {
         panel.target = None;
     }
-    let name = |id: &str| {
-        system.by_name(id).map_or(id.to_string(), |body| system.info(body).display_name().to_string())
-    };
     ui.horizontal(|ui| {
-        match &panel.target {
-            Some(target) => ui.strong(name(target)),
+        match panel.target.as_deref().map(|id| system.by_name(id).map_or(id, |body| system.info(body).display_name())) {
+            Some(name) => ui.strong(name),
             None => ui.weak("No target"),
         };
         ui.toggle_value(&mut panel.picking, "Pick in view");
     });
-    ui.add(egui::TextEdit::singleline(&mut panel.target_filter).hint_text("Filter").desired_width(160.0));
-    let needle = panel.target_filter.trim().to_lowercase();
-    let mut listed: Vec<(String, &String)> = targets
-        .iter()
-        .map(|id| (name(id), id))
-        .filter(|(name, _)| name.to_lowercase().contains(&needle))
-        .collect();
-    listed.sort();
-    let row_height = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical()
-        .id_salt("maneuver_targets")
-        .max_height(6.0 * row_height)
-        .auto_shrink([false, true])
-        .show_rows(ui, row_height, listed.len(), |ui, rows| {
-            for (name, id) in &listed[rows] {
-                let selected = panel.target.as_ref() == Some(*id);
-                if ui.selectable_label(selected, name).clicked() {
-                    panel.target = Some((*id).clone());
-                }
+}
+
+/// The limits on transfer candidates, then the candidates: when each departs after `now`,
+/// what it costs, and how near it comes. Choosing one adds its node.
+fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: Instant, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut panel.arrive_within.0, "Arrive within");
+        ui.add_enabled(
+            panel.arrive_within.0,
+            egui::DragValue::new(&mut panel.arrive_within.1).speed(0.1).range(0.01..=f64::MAX).suffix(" d"),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut panel.approach_within.0, "Approach within");
+        ui.add_enabled(
+            panel.approach_within.0,
+            egui::DragValue::new(&mut panel.approach_within.1).speed(1.0).range(0.0..=f64::MAX).suffix(" km"),
+        );
+    });
+    if panel.target.is_none() {
+        return;
+    }
+    if panel.candidates.is_empty() {
+        ui.weak("No candidates.");
+        return;
+    }
+    egui::Grid::new("maneuver_candidates").num_columns(3).show(ui, |ui| {
+        ui.weak("Departs in");
+        ui.weak("Delta-v");
+        ui.weak("Approach");
+        ui.end_row();
+        for candidate in &panel.candidates {
+            if ui.button(duration_text((candidate.depart - now).to_seconds())).clicked() {
+                actions.push(Action::Candidate(*candidate));
             }
-        });
+            ui.label(speed_text(candidate.delta_v.length()));
+            ui.label(distance_text(candidate.approach));
+            ui.end_row();
+        }
+    });
+}
+
+/// A span of seconds in its two largest units.
+fn duration_text(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes} m {} s", seconds % 60),
+        (0, _) => format!("{hours} h {minutes} m"),
+        _ => format!("{days} d {hours} h"),
+    }
 }
 
 /// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
@@ -478,8 +555,7 @@ fn plan_node(
     now: Instant,
 ) -> Option<Event> {
     let from = track.start().map_or(now, |start| now.max(start));
-    let leg = track.leg_at(from)?;
-    let primary = system.index_of(leg.primary)?;
+    track.leg_at(from)?;
     let orbital = |time: Instant, delta_v: DVec3| {
         new_impulse(missions, track.craft, time, delta_v, BurnFrame::Orbital)
     };
@@ -506,33 +582,8 @@ fn plan_node(
         }
         Operation::ChangeApoapsis => opposite(Apsis::Periapsis),
         Operation::ChangePeriapsis => opposite(Apsis::Apoapsis),
-        Operation::Transfer => {
-            let target = system.by_name(panel.target.as_deref()?)?;
-            let mu = system.gravitational_constant() * system.mass(primary);
-            let here = leg.local_state_at(from)?.0.length();
-            let there = propagate::local_state_at(system, target, from)?.0.length();
-            // A Hohmann transfer's flight time, to center the search on.
-            let mean = 0.5 * (here + there);
-            let hohmann = std::f64::consts::PI * (mean * mean * mean / mu).sqrt();
-            let window = leg.period().map_or(hohmann, |period| period.to_seconds());
-            let transfer = plan::cheapest(
-                system,
-                track,
-                &BodyPath::new(system, target),
-                (from, from + TimeDelta::from_seconds(window)),
-                // The transfer ellipse's period is twice `hohmann`, so the long end leaves
-                // room for three more laps of it.
-                (TimeDelta::from_seconds(0.5 * hohmann), TimeDelta::from_seconds(7.5 * hohmann)),
-                TRANSFER_SEARCH_STEPS,
-            )?;
-            Some(new_impulse(
-                missions,
-                track.craft,
-                transfer.depart,
-                transfer.departure_delta_v,
-                BurnFrame::Inertial,
-            ))
-        }
+        // Made from a candidate instead.
+        Operation::Transfer => None,
         Operation::MatchVelocity => {
             let target = system.by_name(panel.target.as_deref()?)?;
             let approach = plan::closest_approach(system, track, &BodyPath::new(system, target), now)?;
@@ -544,11 +595,6 @@ fn plan_node(
     }
 }
 
-/// Departure times and flight times the Transfer operation tries. The flight times cover
-/// seven times the range the departures do, at about the same spacing in seconds when the
-/// craft's period is near the Hohmann time.
-const TRANSFER_SEARCH_STEPS: (usize, usize) = (32, 192);
-
 /// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
 enum Action {
     Select(EventId),
@@ -558,6 +604,7 @@ enum Action {
     Done,
     Delete,
     Plan,
+    Candidate(plan::Candidate),
 }
 
 pub(super) const REFUSED_COLOR: egui::Color32 = egui::Color32::from_rgb(230, 90, 80);
@@ -616,8 +663,9 @@ pub fn maneuver_window(
             }
 
             ui.separator();
-            planner(ui, &mut panel, &system.0, track, now);
-            if ui.button("Create node").clicked() {
+            planner(ui, &mut panel, &missions, &system.0, track, now, &mut actions);
+            // A transfer is made by choosing one of its candidates.
+            if panel.operation != Operation::Transfer && ui.button("Create node").clicked() {
                 actions.push(Action::Plan);
             }
             if panel.no_solution {
@@ -645,6 +693,16 @@ pub fn maneuver_window(
             }
             Action::Done => missions.commit_draft(),
             Action::Delete => missions.delete_draft(),
+            Action::Candidate(candidate) => {
+                let event = Event {
+                    id: EventId::new(),
+                    author: missions.author(),
+                    craft,
+                    time: candidate.depart,
+                    kind: candidate.departure_impulse(),
+                };
+                missions.draft_new(event);
+            }
             Action::Plan => {
                 let planned = missions
                     .tracks()
@@ -712,7 +770,15 @@ fn node_editor(
     });
 }
 
-fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track: &Track, now: Instant) {
+fn planner(
+    ui: &mut egui::Ui,
+    panel: &mut ManeuverPanel,
+    missions: &Missions,
+    system: &System,
+    track: &Track,
+    now: Instant,
+    actions: &mut Vec<Action>,
+) {
     let before = (panel.operation, panel.place, panel.altitude_km, panel.target.clone());
     egui::ComboBox::from_id_salt("maneuver_operation")
         .selected_text(panel.operation.label())
@@ -749,7 +815,13 @@ fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, track:
                 );
             });
         }
-        Operation::Transfer | Operation::MatchVelocity => {
+        Operation::Transfer => {
+            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
+            let real = ui.input(|input| input.time);
+            panel.find_candidates(missions, system, track, now, real);
+            candidate_list(ui, panel, now, actions);
+        }
+        Operation::MatchVelocity => {
             target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
         }
     }
@@ -857,5 +929,13 @@ mod tests {
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
         world.run_system(pick).unwrap();
         assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some("Luna"));
+    }
+
+    #[test]
+    fn a_span_reads_in_its_two_largest_units() {
+        assert_eq!(duration_text(75.0), "1 m 15 s");
+        assert_eq!(duration_text(3.0 * 3_600.0 + 12.0 * 60.0), "3 h 12 m");
+        assert_eq!(duration_text(2.0 * 86_400.0 + 5.0 * 3_600.0), "2 d 5 h");
+        assert_eq!(duration_text(-4.0), "0 m 0 s");
     }
 }

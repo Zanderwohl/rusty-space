@@ -581,6 +581,56 @@ fn the_closest_approach_of_a_transfer_is_its_arrival() {
     assert!((ship.1 - there.1).length() < 1.0, "{} m/s apart", (ship.1 - there.1).length());
 }
 
+/// A station a quarter turn ahead in a higher orbit in the same plane. The half-ellipse
+/// that meets it leaves when the phase is right, costs far less than the exact transfer
+/// that leaves at once, and flown, passes as near as the candidate says.
+#[test]
+fn transfer_candidates_wait_for_the_phase() {
+    let system = system();
+    let station = PROBE;
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        event(2, station, seconds(0.0), EventKind::Deploy {
+            name: "Station".into(),
+            mass_kg: 50_000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements { true_anomaly_deg: 90.0, ..OrbitElements::circular(7.2e6, 0.0) },
+        }),
+    ]);
+    let parked = compile(&system, &log, &Options::default());
+    let station_track = parked.tracks[&station].clone();
+    let target = TrackPath { system: &system, track: &station_track };
+    let ship = &parked.tracks[&SHIP];
+
+    let all = plan::candidates(&system, ship, &target, seconds(0.0), plan::Limits::default());
+    assert!(all.windows(2).all(|pair| pair[0].depart <= pair[1].depart));
+    let exact = all.iter().find(|c| c.approach == 0.0).expect("an exact transfer");
+    let window = all.iter().find(|c| c.approach > 0.0).expect("a phase window");
+    // A Hohmann transfer between these orbits costs 115 m/s to leave.
+    assert!(window.delta_v.length() < 130.0, "{} m/s", window.delta_v.length());
+    assert!(exact.delta_v.length() > window.delta_v.length());
+    assert!(window.approach < 10_000.0, "{} m", window.approach);
+    // Later than one revolution: the old search could not have found it.
+    assert!((window.depart - seconds(0.0)).to_seconds() > 5_600.0);
+
+    log.insert(event(3, SHIP, window.depart, window.departure_impulse()));
+    let flown = compile(&system, &log, &Options::default());
+    assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+    let approach = plan::closest_approach(&system, &flown.tracks[&SHIP], &target, seconds(0.0)).unwrap();
+    assert!(approach.distance < 10_000.0, "{} m", approach.distance);
+    assert!((approach.relative_velocity.length() - window.relative_speed).abs() < 5.0);
+
+    // Limits: too soon for the window leaves the exact transfer, and a distance nothing
+    // meets leaves that one too, since it aims at the target.
+    let soon = plan::Limits { arrive_within: Some(TimeDelta::from_seconds(5_000.0)), ..Default::default() };
+    let hurried = plan::candidates(&system, ship, &target, seconds(0.0), soon);
+    assert!(!hurried.is_empty() && hurried.iter().all(|c| c.arrive <= seconds(5_000.0)));
+    assert!(hurried.iter().all(|c| c.delta_v.length() > window.delta_v.length()));
+    let close = plan::Limits { approach_within: Some(1.0), ..Default::default() };
+    let aimed = plan::candidates(&system, ship, &target, seconds(0.0), close);
+    assert!(aimed.iter().all(|c| c.approach <= 1.0));
+}
+
 #[test]
 fn an_event_inside_a_burn_is_refused() {
     let system = system();

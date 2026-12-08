@@ -96,7 +96,9 @@ pub use soi::{
 };
 pub(crate) use mission_tracks::{craft_frame, drawn_position};
 pub use track_hover::hover_tracks;
-pub use approach::{draw_closest_approach, find_closest_approach, ClosestApproach};
+pub use approach::{
+    distance_text, draw_closest_approach, find_closest_approach, speed_text, ClosestApproach,
+};
 pub use mission_tracks::{
     draw_craft_markers,
     place_track_legs,
