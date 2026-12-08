@@ -125,13 +125,14 @@ parent.
 | Wheel | Zoom about the instant under the cursor. The view stores `log10(seconds per pixel)` and eases toward a target, so a notch is the same factor at every scale. Range 0.01 s to 10 years a pixel. |
 | Shift-wheel, or drag a row | Pan. |
 | Drag the ruler or the head | Scrub the clock. |
-| Click a mark | Set the clock to it and select it. An impulse opens in the maneuver editor. Anything else is shown in the Event window. |
+| Click a mark | Set the clock to it and select it. An impulse opens in the maneuver editor and a deploy in the Craft window. Anything else is shown in the Event window. |
 | Right-click a mark with an event behind it | A menu with Delete, and Edit for an impulse. |
 | Right-click elsewhere on a row | A menu that adds a maneuver or ends the craft at the instant under the cursor. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
 | Double-click a row | Fit that craft. |
 | Click a row's name | Select the craft. The name of the selected craft is orange. |
 | `<>` button | Fit every craft. |
+| `+` button | New craft at the clock. |
 | `v` button | Collapse to the ruler. |
 
 **Causes and effects.** A keyframe with an authored event behind it is a cause: a deploy, an
@@ -199,14 +200,24 @@ demo is not saved until the player changes the log, because its ids are minted o
 machine and two saved copies would show every demo craft twice in a merge. The TOML format
 does not store the log.
 
+**Craft window.** `gui/planetarium/windows/deploy.rs` creates a craft and edits where it
+starts. The `+` button on the strip drafts a deploy at the clock: about the focused body, or
+about the body a focused craft is orbiting, in a circular orbit 5% of the body's radius above
+the surface and no lower than 100 km. The window sets the name, mass, body, periapsis and
+apoapsis altitudes, the orbit's angles and the time. It edits the same draft the maneuver
+editor uses, so the track follows the edit. A deploy that does not apply shows the reason.
+Changing the body keeps the altitudes. Clicking a Deploy mark, or Edit in its menu or in the
+Event window, opens it again. Deleting a deploy removes the craft's other events with it.
+
 ## Not built
 
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
-| Maneuver editor, the rest | Finite burns, separation, docking and deploy have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
+| Maneuver editor, the rest | Finite burns, separation and docking have no editor. No plane change or plane match. A planned transfer adds the departure impulse only, with no capture burn. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
+| Undo | Deleting a deploy removes a craft's whole mission and cannot be taken back. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
 | Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |

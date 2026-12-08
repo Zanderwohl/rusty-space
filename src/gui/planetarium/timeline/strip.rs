@@ -169,6 +169,10 @@ pub fn spawn_strip(mut commands: Commands) {
         .spawn((button(super::FIT_LEFT), BackgroundColor(vfd::BUTTON_BG), BorderColor::all(vfd::BUTTON_BORDER), ChildOf(ruler)))
         .id();
     commands.spawn((text("<>", 9.0, vfd::TEXT), ChildOf(fit)));
+    let add = commands
+        .spawn((button(super::ADD_LEFT), BackgroundColor(vfd::BUTTON_BG), BorderColor::all(vfd::BUTTON_BORDER), ChildOf(ruler)))
+        .id();
+    commands.spawn((text("+", 11.0, vfd::TEXT), ChildOf(add)));
 
     let tick_area = commands.spawn((time_area(), ChildOf(ruler))).id();
     let ticks = (0..TICK_POOL)

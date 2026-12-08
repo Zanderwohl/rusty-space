@@ -2,6 +2,7 @@ pub mod body_panel;
 pub mod settings;
 pub mod spin;
 pub mod controls;
+pub mod deploy;
 pub mod event;
 pub mod maneuver;
 pub mod mission_clock;

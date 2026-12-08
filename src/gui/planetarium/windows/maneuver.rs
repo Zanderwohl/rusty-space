@@ -171,8 +171,9 @@ pub fn maneuver_keys(
             missions.draft_new(event);
         }
     } else if missions.draft().is_some() {
-        if delete {
-            missions.delete_draft();
+        if let (true, Some(id)) = (delete, missions.draft().map(|draft| draft.id)) {
+            // Through `delete_event`, so removing a deploy takes the craft's events with it.
+            missions.delete_event(id);
         } else {
             missions.commit_draft();
         }
@@ -417,7 +418,8 @@ pub fn maneuver_window(
     {
         let missions = &*missions;
         let Some(track) = missions.tracks().get(&craft) else { return };
-        let draft = missions.draft();
+        // A deploy being edited has the Craft window.
+        let draft = missions.draft().filter(|draft| matches!(draft.kind, EventKind::Impulse { .. }));
         egui::Window::new("Maneuver").default_width(260.0).show(ctx, |ui| {
             ui.strong(&track.name);
 

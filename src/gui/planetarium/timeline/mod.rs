@@ -31,6 +31,7 @@ const LABEL_WIDTH: f32 = 120.0;
 const MAX_ROWS: usize = 8;
 const TAB_LEFT: f32 = 4.0;
 const FIT_LEFT: f32 = 26.0;
+const ADD_LEFT: f32 = 48.0;
 const BUTTON_SIZE: f32 = 18.0;
 
 /// How near the cursor has to be to a mark or the head to take it, pixels.
@@ -200,6 +201,13 @@ pub fn timeline_input(
             timeline.open = !timeline.open;
         } else if on_button(FIT_LEFT) {
             frame_all(&mut timeline.view, &rows, width);
+        } else if on_button(ADD_LEFT) {
+            crate::gui::planetarium::windows::deploy::draft_new_craft(
+                &mut missions,
+                &system.0,
+                &focused,
+                sim_time.time,
+            );
         } else if let (true, Some(row)) = (double, row) {
             let (from, to) = rows.0[row].extent;
             timeline.view.frame(from, to.max(from + 3_600.0), width);
@@ -213,10 +221,11 @@ pub fn timeline_input(
                     sim_time.time = keyframe.time;
                 }
                 selected.0 = Some(*keyframe);
-                let impulse = keyframe.event.and_then(|id| missions.event(id)).is_some_and(|event| {
-                    matches!(event.kind, em_mission::EventKind::Impulse { .. })
-                });
-                if let (true, Some(id)) = (impulse, keyframe.event) {
+                let editable = keyframe
+                    .event
+                    .and_then(|id| missions.event(id))
+                    .is_some_and(crate::gui::planetarium::windows::event::has_editor);
+                if let (true, Some(id)) = (editable, keyframe.event) {
                     missions.draft_existing(id);
                 }
             } else {

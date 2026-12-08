@@ -82,6 +82,7 @@ impl Plugin for PlanetariumUI {
                     windows::mission_clock::mission_clock_widget,
                     windows::controls::control_window,
                     windows::maneuver::maneuver_window,
+                    windows::deploy::deploy_window,
                     windows::event::event_window,
                     windows::event::track_menu,
                     windows::body_panel::viewer_window,

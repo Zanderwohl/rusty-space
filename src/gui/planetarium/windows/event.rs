@@ -13,8 +13,9 @@ use crate::gui::planetarium::{MissionClockSettings, format_sim_time_for_mode};
 use crate::missions::{Missions, SelectedKeyframe, TrackMenu};
 use crate::sim::world::SimSystem;
 
-fn is_impulse(event: &Event) -> bool {
-    matches!(event.kind, EventKind::Impulse { .. })
+/// Kinds with an editor: the Maneuver window for an impulse, the Craft window for a deploy.
+pub(crate) fn has_editor(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Impulse { .. } | EventKind::Deploy { .. })
 }
 
 fn kind_name(kind: &EventKind) -> &'static str {
@@ -69,7 +70,7 @@ pub fn track_menu(
                     let when = format_sim_time_for_mode(clock.mode, event.time);
                     ui.weak(format!("{} {when}", kind_name(&event.kind)));
                     ui.push_id(index, |ui| {
-                        if is_impulse(event) && ui.button("Edit").clicked() {
+                        if has_editor(event) && ui.button("Edit").clicked() {
                             chosen = Some(Chosen::Edit(event.id));
                         }
                         if ui.button("Delete").clicked() {
@@ -168,8 +169,8 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
     }
 }
 
-/// Shows the keyframe last clicked on the timeline. An impulse is shown by the Maneuver
-/// window instead, where it can be edited.
+/// Shows the keyframe last clicked on the timeline. An event with an editor is shown
+/// there instead, while it is being edited.
 pub fn event_window(
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedKeyframe>,
@@ -190,12 +191,13 @@ pub fn event_window(
         selected.0 = None;
         return;
     }
-    if event.as_ref().is_some_and(is_impulse) {
+    let editing = missions.draft().is_some_and(|draft| Some(draft.id) == keyframe.event);
+    if editing && event.as_ref().is_some_and(has_editor) {
         return;
     }
 
     let mut open = true;
-    let mut delete = false;
+    let (mut edit, mut delete) = (false, false);
     egui::Window::new("Event").open(&mut open).default_width(240.0).show(ctx, |ui| {
         ui.strong(keyframe.name);
         egui::Grid::new("event_details").num_columns(2).show(ui, |ui| {
@@ -214,12 +216,18 @@ pub fn event_window(
                 event_rows(ui, &missions, &system.0, event);
             }
         });
-        if event.is_some() && ui.button("Delete").clicked() {
-            delete = true;
+        if event.is_some() {
+            ui.horizontal(|ui| {
+                edit = event.as_ref().is_some_and(has_editor) && ui.button("Edit").clicked();
+                delete = ui.button("Delete").clicked();
+            });
         }
     });
     if let (true, Some(id)) = (delete, keyframe.event) {
         missions.delete_event(id);
+        open = false;
+    } else if let (true, Some(id)) = (edit, keyframe.event) {
+        missions.draft_existing(id);
         open = false;
     }
     if !open {
