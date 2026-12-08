@@ -14,11 +14,13 @@ pub enum Way {
     Long,
 }
 
+const SERIES_BELOW: f64 = 1e-2;
+
 /// Stumpff function C(z).
 fn stumpff_c(z: f64) -> f64 {
-    // Below this both closed forms cancel to noise; the series is exact to f64 there.
-    if z.abs() < 1e-6 {
-        0.5 - z / 24.0
+    // The closed forms cancel near zero. Four series terms are exact to f64 below this.
+    if z.abs() < SERIES_BELOW {
+        0.5 - z / 24.0 + z * z / 720.0 - z * z * z / 40_320.0
     } else if z > 0.0 {
         (1.0 - z.sqrt().cos()) / z
     } else {
@@ -28,8 +30,8 @@ fn stumpff_c(z: f64) -> f64 {
 
 /// Stumpff function S(z).
 fn stumpff_s(z: f64) -> f64 {
-    if z.abs() < 1e-6 {
-        1.0 / 6.0 - z / 120.0
+    if z.abs() < SERIES_BELOW {
+        1.0 / 6.0 - z / 120.0 + z * z / 5_040.0 - z * z * z / 362_880.0
     } else if z > 0.0 {
         let s = z.sqrt();
         (s - s.sin()) / (s * s * s)
@@ -56,12 +58,14 @@ pub fn solve(
         return None;
     }
     let cos_angle = (from.dot(to) / (r1 * r2)).clamp(-1.0, 1.0);
-    let sin_angle = match way {
-        Way::Short => (1.0 - cos_angle * cos_angle).sqrt(),
-        Way::Long => -(1.0 - cos_angle * cos_angle).sqrt(),
+    // `sin * sqrt(r1 r2 / (1 - cos))` with the sine divided through: that form cancels at
+    // small angles, which is where a close rendezvous is.
+    let a = match way {
+        Way::Short => (r1 * r2 * (1.0 + cos_angle)).sqrt(),
+        Way::Long => -(r1 * r2 * (1.0 + cos_angle)).sqrt(),
     };
-    let a = sin_angle * (r1 * r2 / (1.0 - cos_angle)).sqrt();
-    if !a.is_finite() || a.abs() < 1e-9 * (r1 + r2) {
+    let same_direction = 1.0 - cos_angle < 1e-14;
+    if !a.is_finite() || a.abs() < 1e-9 * (r1 + r2) || same_direction {
         return None;
     }
 

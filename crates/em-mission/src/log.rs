@@ -11,7 +11,8 @@ use crate::id::{CraftId, EventId};
 ///
 /// Both halves only grow, so [`merge`](Self::merge) is a union and gives the same log
 /// whatever order copies arrive in. A removed id stays removed: to change an event, remove
-/// it and insert a replacement under a new id.
+/// it and insert a replacement under a new id. Two different events under one id cannot be
+/// told apart by any rule every copy would agree on, so the id is removed.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct MissionLog {
     events: BTreeMap<EventId, Event>,
@@ -23,9 +24,16 @@ impl MissionLog {
         Self::default()
     }
 
-    /// Add an event. `false` if its id is already present or was removed.
+    /// Add an event. `false` if its id is already present or was removed. A different
+    /// event already under that id removes the id.
     pub fn insert(&mut self, event: Event) -> bool {
-        if self.removed.contains(&event.id) || self.events.contains_key(&event.id) {
+        if self.removed.contains(&event.id) {
+            return false;
+        }
+        if let Some(existing) = self.events.get(&event.id) {
+            if *existing != event {
+                self.remove(event.id);
+            }
             return false;
         }
         self.events.insert(event.id, event);

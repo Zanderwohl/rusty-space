@@ -2,7 +2,7 @@
 
 Exotic Matters is a shared timeline of spaceflight. Players design missions and place them at
 times. Nothing is synchronized in real time: players exchange events, and every machine
-computes the same trajectories from the same events. A player can move the clock to any
+computes trajectories from the same events. Tracks are never exchanged. A player can move the clock to any
 instant, add a mission in the past, and see what it changes.
 
 **Status: partly built.** The engine-free layer is `crates/em-mission`, with a Lambert solver
@@ -18,7 +18,7 @@ no track rendering, no persistence and no exchange between players.
   It stores what the player asked for, never the resulting orbit.
 - **The log** is the set of events plus the ids of removed events. Both only grow, so merging
   two copies is a union and the order copies arrive in does not matter. Changing an event is
-  removing it and inserting a replacement.
+  removing it and inserting a replacement. Two different events under one id remove the id.
 - **Ids** are UUID version 7: local clock milliseconds plus random bits. No name and no
   central authority is involved.
 - **Compiling** the log gives one track per craft. Events apply in order of time, then id.
@@ -45,3 +45,27 @@ no track rendering, no persistence and no exchange between players.
 | Incremental compile | `compile` redoes every craft. An edit at time T only needs the craft it touches, from T on. |
 | Multi-revolution Lambert | The solver covers less than one revolution. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
+| Bit-identical results | `sin`, `atan2`, `exp` and the rest come from each platform's math library and can differ in the last bit, so a docking at the edge of its range can pass on one machine and fail on another. Routing the mission path through the `libm` crate would fix it. |
+| Time-varying hierarchy | The compiler reads each body's parent and children as they were at the system's last `evaluate_at`. No bundled body changes primary, so this is correct today. |
+| Long low-thrust burns | A burn is refused when 20,000 steps cannot cover it at a usable step: about two days in low Earth orbit. |
+| Collisions between craft | See below. |
+| Deploy outside the primary's sphere | Not checked. The craft stays about the named body. |
+
+## Collisions between craft (design only)
+
+A collision is derived by the compiler, like an impact with a body. No player authors it. Both
+craft end, and debris tracks start whose mass and momentum sum to what the two craft had.
+Debris ids and scatter are hashed from the two craft ids, so every machine derives the same
+debris.
+
+A pair of craft is tested in stages. Each stage is cheaper than the next and rejects most of
+what reaches it. A pair that fails a stage is dropped; a pair that passes all four collides.
+
+| Stage | Test | Rejects |
+|---|---|---|
+| 1 | Altitude ranges about the same primary overlap | Orbits that never share a radius |
+| 2 | Directions from the primary come close at some time | Craft at shared radii on different sides of the body |
+| 3 | Keep-out spheres overlap | Passes that are near but not touching. Physics starts here. |
+| 4 | Shape overlap: signed distance fields or silhouette cross-sections | Spheres that overlap while the craft miss |
+
+Stage 4 needs craft to have shape. They are point masses today.

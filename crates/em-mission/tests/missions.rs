@@ -148,13 +148,127 @@ fn logs_merge_to_the_same_tracks_in_either_order() {
     let restored: MissionLog = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
     assert_eq!(restored, a);
 
-    let (from_a, from_b) =
-        (compile(&system, &a, &Options::default()), compile(&system, &b, &Options::default()));
-    for craft in [SHIP, PROBE] {
-        assert_eq!(from_a.tracks[&craft].keyframes, from_b.tracks[&craft].keyframes);
-        let at = seconds(9_000.0);
-        assert_eq!(from_a.tracks[&craft].local_state_at(at), from_b.tracks[&craft].local_state_at(at));
-    }
+    let compiled = compile(&system, &a, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy]);
+    assert_eq!(kinds(&compiled.tracks[&PROBE]), [KeyframeKind::Deploy, KeyframeKind::Impulse]);
+}
+
+/// No rule every copy would agree on can pick between two events under one id, so the id
+/// goes, whichever copy meets the conflict first.
+#[test]
+fn two_events_under_one_id_remove_the_id_everywhere() {
+    let base = deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS);
+    let mine = log_of([base.clone(), prograde(2, SHIP, seconds(100.0), 10.0)]);
+    let theirs = log_of([base.clone(), prograde(2, SHIP, seconds(100.0), 99.0)]);
+    let bystander = log_of([base, prograde(2, SHIP, seconds(100.0), 10.0)]);
+
+    let mut a = mine.clone();
+    a.merge(&theirs);
+    a.merge(&bystander);
+    let mut b = bystander.clone();
+    b.merge(&mine);
+    b.merge(&theirs);
+    let mut c = theirs.clone();
+    c.merge(&bystander);
+    c.merge(&mine);
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    assert_eq!(a.len(), 1);
+}
+
+/// A fast hyperbola reaches the edge of Earth's sphere long after six of its own time
+/// constants. Counting the search in those alone left it about Earth forever.
+#[test]
+fn a_fast_escape_leaves_earths_sphere_for_solar_orbit() {
+    let system = system();
+    let (earth, sol) = (system.by_name("Earth").unwrap(), system.by_name("Sol").unwrap());
+    let mu = earth_mu(&system);
+    let excess: f64 = 5_000.0;
+    let delta_v = (2.0 * mu / LEO_RADIUS + excess * excess).sqrt() - (mu / LEO_RADIUS).sqrt();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, seconds(500.0), delta_v),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [
+        KeyframeKind::Deploy, KeyframeKind::Impulse, KeyframeKind::SoiExit(system.id(earth)),
+    ]);
+    assert_eq!(track.legs.last().unwrap().primary, system.id(sol));
+
+    // The same point in space on both sides of the join.
+    let join = track.keyframes[2].time;
+    let (before, _) = track.legs[1].local_state_at(join).unwrap();
+    let earth_at = propagate::position_at(&system, earth, join).unwrap();
+    let (after, _) = track.state_at(&system, join).unwrap();
+    assert!((earth_at + before - after).length() < 10.0);
+}
+
+#[test]
+fn a_burn_into_the_ground_ends_the_craft_there() {
+    let system = system();
+    let earth = system.by_name("Earth").unwrap();
+    let start = seconds(100.0);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 10_000.0, system.radius(earth) + 9_000.0),
+        event(2, SHIP, start, EventKind::Burn {
+            direction: -DVec3::Z,
+            frame: BurnFrame::Orbital,
+            thrust_n: 1.0e6,
+            exhaust_velocity_m_s: 3_000.0,
+            duration: TimeDelta::from_seconds(25.0),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [
+        KeyframeKind::Deploy, KeyframeKind::BurnStart, KeyframeKind::Impact(system.id(earth)),
+    ]);
+    let end = track.end.unwrap();
+    assert!(end > start && end < start + TimeDelta::from_seconds(25.0));
+    assert!(!track.exists_at(end + TimeDelta::from_seconds(1.0)));
+}
+
+#[test]
+fn a_burn_too_long_to_integrate_is_refused() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+        event(2, SHIP, seconds(100.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 0.1,
+            exhaust_velocity_m_s: 30_000.0,
+            duration: TimeDelta::from_days(30.0),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues[0].reason, Reason::BurnTooLong);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy]);
+}
+
+#[test]
+fn an_inertial_impulse_with_an_exhaust_velocity_spends_mass() {
+    let system = system();
+    let at = seconds(700.0);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+        event(2, SHIP, at, EventKind::Impulse {
+            delta_v: DVec3::new(0.0, 0.0, 300.0),
+            frame: BurnFrame::Inertial,
+            exhaust_velocity_m_s: Some(3_000.0),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    let change = track.legs[1].local_state_at(at).unwrap().1 - track.legs[0].local_state_at(at).unwrap().1;
+    assert!((change - DVec3::new(0.0, 0.0, 300.0)).length() < 1e-6, "{change:?}");
+    let expected = 1_000.0 * (-0.1f64).exp();
+    assert!((track.mass_at(at).unwrap() - expected).abs() < 1e-9);
 }
 
 #[test]

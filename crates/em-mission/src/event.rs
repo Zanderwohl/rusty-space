@@ -20,8 +20,9 @@ pub struct Event {
 /// The axes a burn direction is given in.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BurnFrame {
-    /// `x` prograde, `y` orbit normal, `z` radially outward, about the current primary.
-    /// During a finite burn the axes follow the craft.
+    /// `x` prograde, `y` orbit normal, `z` in the orbit plane, perpendicular to prograde and
+    /// pointing away from the primary. `z` is radial only on a circular orbit. About the
+    /// current primary. During a finite burn the axes follow the craft.
     Orbital,
     /// Simulation axes.
     Inertial,

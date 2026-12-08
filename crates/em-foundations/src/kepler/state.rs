@@ -162,11 +162,11 @@ pub fn from_state(
             (true, false) => {
                 // Equatorial, eccentric: longitude of periapsis, from +X.
                 let mut lon_peri = f64::atan2(e_vec.y, e_vec.x);
-                let mut nu = angle_about(h, e_vec, position);
-                // Retrograde equatorial runs the other way.
+                let nu = angle_about(h, e_vec, position);
+                // Retrograde equatorial: the perifocal frame is flipped about +X, so the
+                // longitude runs the other way. `nu` is already measured along the motion.
                 if h.z < 0.0 {
                     lon_peri = -lon_peri;
-                    nu = -nu;
                 }
                 (0.0, lon_peri, nu)
             }
@@ -266,13 +266,15 @@ mod tests {
             ("circular inclined", 0.0, 0.9),
             ("eccentric equatorial", 0.3, 0.0),
             ("circular equatorial", 0.0, 0.0),
+            ("eccentric retrograde equatorial", 0.3, std::f64::consts::PI),
+            ("circular retrograde equatorial", 0.0, std::f64::consts::PI),
         ];
         for (name, e, inc) in cases {
             let el = Elements {
                 semi_major_axis: 7.0e6,
                 eccentricity: e,
                 inclination: inc,
-                longitude_of_ascending_node: if inc == 0.0 { 0.0 } else { 1.2 },
+                longitude_of_ascending_node: if inc == 0.9 { 1.2 } else { 0.0 },
                 argument_of_periapsis: if e == 0.0 { 0.0 } else { 2.3 },
                 true_anomaly: 1.1,
             };

@@ -2,8 +2,8 @@
 //!
 //! Events apply in time order across all craft, because separation and docking read a
 //! second craft's state. Between events each craft coasts, and the coast is searched for
-//! sphere-of-influence crossings and impacts. Compilation reads nothing but the log and the
-//! system, so the same log gives the same tracks on every machine.
+//! sphere-of-influence crossings and impacts. Compilation reads nothing but the log, the
+//! system and the [`Options`], so machines that share those compute the same tracks.
 //!
 //! An event that cannot apply is reported as an [`Issue`] and skipped; the rest of the log
 //! still compiles. That is what happens to later events when an earlier one is inserted
@@ -20,7 +20,7 @@ use em_sim::system::System;
 use em_sim::{collision, influence, patch, propagate};
 use glam::DVec3;
 
-use crate::burn::{self, BurnInput, BurnTable};
+use crate::burn::{self, BurnError, BurnInput, BurnTable};
 use crate::event::{BurnFrame, Event, EventKind, OrbitElements};
 use crate::id::{CraftId, EventId};
 use crate::log::MissionLog;
@@ -60,6 +60,8 @@ pub enum Reason {
     NotCoasting,
     /// The burn needs more mass than the craft has, or has no thrust or duration.
     BurnNotPossible,
+    /// The burn is too long to integrate accurately so close to its primary.
+    BurnTooLong,
     /// The resulting state has no conic: zero velocity, or straight at the primary.
     DegenerateState,
     DockOutOfRange { distance_m: f64, speed_m_s: f64 },
@@ -248,15 +250,32 @@ fn apply(
                 velocity: coast.velocity,
                 mass_kg: builder.mass_kg,
                 mu,
+                surface_radius: system.radius(coast.primary),
                 direction: *direction,
                 frame: *frame,
                 thrust_n: *thrust_n,
                 exhaust_velocity_m_s: *exhaust_velocity_m_s,
             })
-            .ok_or(Reason::BurnNotPossible)?;
+            .map_err(|error| match error {
+                BurnError::NotPossible => Reason::BurnNotPossible,
+                BurnError::TooLong => Reason::BurnTooLong,
+            })?;
             let burn_end = table.end();
+            let hit_surface = table.hit_surface();
             let (position, velocity) = table.state_at(burn_end);
             let mass_after = table.mass_at(burn_end);
+
+            // A long burn can carry the craft out of the sphere it started in.
+            let after = Coast { primary: coast.primary, position, velocity };
+            let after = rehome(system, &after, burn_end).unwrap_or(after);
+            // Checked before anything changes, so a burn that cannot be followed is skipped whole.
+            let after_mu = system.gravitational_constant() * system.mass(after.primary);
+            let coastable = patch::arc_from_state(
+                system.name(after.primary), after_mu, after.position, after.velocity, burn_end,
+            ).is_some();
+            if !hit_surface && !coastable {
+                return Err(Reason::DegenerateState);
+            }
 
             builder.close(time);
             builder.track.legs.push(Leg {
@@ -270,16 +289,11 @@ fn apply(
             builder.joins = 0;
             builder.keyframe(time, KeyframeKind::BurnStart, id);
 
-            // A long burn can carry the craft out of the sphere it started in.
-            let after = Coast { primary: coast.primary, position, velocity };
-            let rehomed = rehome(system, &after, burn_end);
-            let after = rehomed.as_ref().unwrap_or(&after);
-            match builder.push_coast(system, after.primary, after.position, after.velocity, burn_end) {
-                Ok(()) => builder.keyframe(burn_end, KeyframeKind::BurnEnd, None),
-                Err(reason) => {
-                    builder.end(burn_end, KeyframeKind::End, None);
-                    return Err(reason);
-                }
+            if hit_surface {
+                builder.end(burn_end, KeyframeKind::Impact(system.id(coast.primary)), None);
+            } else {
+                builder.push_coast(system, after.primary, after.position, after.velocity, burn_end)?;
+                builder.keyframe(burn_end, KeyframeKind::BurnEnd, None);
             }
         }
 
@@ -344,6 +358,7 @@ fn apply(
                 host.mass_kg -= arriving_mass;
                 return Err(reason);
             }
+            host.joins = 0;
             host.keyframe(time, KeyframeKind::Docked, id);
 
             let builder = builders.get_mut(&event.craft).ok_or(Reason::CraftMissing)?;
@@ -395,6 +410,28 @@ impl ArcPath<'_> {
     }
 }
 
+impl ArcPath<'_> {
+    /// For an open arc, a time by which it has left the primary's sphere.
+    ///
+    /// A fast hyperbola's time constant shrinks with its speed while the sphere does not,
+    /// so a horizon counted in time constants ends before the craft reaches the edge.
+    fn open_exit_time(&self, from: Instant) -> Option<Instant> {
+        /// The sphere is measured at one instant and can be larger later.
+        const MARGIN: f64 = 1.5;
+        if !self.arc.is_open() {
+            return None;
+        }
+        let edge = influence::soi_at(self.system, self.primary, from)?.bounding_radius() * MARGIN;
+        let (a, e) = (self.arc.semi_major_axis(), self.arc.eccentricity());
+        // r = a (1 - e cosh H), with a negative.
+        let hyperbolic = ((1.0 - edge / a) / e).max(1.0).acosh();
+        let mean = e * hyperbolic.sinh() - hyperbolic;
+        let rate = (self.mu / (a * a * a).abs()).sqrt();
+        let exit = self.arc.time_at_periapsis_passage(self.mu) + TimeDelta::from_seconds(mean / rate);
+        exit.is_finite().then_some(exit)
+    }
+}
+
 impl Traveler for ArcPath<'_> {
     fn state_at(&self, time: Instant) -> Option<(DVec3, DVec3)> {
         let (position, velocity) = self.arc.state_vectors(time, self.mu)?;
@@ -433,7 +470,10 @@ fn advance(system: &System, options: &Options, builder: &mut Builder, until: Opt
             return;
         }
         // Anchored at the leg's start, so searching in slices does not move the horizon.
-        let horizon = leg.start + TimeDelta::from_seconds(scale * options.search_revolutions);
+        let mut horizon = leg.start + TimeDelta::from_seconds(scale * options.search_revolutions);
+        if let Some(exit) = path.open_exit_time(leg.start) {
+            horizon = horizon.max(exit);
+        }
         let window_end = until.map_or(horizon, |until| until.min(horizon));
         if window_end <= builder.cursor {
             return;

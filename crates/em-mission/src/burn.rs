@@ -11,6 +11,9 @@ use crate::event::BurnFrame;
 
 /// Samples are at most this far apart, until the table would exceed [`MAX_STEPS`].
 const TARGET_STEP_SECONDS: f64 = 1.0;
+/// The largest step, as a fraction of `sqrt(r^3 / mu)`: about 1/300 of a circular orbit at
+/// that radius. Past it Runge-Kutta no longer follows the curve.
+const MAX_STEP_OF_TIMESCALE: f64 = 0.02;
 const MIN_STEPS: usize = 8;
 const MAX_STEPS: usize = 20_000;
 
@@ -27,6 +30,15 @@ pub struct BurnTable {
     start: Instant,
     step_seconds: f64,
     samples: Vec<Sample>,
+    hit_surface: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum BurnError {
+    /// No thrust, no duration, more mass than the craft has, or inputs that are not numbers.
+    NotPossible,
+    /// Too long to integrate at a usable step within [`MAX_STEPS`].
+    TooLong,
 }
 
 pub(crate) struct BurnInput {
@@ -38,13 +50,15 @@ pub(crate) struct BurnInput {
     pub mass_kg: f64,
     /// Of the primary, m^3/s^2.
     pub mu: f64,
+    /// Of the primary, meters. The burn stops if it reaches it.
+    pub surface_radius: f64,
     pub direction: DVec3,
     pub frame: BurnFrame,
     pub thrust_n: f64,
     pub exhaust_velocity_m_s: f64,
 }
 
-/// Columns: prograde, orbit normal, radially outward.
+/// Columns: prograde, orbit normal, and the in-plane outward perpendicular to prograde.
 pub(crate) fn orbital_basis(position: DVec3, velocity: DVec3) -> Option<DMat3> {
     let prograde = velocity.try_normalize()?;
     let normal = position.cross(velocity).try_normalize()?;
@@ -65,9 +79,12 @@ pub(crate) fn to_inertial(
 }
 
 impl BurnTable {
-    /// `None` when the burn would use more mass than the craft has, or its inputs are not
-    /// usable numbers.
-    pub(crate) fn integrate(input: &BurnInput) -> Option<Self> {
+    pub(crate) fn integrate(input: &BurnInput) -> Result<Self, BurnError> {
+        Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible))
+    }
+
+    /// `None` where a state stops being a usable number.
+    fn integrate_steps(input: &BurnInput) -> Option<Result<Self, BurnError>> {
         let duration = input.duration.to_seconds();
         let mass_flow = input.thrust_n / input.exhaust_velocity_m_s;
         let usable = duration > 0.0
@@ -76,7 +93,7 @@ impl BurnTable {
             && input.exhaust_velocity_m_s > 0.0
             && input.mass_kg > mass_flow * duration;
         if !usable {
-            return None;
+            return Some(Err(BurnError::NotPossible));
         }
         let direction = input.direction.try_normalize()?;
 
@@ -100,7 +117,12 @@ impl BurnTable {
             Sample { position: input.position, velocity: input.velocity, mass_kg: input.mass_kg };
         let mut samples = Vec::with_capacity(steps + 1);
         samples.push(state);
+        let mut hit_surface = false;
         for _ in 0..steps {
+            let r = state.position.length();
+            if h > MAX_STEP_OF_TIMESCALE * (r * r * r / input.mu).sqrt() {
+                return Some(Err(BurnError::TooLong));
+            }
             // Classical fourth-order Runge-Kutta.
             let k1 = derivative(&state)?;
             let k2 = derivative(&offset(&state, k1, h / 2.0))?;
@@ -115,8 +137,18 @@ impl BurnTable {
                 return None;
             }
             samples.push(state);
+            if state.position.length() <= input.surface_radius {
+                hit_surface = true;
+                break;
+            }
         }
-        Some(Self { start: input.start, step_seconds: h, samples })
+        Some(Ok(Self { start: input.start, step_seconds: h, samples, hit_surface }))
+    }
+
+    /// The burn was cut short at the primary's surface. [`end`](Self::end) is the contact,
+    /// to within one step.
+    pub fn hit_surface(&self) -> bool {
+        self.hit_surface
     }
 
     pub fn start(&self) -> Instant {
