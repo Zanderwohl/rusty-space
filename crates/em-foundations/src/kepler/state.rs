@@ -86,6 +86,15 @@ pub fn to_state(gravitational_parameter: f64, elements: &Elements) -> Option<(DV
     Some((rot * r_pqw, rot * v_pqw))
 }
 
+/// Angle from `from` to `to`, measured in the direction of motion about `h`.
+///
+/// `atan2` rather than `acos` of a normalized dot product: `acos` loses half its digits
+/// near 0 and pi, which is exactly where a burn at an apsis leaves a craft. That cost
+/// 0.1 m of position at low Earth orbit.
+fn angle_about(h: DVec3, from: DVec3, to: DVec3) -> f64 {
+    f64::atan2(from.cross(to).dot(h) / h.length(), from.dot(to))
+}
+
 /// Elements implied by a Cartesian state.
 ///
 /// Degenerate orbits take the usual conventions, and still reproduce the input state
@@ -135,41 +144,25 @@ pub fn from_state(
 
     // Node vector z_hat x h, toward the ascending node.
     let node = DVec3::new(-h.y, h.x, 0.0);
-    let node_len = node.length();
 
     let (longitude_of_ascending_node, argument_of_periapsis, true_anomaly) =
         match (equatorial, circular) {
             (false, false) => {
                 let raan = f64::atan2(node.y, node.x);
-                let mut argp = (node.dot(e_vec) / (node_len * e)).clamp(-1.0, 1.0).acos();
-                if e_vec.z < 0.0 {
-                    argp = -argp;
-                }
-                let mut nu = (e_vec.dot(position) / (e * r)).clamp(-1.0, 1.0).acos();
-                if position.dot(velocity) < 0.0 {
-                    nu = -nu;
-                }
+                let argp = angle_about(h, node, e_vec);
+                let nu = angle_about(h, e_vec, position);
                 (raan, argp, nu)
             }
             (false, true) => {
                 // Circular, inclined: argument of latitude, from the node.
                 let raan = f64::atan2(node.y, node.x);
-                let mut u = (node.dot(position) / (node_len * r)).clamp(-1.0, 1.0).acos();
-                if position.z < 0.0 {
-                    u = -u;
-                }
+                let u = angle_about(h, node, position);
                 (raan, 0.0, u)
             }
             (true, false) => {
                 // Equatorial, eccentric: longitude of periapsis, from +X.
-                let mut lon_peri = (e_vec.x / e).clamp(-1.0, 1.0).acos();
-                if e_vec.y < 0.0 {
-                    lon_peri = -lon_peri;
-                }
-                let mut nu = (e_vec.dot(position) / (e * r)).clamp(-1.0, 1.0).acos();
-                if position.dot(velocity) < 0.0 {
-                    nu = -nu;
-                }
+                let mut lon_peri = f64::atan2(e_vec.y, e_vec.x);
+                let mut nu = angle_about(h, e_vec, position);
                 // Retrograde equatorial runs the other way.
                 if h.z < 0.0 {
                     lon_peri = -lon_peri;
@@ -179,10 +172,7 @@ pub fn from_state(
             }
             (true, true) => {
                 // Circular equatorial: true longitude from +X.
-                let mut lon = (position.x / r).clamp(-1.0, 1.0).acos();
-                if position.y < 0.0 {
-                    lon = -lon;
-                }
+                let mut lon = f64::atan2(position.y, position.x);
                 if h.z < 0.0 {
                     lon = -lon;
                 }

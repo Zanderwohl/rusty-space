@@ -306,13 +306,33 @@ fn arc_about(
     let (primary_position, primary_velocity) = propagate::state_at(system, primary, time)?;
 
     let mu = system.gravitational_constant() * (system.mass(primary) + system.mass(traveler));
-    let elements = state::from_state(mu, position - primary_position, velocity - primary_velocity)?;
+    arc_from_state(
+        system.name(primary),
+        mu,
+        position - primary_position,
+        velocity - primary_velocity,
+        time,
+    )
+}
+
+/// The conic about `primary_id` that passes through `position` with `velocity` at `time`.
+///
+/// Position and velocity are relative to the primary, in meters and meters a second. `None`
+/// for a radial or parabolic state, which has no finite elements.
+pub fn arc_from_state(
+    primary_id: &str,
+    mu: f64,
+    position: glam::DVec3,
+    velocity: glam::DVec3,
+    time: Instant,
+) -> Option<KeplerMotive> {
+    let elements = state::from_state(mu, position, velocity)?;
     if !elements.semi_major_axis.is_finite() || !elements.eccentricity.is_finite() {
         return None;
     }
 
     Some(KeplerMotive {
-        primary_id: system.name(primary).to_string(),
+        primary_id: primary_id.to_string(),
         shape: KeplerShape::EccentricitySMA(EccentricitySMA {
             eccentricity: elements.eccentricity,
             semi_major_axis: elements.semi_major_axis,
@@ -324,7 +344,7 @@ fn arc_about(
             longitude_of_ascending_node: elements.longitude_of_ascending_node.to_degrees(),
             argument_of_periapsis: elements.argument_of_periapsis.to_degrees(),
         }),
-        // Anchored at the join rather than at J2000: the arc only exists from here.
+        // Anchored at `time` rather than at J2000: the arc only exists from here.
         epoch: KeplerEpoch::TrueAnomaly(TrueAnomalyAtEpoch {
             epoch: time,
             true_anomaly: elements.true_anomaly.to_degrees(),

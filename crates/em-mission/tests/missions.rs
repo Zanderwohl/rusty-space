@@ -1,0 +1,397 @@
+//! Whole missions, compiled against the bundled Sol-Earth-Luna test system.
+
+use em_foundations::time::{Instant, TimeDelta};
+use em_mission::plan;
+use em_mission::{
+    AuthorId, BurnFrame, CraftId, Event, EventId, EventKind, KeyframeKind, MissionLog, Motion,
+    Options, OrbitElements, Reason, TrackPath, compile,
+};
+use em_sim::crossing::BodyPath;
+use em_sim::presets::soi_test;
+use em_sim::propagate;
+use em_sim::system::System;
+use glam::DVec3;
+
+const LEO_RADIUS: f64 = 6.771e6;
+const AUTHOR: AuthorId = AuthorId::from_u128(1);
+const SHIP: CraftId = CraftId::from_u128(10);
+const PROBE: CraftId = CraftId::from_u128(11);
+
+fn system() -> System {
+    let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+    propagate::evaluate_at(&mut system, Instant::J2000);
+    system
+}
+
+fn earth_mu(system: &System) -> f64 {
+    system.gravitational_constant() * system.mass(system.by_name("Earth").unwrap())
+}
+
+fn seconds(s: f64) -> Instant {
+    Instant::J2000 + TimeDelta::from_seconds(s)
+}
+
+fn event(id: u128, craft: CraftId, time: Instant, kind: EventKind) -> Event {
+    Event { id: EventId::from_u128(id), author: AUTHOR, craft, time, kind }
+}
+
+fn deploy(id: u128, craft: CraftId, time: Instant, mass_kg: f64, radius: f64) -> Event {
+    event(id, craft, time, EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg,
+        primary: "Earth".into(),
+        orbit: OrbitElements::circular(radius, 0.0),
+    })
+}
+
+fn prograde(id: u128, craft: CraftId, time: Instant, delta_v: f64) -> Event {
+    event(id, craft, time, EventKind::Impulse {
+        delta_v: DVec3::X * delta_v,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+    })
+}
+
+fn log_of(events: impl IntoIterator<Item = Event>) -> MissionLog {
+    let mut log = MissionLog::new();
+    for event in events {
+        assert!(log.insert(event));
+    }
+    log
+}
+
+fn kinds(track: &em_mission::Track) -> Vec<KeyframeKind> {
+    track.keyframes.iter().map(|k| k.kind).collect()
+}
+
+#[test]
+fn ids_are_unique_and_sort_by_creation() {
+    let first = EventId::new();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let second = EventId::new();
+    assert!(first < second);
+    assert_ne!(CraftId::new(), CraftId::new());
+}
+
+#[test]
+fn a_deployed_craft_exists_from_its_event_onward() {
+    let system = system();
+    let log = log_of([deploy(1, SHIP, seconds(100.0), 1000.0, LEO_RADIUS)]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+
+    let track = &compiled.tracks[&SHIP];
+    assert!(track.local_state_at(seconds(99.0)).is_none());
+    for at in [100.0, 3_000.0, 5.0e6] {
+        let (position, velocity) = track.local_state_at(seconds(at)).unwrap();
+        assert!((position.length() - LEO_RADIUS).abs() < 1.0, "radius at {at}");
+        let circular = (earth_mu(&system) / LEO_RADIUS).sqrt();
+        assert!((velocity.length() - circular).abs() < 1e-3, "speed at {at}");
+    }
+    assert_eq!(kinds(track), [KeyframeKind::Deploy]);
+}
+
+#[test]
+fn a_prograde_impulse_raises_the_orbit_and_keeps_the_old_one_evaluable() {
+    let system = system();
+    let burn_time = seconds(2_000.0);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, burn_time, 500.0),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [KeyframeKind::Deploy, KeyframeKind::Impulse]);
+
+    let mu = earth_mu(&system);
+    let speed = (mu / LEO_RADIUS).sqrt() + 500.0;
+    let expected = 1.0 / (2.0 / LEO_RADIUS - speed * speed / mu);
+    let Motion::Coast { arc, .. } = &track.legs[1].motion else { panic!("a coast") };
+    assert!((arc.semi_major_axis() - expected).abs() < 1.0, "{}", arc.semi_major_axis());
+
+    // Position is continuous across the impulse.
+    let before = track.legs[0].local_state_at(burn_time).unwrap().0;
+    let after = track.legs[1].local_state_at(burn_time).unwrap().0;
+    assert!((before - after).length() < 1e-3, "gap {:?}", before - after);
+
+    // The first leg answers past its end: the path had the burn not happened.
+    assert_eq!(track.legs[0].end, Some(burn_time));
+    let would_be = track.legs[0].local_state_at(seconds(4_000.0)).unwrap().0;
+    assert!((would_be.length() - LEO_RADIUS).abs() < 1.0);
+    let actual = track.local_state_at(seconds(4_000.0)).unwrap().0;
+    assert!(actual.length() > LEO_RADIUS + 1.0e5);
+}
+
+#[test]
+fn logs_merge_to_the_same_tracks_in_either_order() {
+    let system = system();
+    let mine = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, seconds(1_000.0), 100.0),
+    ]);
+    let mut theirs = log_of([
+        deploy(3, PROBE, seconds(500.0), 50.0, 8.0e6),
+        prograde(4, PROBE, seconds(900.0), -20.0),
+    ]);
+    // They also retract one of my events before having seen it.
+    theirs.remove(EventId::from_u128(2));
+
+    let mut a = mine.clone();
+    a.merge(&theirs);
+    let mut b = theirs.clone();
+    b.merge(&mine);
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 3);
+    assert!(a.get(EventId::from_u128(2)).is_none());
+
+    let restored: MissionLog = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+    assert_eq!(restored, a);
+
+    let (from_a, from_b) =
+        (compile(&system, &a, &Options::default()), compile(&system, &b, &Options::default()));
+    for craft in [SHIP, PROBE] {
+        assert_eq!(from_a.tracks[&craft].keyframes, from_b.tracks[&craft].keyframes);
+        let at = seconds(9_000.0);
+        assert_eq!(from_a.tracks[&craft].local_state_at(at), from_b.tracks[&craft].local_state_at(at));
+    }
+}
+
+#[test]
+fn a_short_hard_burn_matches_the_rocket_equation() {
+    let system = system();
+    let start = seconds(1_000.0);
+    let (thrust, exhaust, duration, mass) = (1.0e6, 3_000.0, 10.0, 10_000.0);
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), mass, LEO_RADIUS),
+        event(2, SHIP, start, EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: thrust,
+            exhaust_velocity_m_s: exhaust,
+            duration: TimeDelta::from_seconds(duration),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [KeyframeKind::Deploy, KeyframeKind::BurnStart, KeyframeKind::BurnEnd]);
+
+    let end = start + TimeDelta::from_seconds(duration);
+    let mass_after = mass - thrust / exhaust * duration;
+    assert!((track.mass_at(end).unwrap() - mass_after).abs() < 1e-6);
+    assert!((track.mass_at(start + TimeDelta::from_seconds(5.0)).unwrap()
+        - (mass + mass_after) / 2.0).abs() < 1e-6);
+
+    let delta_v = exhaust * (mass / mass_after).ln();
+    let gained = track.legs[2].local_state_at(end).unwrap().1.length()
+        - track.legs[0].local_state_at(start).unwrap().1.length();
+    assert!((gained - delta_v).abs() < delta_v * 0.01, "gained {gained}, expected {delta_v}");
+
+    // Legs meet at both ends of the burn.
+    for (a, b, at) in [(0, 1, start), (1, 2, end)] {
+        let gap = track.legs[a].local_state_at(at).unwrap().0 - track.legs[b].local_state_at(at).unwrap().0;
+        assert!(gap.length() < 1e-3, "gap {gap:?} at {at:?}");
+    }
+    // Inside the burn the table interpolates: speed is between its ends.
+    let mid = track.local_state_at(start + TimeDelta::from_seconds(5.0)).unwrap().1.length();
+    let v0 = track.legs[0].local_state_at(start).unwrap().1.length();
+    assert!(mid > v0 + 0.3 * delta_v && mid < v0 + 0.7 * delta_v);
+}
+
+#[test]
+fn a_burn_cannot_use_more_mass_than_the_craft_has() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 100.0, LEO_RADIUS),
+        event(2, SHIP, seconds(10.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 1.0e6,
+            exhaust_velocity_m_s: 3_000.0,
+            duration: TimeDelta::from_seconds(10.0),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues[0].reason, Reason::BurnNotPossible);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy]);
+}
+
+fn separate(id: u128, time: Instant, delta_v: f64) -> Event {
+    event(id, SHIP, time, EventKind::Separate {
+        child: PROBE,
+        name: "Probe".into(),
+        mass_kg: 500.0,
+        delta_v: DVec3::X * delta_v,
+        frame: BurnFrame::Orbital,
+    })
+}
+
+#[test]
+fn separation_conserves_momentum_and_docking_rejoins() {
+    let system = system();
+    let (split, join) = (seconds(1_000.0), seconds(1_060.0));
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
+        separate(2, split, 1.0),
+        event(3, PROBE, join, EventKind::Dock { target: SHIP }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let (ship, probe) = (&compiled.tracks[&SHIP], &compiled.tracks[&PROBE]);
+
+    assert!(!probe.exists_at(seconds(999.0)));
+    let before = ship.legs[0].local_state_at(split).unwrap().1;
+    let ship_after = ship.legs[1].local_state_at(split).unwrap().1;
+    let probe_after = probe.legs[0].local_state_at(split).unwrap().1;
+    assert!(((probe_after - ship_after).length() - 1.0).abs() < 1e-9);
+    let momentum = 1_500.0 * ship_after + 500.0 * probe_after - 2_000.0 * before;
+    assert!(momentum.length() < 1e-3, "{momentum:?}");
+    assert_eq!(ship.mass_at(seconds(1_030.0)), Some(1_500.0));
+
+    assert_eq!(kinds(probe), [KeyframeKind::Separated, KeyframeKind::Dock]);
+    assert_eq!(probe.end, Some(join));
+    assert!(!probe.exists_at(seconds(1_061.0)));
+    assert_eq!(kinds(ship), [KeyframeKind::Deploy, KeyframeKind::Separate, KeyframeKind::Docked]);
+    assert_eq!(ship.mass_at(seconds(1_061.0)), Some(2_000.0));
+}
+
+#[test]
+fn docking_out_of_range_is_reported_and_both_craft_carry_on() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
+        separate(2, seconds(1_000.0), 20.0),
+        event(3, PROBE, seconds(4_000.0), EventKind::Dock { target: SHIP }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues.len(), 1);
+    assert!(matches!(compiled.issues[0].reason, Reason::DockOutOfRange { .. }));
+    assert!(compiled.tracks[&PROBE].exists_at(seconds(5_000.0)));
+    assert_eq!(compiled.tracks[&SHIP].mass_at(seconds(5_000.0)), Some(1_500.0));
+}
+
+#[test]
+fn an_event_inserted_earlier_breaks_the_ones_that_depended_on_it() {
+    let system = system();
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, seconds(2_000.0), 50.0),
+    ]);
+    assert!(compile(&system, &log, &Options::default()).issues.is_empty());
+
+    log.insert(event(3, SHIP, seconds(1_000.0), EventKind::End));
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues.len(), 1);
+    assert_eq!(compiled.issues[0].event, EventId::from_u128(2));
+    assert_eq!(compiled.issues[0].reason, Reason::CraftMissing);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy, KeyframeKind::End]);
+}
+
+#[test]
+fn an_orbit_through_the_surface_ends_in_an_impact() {
+    let system = system();
+    let earth = system.by_name("Earth").unwrap();
+    let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+        name: "Lawn dart".into(),
+        mass_kg: 100.0,
+        primary: "Earth".into(),
+        orbit: OrbitElements {
+            semi_major_axis: 5.0e6,
+            eccentricity: 0.5,
+            true_anomaly_deg: 180.0,
+            ..OrbitElements::circular(0.0, 0.0)
+        },
+    })]);
+    let compiled = compile(&system, &log, &Options::default());
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [KeyframeKind::Deploy, KeyframeKind::Impact(system.id(earth))]);
+    let end = track.end.expect("the craft is gone");
+    let height = track.local_state_at(end).unwrap().0.length() - system.radius(earth);
+    assert!(height.abs() < 100.0, "ended {height} m from the surface");
+}
+
+#[test]
+fn a_planned_transfer_reaches_lunas_sphere() {
+    let system = system();
+    let luna = system.by_name("Luna").unwrap();
+    let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS)]);
+    let parked = compile(&system, &log, &Options::default());
+    let track = &parked.tracks[&SHIP];
+    let target = BodyPath::new(&system, luna);
+
+    let depart = seconds(1_500.0);
+    let arrive = depart + TimeDelta::from_days(3.0);
+    let transfer = plan::transfer(&system, track, depart, &target, arrive).expect("a transfer exists");
+    assert!(transfer.departure_delta_v.length() < 20_000.0);
+
+    let best = plan::cheapest(
+        &system, track, &target,
+        (seconds(0.0), seconds(5_400.0)),
+        (TimeDelta::from_days(2.0), TimeDelta::from_days(5.0)),
+        12,
+    ).expect("the grid has a transfer");
+    assert!(best.departure_delta_v.length() < 4_500.0,
+        "best departure costs {} m/s", best.departure_delta_v.length());
+
+    log.insert(event(2, SHIP, best.depart, best.departure_impulse()));
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    let entry = track.keyframes.iter()
+        .find(|k| k.kind == KeyframeKind::SoiEnter(system.id(luna)))
+        .unwrap_or_else(|| panic!("never entered Luna's sphere: {:?}", kinds(track)));
+    assert!(entry.time > best.depart && entry.time < best.arrive);
+    // Aimed at Luna's center, so the flight ends on its surface. Luna's own pull, which the
+    // plan leaves out, brings it in a few hours early.
+    assert_eq!(track.keyframes.last().unwrap().kind, KeyframeKind::Impact(system.id(luna)));
+    assert!((track.end.unwrap() - best.arrive).to_seconds().abs() < 6.0 * 3_600.0);
+}
+
+#[test]
+fn a_planned_rendezvous_docks() {
+    let system = system();
+    let station = PROBE;
+    let mut log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        event(2, station, seconds(0.0), EventKind::Deploy {
+            name: "Station".into(),
+            mass_kg: 50_000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements { true_anomaly_deg: 11.0, ..OrbitElements::circular(7.2e6, 3.0) },
+        }),
+    ]);
+    let parked = compile(&system, &log, &Options::default());
+    let target = TrackPath { system: &system, track: &parked.tracks[&station] };
+    let depart = seconds(600.0);
+    let arrive = depart + TimeDelta::from_seconds(2_400.0);
+    let transfer = plan::transfer(&system, &parked.tracks[&SHIP], depart, &target, arrive).unwrap();
+    assert!(transfer.total_delta_v() < 1_000.0, "{} m/s", transfer.total_delta_v());
+
+    log.insert(event(3, SHIP, depart, transfer.departure_impulse()));
+    log.insert(event(4, SHIP, arrive, transfer.arrival_impulse()));
+    log.insert(event(5, SHIP, arrive + TimeDelta::from_seconds(1.0), EventKind::Dock { target: station }));
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    assert_eq!(compiled.tracks[&SHIP].keyframes.last().unwrap().kind, KeyframeKind::Dock);
+    assert_eq!(compiled.tracks[&station].mass_at(arrive + TimeDelta::from_seconds(2.0)), Some(51_000.0));
+}
+
+#[test]
+fn an_event_inside_a_burn_is_refused() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 10_000.0, LEO_RADIUS),
+        event(2, SHIP, seconds(100.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 1.0e4,
+            exhaust_velocity_m_s: 3_000.0,
+            duration: TimeDelta::from_seconds(60.0),
+        }),
+        prograde(3, SHIP, seconds(130.0), 5.0),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues.len(), 1);
+    assert_eq!(compiled.issues[0].reason, Reason::NotCoasting);
+}

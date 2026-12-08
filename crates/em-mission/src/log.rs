@@ -1,0 +1,73 @@
+//! The set of events, and how two copies of it combine.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::Event;
+use crate::id::{CraftId, EventId};
+
+/// Every event anyone has added, and the ids of those since removed.
+///
+/// Both halves only grow, so [`merge`](Self::merge) is a union and gives the same log
+/// whatever order copies arrive in. A removed id stays removed: to change an event, remove
+/// it and insert a replacement under a new id.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MissionLog {
+    events: BTreeMap<EventId, Event>,
+    removed: BTreeSet<EventId>,
+}
+
+impl MissionLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add an event. `false` if its id is already present or was removed.
+    pub fn insert(&mut self, event: Event) -> bool {
+        if self.removed.contains(&event.id) || self.events.contains_key(&event.id) {
+            return false;
+        }
+        self.events.insert(event.id, event);
+        true
+    }
+
+    /// Remove an event for good. Recorded even if the event has not arrived yet.
+    pub fn remove(&mut self, id: EventId) -> bool {
+        self.removed.insert(id);
+        self.events.remove(&id).is_some()
+    }
+
+    pub fn merge(&mut self, other: &MissionLog) {
+        self.removed.extend(other.removed.iter().copied());
+        for event in other.events.values() {
+            self.insert(event.clone());
+        }
+        let removed = &self.removed;
+        self.events.retain(|id, _| !removed.contains(id));
+    }
+
+    pub fn get(&self, id: EventId) -> Option<&Event> {
+        self.events.get(&id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Events in the order they apply: by simulation time, then by id so every copy of the
+    /// log breaks ties the same way.
+    pub fn in_order(&self) -> Vec<&Event> {
+        let mut events: Vec<&Event> = self.events.values().collect();
+        events.sort_by(|a, b| a.time.cmp(&b.time).then(a.id.cmp(&b.id)));
+        events
+    }
+
+    pub fn for_craft(&self, craft: CraftId) -> impl Iterator<Item = &Event> {
+        self.in_order().into_iter().filter(move |event| event.craft == craft)
+    }
+}

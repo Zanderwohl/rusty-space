@@ -1,0 +1,19 @@
+[package]
+name = "em-mission"
+version = "0.1.0"
+edition = "2024"
+description = "Missions as a log of timed events, compiled into craft trajectories. No engine."
+license = "MIT"
+authors = ["Alexander Lowry <zander@zanderlowry.com>"]
+
+[dependencies]
+em-foundations = { path = "../em-foundations" }
+em-sim = { path = "../em-sim" }
+glam = { version = "0.32", features = ["serde"] }
+serde = { version = "1.0.215", features = ["derive"] }
+# v7: 48 bits of Unix milliseconds, then random bits. Ids sort by creation time and need no
+# central authority.
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[dev-dependencies]
+serde_json = "1"

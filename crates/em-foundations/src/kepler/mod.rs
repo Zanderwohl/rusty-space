@@ -1,6 +1,7 @@
 //! Keplerian orbital mechanics. **Every angle is in radians**, without exception.
 
 pub mod anomaly;
+pub mod lambert;
 pub mod state;
 
 /// Mean anomaly, in **radians**.

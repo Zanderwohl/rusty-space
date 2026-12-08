@@ -1,0 +1,158 @@
+//! A finite burn, integrated once and stored as samples.
+//!
+//! Thrust has no closed-form orbit, so the burn is integrated when the log is compiled and
+//! kept as a table. Interpolating the table answers for any instant inside the burn, which
+//! is what lets a burn sit on a timeline that is scrubbed in both directions.
+
+use em_foundations::time::{Instant, TimeDelta};
+use glam::{DMat3, DVec3};
+
+use crate::event::BurnFrame;
+
+/// Samples are at most this far apart, until the table would exceed [`MAX_STEPS`].
+const TARGET_STEP_SECONDS: f64 = 1.0;
+const MIN_STEPS: usize = 8;
+const MAX_STEPS: usize = 20_000;
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    position: DVec3,
+    velocity: DVec3,
+    mass_kg: f64,
+}
+
+/// State through a burn, relative to its primary, at a fixed step from `start`.
+#[derive(Clone, Debug)]
+pub struct BurnTable {
+    start: Instant,
+    step_seconds: f64,
+    samples: Vec<Sample>,
+}
+
+pub(crate) struct BurnInput {
+    pub start: Instant,
+    pub duration: TimeDelta,
+    /// Relative to the primary.
+    pub position: DVec3,
+    pub velocity: DVec3,
+    pub mass_kg: f64,
+    /// Of the primary, m^3/s^2.
+    pub mu: f64,
+    pub direction: DVec3,
+    pub frame: BurnFrame,
+    pub thrust_n: f64,
+    pub exhaust_velocity_m_s: f64,
+}
+
+/// Columns: prograde, orbit normal, radially outward.
+pub(crate) fn orbital_basis(position: DVec3, velocity: DVec3) -> Option<DMat3> {
+    let prograde = velocity.try_normalize()?;
+    let normal = position.cross(velocity).try_normalize()?;
+    Some(DMat3::from_cols(prograde, normal, prograde.cross(normal)))
+}
+
+/// `vector` given in `frame`, expressed in simulation axes.
+pub(crate) fn to_inertial(
+    frame: BurnFrame,
+    vector: DVec3,
+    position: DVec3,
+    velocity: DVec3,
+) -> Option<DVec3> {
+    match frame {
+        BurnFrame::Inertial => Some(vector),
+        BurnFrame::Orbital => Some(orbital_basis(position, velocity)? * vector),
+    }
+}
+
+impl BurnTable {
+    /// `None` when the burn would use more mass than the craft has, or its inputs are not
+    /// usable numbers.
+    pub(crate) fn integrate(input: &BurnInput) -> Option<Self> {
+        let duration = input.duration.to_seconds();
+        let mass_flow = input.thrust_n / input.exhaust_velocity_m_s;
+        let usable = duration > 0.0
+            && duration.is_finite()
+            && input.thrust_n > 0.0
+            && input.exhaust_velocity_m_s > 0.0
+            && input.mass_kg > mass_flow * duration;
+        if !usable {
+            return None;
+        }
+        let direction = input.direction.try_normalize()?;
+
+        let steps = ((duration / TARGET_STEP_SECONDS).ceil() as usize).clamp(MIN_STEPS, MAX_STEPS);
+        let h = duration / steps as f64;
+
+        let derivative = |s: &Sample| -> Option<(DVec3, DVec3)> {
+            let r = s.position.length();
+            let thrust = to_inertial(input.frame, direction, s.position, s.velocity)?;
+            let acceleration =
+                -input.mu * s.position / (r * r * r) + thrust * (input.thrust_n / s.mass_kg);
+            Some((s.velocity, acceleration))
+        };
+        let offset = |s: &Sample, d: (DVec3, DVec3), dt: f64| Sample {
+            position: s.position + d.0 * dt,
+            velocity: s.velocity + d.1 * dt,
+            mass_kg: s.mass_kg - mass_flow * dt,
+        };
+
+        let mut state =
+            Sample { position: input.position, velocity: input.velocity, mass_kg: input.mass_kg };
+        let mut samples = Vec::with_capacity(steps + 1);
+        samples.push(state);
+        for _ in 0..steps {
+            // Classical fourth-order Runge-Kutta.
+            let k1 = derivative(&state)?;
+            let k2 = derivative(&offset(&state, k1, h / 2.0))?;
+            let k3 = derivative(&offset(&state, k2, h / 2.0))?;
+            let k4 = derivative(&offset(&state, k3, h))?;
+            let slope = (
+                (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0) / 6.0,
+                (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1) / 6.0,
+            );
+            state = offset(&state, slope, h);
+            if !state.position.is_finite() || !state.velocity.is_finite() {
+                return None;
+            }
+            samples.push(state);
+        }
+        Some(Self { start: input.start, step_seconds: h, samples })
+    }
+
+    pub fn start(&self) -> Instant {
+        self.start
+    }
+
+    pub fn end(&self) -> Instant {
+        self.start + TimeDelta::from_seconds(self.step_seconds * (self.samples.len() - 1) as f64)
+    }
+
+    /// Position and velocity relative to the primary. Clamped to the burn's ends.
+    pub fn state_at(&self, time: Instant) -> (DVec3, DVec3) {
+        let (a, b, u) = self.bracket(time);
+        let h = self.step_seconds;
+        // Cubic Hermite on position; the velocity is its derivative, so the two agree.
+        let (u2, u3) = (u * u, u * u * u);
+        let position = (2.0 * u3 - 3.0 * u2 + 1.0) * a.position
+            + (u3 - 2.0 * u2 + u) * h * a.velocity
+            + (-2.0 * u3 + 3.0 * u2) * b.position
+            + (u3 - u2) * h * b.velocity;
+        let velocity = (6.0 * u2 - 6.0 * u) / h * a.position
+            + (3.0 * u2 - 4.0 * u + 1.0) * a.velocity
+            + (-6.0 * u2 + 6.0 * u) / h * b.position
+            + (3.0 * u2 - 2.0 * u) * b.velocity;
+        (position, velocity)
+    }
+
+    pub fn mass_at(&self, time: Instant) -> f64 {
+        let (a, b, u) = self.bracket(time);
+        a.mass_kg + (b.mass_kg - a.mass_kg) * u
+    }
+
+    fn bracket(&self, time: Instant) -> (&Sample, &Sample, f64) {
+        let last = self.samples.len() - 1;
+        let x = ((time - self.start).to_seconds() / self.step_seconds).clamp(0.0, last as f64);
+        let i = (x.floor() as usize).min(last - 1);
+        (&self.samples[i], &self.samples[i + 1], x - i as f64)
+    }
+}
