@@ -156,7 +156,7 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
             row(ui, "Inclination", format!("{:.2}°", orbit.inclination_deg));
         }
         EventKind::Impulse { delta_v, frame, .. } => {
-            row(ui, "Δv", format!("{:.1} m/s", delta_v.length()));
+            row(ui, "ΔV", format!("{:.1} m/s", delta_v.length()));
             row(ui, "Components", vector(*delta_v, *frame));
         }
         EventKind::Burn { direction, frame, thrust_n, exhaust_velocity_m_s, duration } => {
@@ -168,7 +168,7 @@ fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::S
         EventKind::Separate { name, mass_kg, delta_v, frame, .. } => {
             row(ui, "Releases", name.clone());
             row(ui, "Mass", format!("{mass_kg:.0} kg"));
-            row(ui, "Δv", vector(*delta_v, *frame));
+            row(ui, "ΔV", vector(*delta_v, *frame));
         }
         EventKind::Dock { target } => row(ui, "With", craft_name(missions, *target)),
         EventKind::End => {}

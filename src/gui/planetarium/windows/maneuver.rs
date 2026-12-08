@@ -9,22 +9,23 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{BurnFrame, CraftId, Event, EventId, EventKind, Motion, Track, install, plan};
-use em_sim::crossing::BodyPath;
-use em_sim::flight::maneuver::{self, Apsis};
 use em_sim::system::System;
-use em_sim::{burn, influence, propagate};
+use em_sim::{burn, influence};
 
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::planetarium::input::egui_wants_keyboard;
 use crate::gui::planetarium::{FocusedBodyState, MissionClockSettings, format_sim_time_for_mode};
 use crate::missions::Missions;
-use crate::presentation::drawn_position;
+use crate::presentation::{ClosestApproach, drawn_position};
 use crate::presentation::render_space::ToRender;
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
 mod candidates;
+mod planner;
+
+use planner::{Operation, Place, PlanePlace};
 
 const HANDLE_REACH_PX: f32 = 62.0;
 const HANDLE_RADIUS_PX: f32 = 8.0;
@@ -46,80 +47,6 @@ const AXIS_COLORS: [egui::Color32; 3] = [
 ];
 const AXIS_NAMES: [&str; 3] = ["Prograde", "Normal", "Radial"];
 const NODE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operation {
-    Circularize,
-    ChangeApoapsis,
-    ChangePeriapsis,
-    ChangePlane,
-    Transfer,
-    MatchVelocity,
-    MatchPlane,
-}
-
-impl Operation {
-    const ALL: [Self; 7] = [
-        Self::Circularize,
-        Self::ChangeApoapsis,
-        Self::ChangePeriapsis,
-        Self::ChangePlane,
-        Self::Transfer,
-        Self::MatchVelocity,
-        Self::MatchPlane,
-    ];
-
-    fn has_target(self) -> bool {
-        matches!(self, Self::Transfer | Self::MatchVelocity | Self::MatchPlane)
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Circularize => "Circularize",
-            Self::ChangeApoapsis => "Change apoapsis",
-            Self::ChangePeriapsis => "Change periapsis",
-            Self::Transfer => "Transfer to",
-            Self::MatchVelocity => "Match velocity with",
-            Self::ChangePlane => "Change plane",
-            Self::MatchPlane => "Match plane with",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
-    Periapsis,
-    Apoapsis,
-    Clock,
-}
-
-impl Place {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Periapsis => "At periapsis",
-            Self::Apoapsis => "At apoapsis",
-            Self::Clock => "At time",
-        }
-    }
-}
-
-/// Where a plane change burns. The nodes are the crossings of the primary's equator.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlanePlace {
-    AscendingNode,
-    DescendingNode,
-    Clock,
-}
-
-impl PlanePlace {
-    fn label(self) -> &'static str {
-        match self {
-            Self::AscendingNode => "At ascending node",
-            Self::DescendingNode => "At descending node",
-            Self::Clock => "At time",
-        }
-    }
-}
 
 #[derive(Resource)]
 pub struct ManeuverPanel {
@@ -144,9 +71,8 @@ pub struct ManeuverPanel {
     candidate_sort: candidates::Sort,
     /// The next body selected becomes the target, and the craft stays selected.
     picking: bool,
-    no_solution: bool,
-    /// The craft and draft `no_solution` was about.
-    shown: Option<(CraftId, Option<EventId>)>,
+    /// When an "At time" operation burns. Unset, it burns at the clock.
+    at_time: Option<Instant>,
 }
 
 impl Default for ManeuverPanel {
@@ -165,8 +91,7 @@ impl Default for ManeuverPanel {
             candidates_for: None,
             candidate_sort: candidates::Sort::default(),
             picking: false,
-            no_solution: false,
-            shown: None,
+            at_time: None,
         }
     }
 }
@@ -393,8 +318,8 @@ fn transfer_targets(
         .collect()
 }
 
-/// What the focused craft is aimed at: the transfer target while the Transfer operation is
-/// chosen, and every craft one of its events docks with.
+/// What the focused craft is aimed at: the panel's target while an operation with a target
+/// is chosen, and every craft one of its events docks with.
 pub fn sync_targets(
     panel: Res<ManeuverPanel>,
     missions: Res<Missions>,
@@ -453,7 +378,6 @@ pub fn pick_target_by_selecting(
             (Some(track), Some(picked)) => {
                 if transfer_targets_from(&system.0, track, sim_time.time).contains(&picked) {
                     panel.target = Some(picked);
-                    panel.no_solution = false;
                     panel.picking = false;
                 }
                 focused.current_body_id = last.clone();
@@ -463,21 +387,6 @@ pub fn pick_target_by_selecting(
         }
     }
     *last = focused.current_body_id.clone();
-}
-
-/// The target of an operation that has one: its name, and a way to pick it by selecting
-/// it. There is no list, since a system may hold hundreds of craft.
-fn target_picker(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, targets: &[String]) {
-    if panel.target.as_ref().is_some_and(|target| !targets.contains(target)) {
-        panel.target = None;
-    }
-    ui.horizontal(|ui| {
-        match panel.target.as_deref().map(|id| system.by_name(id).map_or(id, |body| system.info(body).display_name())) {
-            Some(name) => ui.strong(name),
-            None => ui.weak("No target"),
-        };
-        ui.toggle_value(&mut panel.picking, "Pick in view");
-    });
 }
 
 /// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
@@ -490,88 +399,6 @@ fn transfer_targets_from(system: &System, track: &Track, now: Instant) -> Vec<St
         .unwrap_or_default()
 }
 
-/// The node an operation asks for, as an event. `None` when it has no solution.
-fn plan_node(
-    panel: &ManeuverPanel,
-    missions: &Missions,
-    system: &System,
-    track: &Track,
-    now: Instant,
-) -> Option<Event> {
-    let from = track.start().map_or(now, |start| now.max(start));
-    track.leg_at(from)?;
-    let orbital = |time: Instant, delta_v: DVec3| {
-        new_impulse(missions, track.craft, time, delta_v, BurnFrame::Orbital)
-    };
-    // The burn point stays an apsis, so the target has to be on the far side of it.
-    let opposite = |burn_at: Apsis| {
-        let time = maneuver::next_apsis(track, from, burn_at)?;
-        let at = track.leg_at(time)?;
-        let here = at.local_state_at(time)?.0.length();
-        let target = system.radius(system.index_of(at.primary)?) + panel.altitude_km * 1_000.0;
-        let reachable = match burn_at {
-            Apsis::Periapsis => target >= here,
-            Apsis::Apoapsis => target > 0.0 && target <= here,
-        };
-        reachable.then(|| maneuver::set_opposite_apsis(track, time, target)).flatten().map(|dv| orbital(time, dv))
-    };
-    match panel.operation {
-        Operation::Circularize => {
-            let time = match panel.place {
-                Place::Periapsis => maneuver::next_apsis(track, from, Apsis::Periapsis)?,
-                Place::Apoapsis => maneuver::next_apsis(track, from, Apsis::Apoapsis)?,
-                Place::Clock => from,
-            };
-            Some(orbital(time, maneuver::circularize(track, time)?))
-        }
-        Operation::ChangeApoapsis => opposite(Apsis::Periapsis),
-        Operation::ChangePeriapsis => opposite(Apsis::Apoapsis),
-        Operation::ChangePlane => {
-            let time = plane_change_time(panel, system, track, from)?;
-            let surface = system.radius(system.index_of(track.leg_at(time)?.primary)?);
-            let opposite = panel.opposite_altitude_km.0.then(|| surface + panel.opposite_altitude_km.1 * 1_000.0);
-            let delta_v = maneuver::change_plane(track, time, panel.plane_angle_deg.to_radians(), opposite)?;
-            Some(orbital(time, delta_v))
-        }
-        Operation::MatchPlane => {
-            let target = system.by_name(panel.target.as_deref()?)?;
-            // The cheaper of the next crossing each way: the slower one, further out.
-            [true, false]
-                .into_iter()
-                .filter_map(|ascending| {
-                    let (position, velocity) = propagate::local_state_at(system, target, from)?;
-                    let normal = position.cross(velocity).try_normalize()?;
-                    let (time, _) = maneuver::next_plane_crossing(track, from, normal, Some(ascending))?;
-                    Some((time, maneuver::match_plane(track, time, normal)?))
-                })
-                .min_by(|a, b| a.1.length().total_cmp(&b.1.length()))
-                .map(|(time, delta_v)| orbital(time, delta_v))
-        }
-        // Made from a candidate instead.
-        Operation::Transfer => None,
-        Operation::MatchVelocity => {
-            let target = system.by_name(panel.target.as_deref()?)?;
-            let approach = plan::closest_approach(system, track, &BodyPath::new(system, target), now)?;
-            let coasting = can_add_node(track, approach.time);
-            coasting.then(|| {
-                new_impulse(missions, track.craft, approach.time, approach.relative_velocity, BurnFrame::Inertial)
-            })
-        }
-    }
-}
-
-/// When the Change plane operation burns, at or after `from`.
-fn plane_change_time(panel: &ManeuverPanel, system: &System, track: &Track, from: Instant) -> Option<Instant> {
-    let ascending = match panel.plane_place {
-        PlanePlace::Clock => return Some(from),
-        PlanePlace::AscendingNode => true,
-        PlanePlace::DescendingNode => false,
-    };
-    let primary = system.index_of(track.leg_at(from)?.primary)?;
-    let pole = em_mission::Plane::Equator.to_ecliptic(system, primary) * DVec3::Z;
-    maneuver::next_plane_crossing(track, from, pole, Some(ascending)).map(|(time, _)| time)
-}
-
 /// What the window asks for. Applied after it is drawn, so drawing can borrow the track.
 enum Action {
     Select(EventId),
@@ -580,7 +407,7 @@ enum Action {
     Time(Instant),
     Done,
     Delete,
-    Plan,
+    Plan(planner::Planned),
     Candidate(plan::Candidate),
 }
 
@@ -594,6 +421,7 @@ pub fn maneuver_window(
     sim_time: Res<SimTime>,
     focused: Res<FocusedBodyState>,
     clock: Res<MissionClockSettings>,
+    approach: Res<ClosestApproach>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     // A deploy being edited has the Craft window.
@@ -603,11 +431,6 @@ pub fn maneuver_window(
         return;
     };
     let now = sim_time.time;
-    let shown = Some((craft, missions.draft().map(|draft| draft.id)));
-    if panel.shown != shown {
-        panel.shown = shown;
-        panel.no_solution = false;
-    }
 
     let mut actions = Vec::new();
     {
@@ -640,14 +463,9 @@ pub fn maneuver_window(
             }
 
             ui.separator();
-            planner(ui, &mut panel, &missions, &system.0, track, now, &mut actions);
-            // A transfer is made by choosing one of its candidates.
-            if panel.operation != Operation::Transfer && ui.button("Create node").clicked() {
-                actions.push(Action::Plan);
-            }
-            if panel.no_solution {
-                ui.colored_label(REFUSED_COLOR, "No solution");
-            }
+            let approach = approach.0.filter(|found| found.0 == craft).map(|found| found.1);
+            let view = planner::View { missions, system: &system.0, track, now, approach, clock: clock.mode };
+            planner::planner(ui, &mut panel, &view, &mut actions);
         });
     }
 
@@ -680,15 +498,9 @@ pub fn maneuver_window(
                 };
                 missions.draft_new(event);
             }
-            Action::Plan => {
-                let planned = missions
-                    .tracks()
-                    .get(&craft)
-                    .and_then(|track| plan_node(&panel, &missions, &system.0, track, now));
-                panel.no_solution = planned.is_none();
-                if let Some(event) = planned {
-                    missions.draft_new(event);
-                }
+            Action::Plan(planned) => {
+                let event = new_impulse(&missions, craft, planned.time, planned.delta_v, planned.frame);
+                missions.draft_new(event);
             }
         }
     }
@@ -745,99 +557,6 @@ fn node_editor(
             actions.push(Action::Delete);
         }
     });
-}
-
-fn planner(
-    ui: &mut egui::Ui,
-    panel: &mut ManeuverPanel,
-    missions: &Missions,
-    system: &System,
-    track: &Track,
-    now: Instant,
-    actions: &mut Vec<Action>,
-) {
-    let before = (panel.operation, panel.place, panel.altitude_km, panel.target.clone(), panel.plane_place, panel.plane_angle_deg, panel.opposite_altitude_km);
-    egui::ComboBox::from_id_salt("maneuver_operation")
-        .selected_text(panel.operation.label())
-        .show_ui(ui, |ui| {
-            for operation in Operation::ALL {
-                ui.selectable_value(&mut panel.operation, operation, operation.label());
-            }
-        });
-
-    match panel.operation {
-        Operation::Circularize => {
-            egui::ComboBox::from_id_salt("maneuver_place")
-                .selected_text(panel.place.label())
-                .show_ui(ui, |ui| {
-                    for place in [Place::Periapsis, Place::Apoapsis, Place::Clock] {
-                        ui.selectable_value(&mut panel.place, place, place.label());
-                    }
-                });
-        }
-        Operation::ChangeApoapsis | Operation::ChangePeriapsis => {
-            let from = track.start().map_or(now, |start| now.max(start));
-            let radius_km = track
-                .leg_at(from)
-                .and_then(|leg| system.index_of(leg.primary))
-                .map_or(0.0, |primary| system.radius(primary) / 1_000.0);
-            ui.horizontal(|ui| {
-                ui.label("Altitude");
-                ui.add(
-                    egui::DragValue::new(&mut panel.altitude_km)
-                        .speed(10.0)
-                        // Down to just above the primary's center.
-                        .range(1.0 - radius_km..=f64::MAX)
-                        .suffix(" km"),
-                );
-            });
-        }
-        Operation::ChangePlane => {
-            egui::ComboBox::from_id_salt("maneuver_plane_place")
-                .selected_text(panel.plane_place.label())
-                .show_ui(ui, |ui| {
-                    for place in [PlanePlace::AscendingNode, PlanePlace::DescendingNode, PlanePlace::Clock] {
-                        ui.selectable_value(&mut panel.plane_place, place, place.label());
-                    }
-                });
-            ui.horizontal(|ui| {
-                ui.label("Angle");
-                ui.add(egui::DragValue::new(&mut panel.plane_angle_deg).speed(0.1).range(-180.0..=180.0).suffix("°"));
-            });
-            // Unset, the field shows the far side's altitude as it is at the burn.
-            let from = track.start().map_or(now, |start| now.max(start));
-            let time = plane_change_time(panel, system, track, from);
-            let current_km = time.and_then(|time| {
-                let surface = system.radius(system.index_of(track.leg_at(time)?.primary)?);
-                Some((maneuver::opposite_radius(track, time)? - surface) / 1_000.0)
-            });
-            if let (false, Some(current_km)) = (panel.opposite_altitude_km.0, current_km) {
-                panel.opposite_altitude_km.1 = current_km;
-            }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut panel.opposite_altitude_km.0, "Opposite altitude");
-                ui.add_enabled(
-                    panel.opposite_altitude_km.0,
-                    egui::DragValue::new(&mut panel.opposite_altitude_km.1).speed(10.0).suffix(" km"),
-                );
-            });
-        }
-        Operation::MatchPlane => {
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
-        }
-        Operation::Transfer => {
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
-            let real = ui.input(|input| input.time);
-            panel.find_candidates(missions, system, track, now, real);
-            candidates::candidate_list(ui, panel, now, actions);
-        }
-        Operation::MatchVelocity => {
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, now));
-        }
-    }
-    if before != (panel.operation, panel.place, panel.altitude_km, panel.target.clone(), panel.plane_place, panel.plane_angle_deg, panel.opposite_altitude_km) {
-        panel.no_solution = false;
-    }
 }
 
 #[cfg(test)]
@@ -968,10 +687,10 @@ mod tests {
             target: Some(install::body_name(station)),
             ..Default::default()
         };
-        let node = plan_node(&panel, &missions, &system, &missions.tracks()[&ship], Instant::J2000)
+        let node = planner::plan(&panel, &system, &missions.tracks()[&ship], Instant::J2000, None)
             .expect("the planes cross");
         let after = node.time + TimeDelta::from_seconds(60.0);
-        missions.draft_new(node);
+        missions.draft_new(new_impulse(&missions, ship, node.time, node.delta_v, node.frame));
         missions.commit_draft();
         recompile(&mut system, &mut missions);
         let off = normal(&missions, ship, after).angle_between(normal(&missions, station, after));

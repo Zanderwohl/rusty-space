@@ -65,6 +65,63 @@ pub fn set_opposite_apsis(path: &Path, at: Instant, radius_m: f64) -> Option<DVe
     orbital(position, velocity, along_track(position, velocity)? * speed)
 }
 
+/// The impulse at `at`, along the direction of motion, that puts `apsis` at `radius_m` from
+/// the primary's center. It works anywhere on the orbit, within limits: an apoapsis cannot
+/// be below the craft, and a periapsis has to be below `r cos(gamma)`, with `gamma` the
+/// flight path angle, because a burn along the velocity leaves that angle as it is.
+pub fn set_apsis(path: &Path, at: Instant, apsis: Apsis, radius_m: f64) -> Option<DVec3> {
+    let (position, velocity, mu) = coast_state(path, at)?;
+    let here = position.length();
+    let level = position.cross(velocity).length() / velocity.length();
+    if !(radius_m > 0.0 && radius_m.is_finite()) {
+        return None;
+    }
+    // At an apsis `level` equals `here`, and asking for the radius the craft is at then
+    // means a circle. The general expression below is 0 / 0 there.
+    let at_apsis = (here - level) <= 1e-12 * here;
+    if at_apsis && (radius_m - here).abs() <= 1e-12 * here {
+        return orbital(position, velocity, velocity.normalize() * (mu / here).sqrt());
+    }
+    let reachable = match apsis {
+        Apsis::Apoapsis => radius_m >= here,
+        Apsis::Periapsis => radius_m < level || (at_apsis && radius_m <= here),
+    };
+    // Energy and angular momentum at the apsis and at the craft, solved for the speed here.
+    let speed_squared = 2.0 * mu * (1.0 / here - 1.0 / radius_m) / (1.0 - (level / radius_m).powi(2));
+    (reachable && speed_squared > 0.0 && speed_squared.is_finite())
+        .then(|| orbital(position, velocity, velocity.normalize() * speed_squared.sqrt()))
+        .flatten()
+}
+
+/// The orbit a craft is on after an impulse: both apsides from the primary's center, and
+/// the unit normal of the plane. `apoapsis_m` is `None` for an orbit that escapes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub periapsis_m: f64,
+    pub apoapsis_m: Option<f64>,
+    pub normal: DVec3,
+}
+
+/// The orbit `path` would be on after an impulse of `delta_v` at `at`.
+pub fn shape_after(path: &Path, at: Instant, delta_v: DVec3, frame: burn::BurnFrame) -> Option<Shape> {
+    let (position, before, mu) = coast_state(path, at)?;
+    let velocity = before
+        + match frame {
+            burn::BurnFrame::Orbital => burn::orbital_basis(position, before)? * delta_v,
+            burn::BurnFrame::Inertial => delta_v,
+        };
+    let radius = position.length();
+    let momentum = position.cross(velocity);
+    let eccentricity =
+        (((velocity.length_squared() - mu / radius) * position - position.dot(velocity) * velocity) / mu).length();
+    let parameter = momentum.length_squared() / mu;
+    Some(Shape {
+        periapsis_m: parameter / (1.0 + eccentricity),
+        apoapsis_m: (eccentricity < 1.0).then(|| parameter / (1.0 - eccentricity)),
+        normal: momentum.try_normalize()?,
+    })
+}
+
 /// How far from the primary the orbit at `at` is on the far side of it, half a turn of true
 /// anomaly on. `None` for an open orbit that has no far side.
 pub fn opposite_radius(path: &Path, at: Instant) -> Option<f64> {
@@ -271,6 +328,48 @@ mod tests {
         assert!(again.length() < 1e-6, "{again:?}");
         // The leg that ended at the node is passed over for the circle after it.
         assert!(next_apsis(flight.path(), Instant::J2000, Apsis::Apoapsis).is_some());
+    }
+
+    /// Away from an apsis, a burn along the velocity moves the asked apsis to the asked
+    /// radius, and the preview agrees with the orbit flown.
+    #[test]
+    fn an_apsis_can_be_set_from_anywhere_on_the_orbit() {
+        let system = system();
+        let options = Options::default();
+        for (apsis, radius) in [(Apsis::Apoapsis, 40.0e6), (Apsis::Periapsis, 6.6e6)] {
+            for seconds in [900.0, 9_000.0] {
+                let mut flight = ellipse(&system);
+                let at = Instant::J2000 + TimeDelta::from_seconds(seconds);
+                let delta_v = set_apsis(flight.path(), at, apsis, radius).unwrap();
+                assert!(delta_v.y.abs() < 1e-6, "{delta_v:?}");
+                let shape = shape_after(flight.path(), at, delta_v, BurnFrame::Orbital).unwrap();
+                flight.impulse(&system, &options, at, delta_v, BurnFrame::Orbital, None, None).unwrap();
+                let (periapsis, apoapsis) = last_arc(&flight);
+                let set = if apsis == Apsis::Apoapsis { apoapsis } else { periapsis };
+                assert!((set - radius).abs() < 1.0, "{apsis:?} {seconds} {set}");
+                assert!((shape.periapsis_m - periapsis).abs() < 1.0, "{shape:?} {periapsis}");
+                assert!((shape.apoapsis_m.unwrap() - apoapsis).abs() < 1.0, "{shape:?} {apoapsis}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_apsis_out_of_reach_has_no_solution() {
+        let system = system();
+        let flight = ellipse(&system);
+        // About 12000 km out and climbing.
+        let at = Instant::J2000 + TimeDelta::from_seconds(3_000.0);
+        let (position, velocity) = flight.path().local_state_at(at).unwrap();
+        let here = position.length();
+        let level = position.cross(velocity).length() / velocity.length();
+        assert!(level < here * 0.99);
+        assert!(set_apsis(flight.path(), at, Apsis::Apoapsis, here * 0.9).is_none());
+        assert!(set_apsis(flight.path(), at, Apsis::Periapsis, 0.5 * (level + here)).is_none());
+        assert!(set_apsis(flight.path(), at, Apsis::Periapsis, level * 0.9).is_some());
+        // At periapsis, the craft's own radius asks for a circle.
+        let circle = set_apsis(flight.path(), Instant::J2000, Apsis::Apoapsis, 7.0e6).unwrap();
+        let shape = shape_after(flight.path(), Instant::J2000, circle, BurnFrame::Orbital).unwrap();
+        assert!((shape.apoapsis_m.unwrap() - 7.0e6).abs() < 1.0, "{shape:?}");
     }
 
     fn last_normal(flight: &Flight, at: Instant) -> DVec3 {

@@ -154,11 +154,11 @@ shown when All is on, when a tag holding its body is on, or when it is selected 
 on. The name is the label of the craft's body, drawn as every body's is. A craft's track, its
 diamond and the rings on its track are pale green, and orange while it is selected; a selected
 body's orbit line is orange too. The focused craft's targets count as selected with it: the
-Maneuver window's transfer target while the Transfer operation is chosen, and every craft one of
-its events docks with (`sync_targets` in `windows/maneuver.rs`). A transfer target counts only
+Maneuver window's target while an operation with a target is chosen, and every craft one of
+its events docks with (`sync_targets` in `windows/maneuver.rs`). The window's target counts only
 when the focused craft could transfer to it. They get the Selected row, the orange color and the
-focused frame. The transfer target list offers the other craft about the same primary that exist
-at that time, as well as its moons. Craft and Primary are tags the panel keeps: Craft holds
+focused frame. A target can be any other craft about the same primary that exists at that
+time, or one of the primary's moons. Craft and Primary are tags the panel keeps: Craft holds
 every craft's body, and Primary holds the selected body's primary and every body above that one.
 Both start with names and paths on, and their members are not saved. A track that is hidden
 cannot be hovered.
@@ -219,25 +219,45 @@ adding one of each per frame.
   egui windows, so a window over the node takes the pointer.
 - **Window.** With a craft selected, the Maneuver window lists its impulses, edits the
   selected one by number, and plans a node from a goal with `em_sim::flight::maneuver`:
-  circularize at an apsis or at the clock's time ("At time"), set the apoapsis or periapsis altitude, or
-  transfer to another body about the same primary, or match velocity with one. Each adds
-  one node. The two with a target show its name and "Pick in view", which makes the next
-  body selected the target and keeps the craft selected, whether it is selected in the view
-  or on the timeline. A body the craft cannot transfer to is ignored and picking goes on.
-  There is no list of targets, because a system may hold hundreds of craft.
+  circularize, set the apoapsis or periapsis altitude, change the plane, transfer to
+  another body about the same primary, match velocity with one, or match its plane. Each
+  adds one node. The three with a target show its name and "Pick in view", which makes the
+  next body selected the target and keeps the craft selected, whether it is selected in the
+  view or on the timeline. A body the craft cannot transfer to is ignored and picking goes
+  on. There is no list of targets, because a system may hold hundreds of craft. The planner
+  code is `windows/maneuver/planner.rs`.
+- **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
+  the next apoapsis, or "At time". "At time" is the clock's time until a time is set, as a
+  Julian day or as seconds after the craft's start; "Now" goes back to the clock. A time
+  before the craft's start is moved to the start. Circularizing leaves a circle at the
+  altitude the craft has at the burn, which the window shows beside the place. An apsis
+  change away from an apsis burns along the direction of motion (`set_apsis`), which keeps
+  the flight path angle `gamma`. So an apoapsis has to be at or above the craft, and a
+  periapsis below `r cos(gamma)`; anything else has no solution.
+- **Preview.** Every operation but the transfer shows the node it would make before
+  "Create node" makes it: its time, how long until then, its ΔV, and what it changes. An
+  apsis change shows both apsides after the burn (`shape_after`), a plane change the
+  inclination to the primary's equator, and the apsides too when "Opposite altitude" is set,
+  Match plane the angle turned, and Match velocity the distance at the closest approach.
+  With no solution the window says so and "Create node" is disabled.
 - **Plane changes.** "Change plane" turns the orbit's plane about the craft's position by
   an angle, at the next ascending or descending node on the primary's equator, or at the
   clock's time ("At time"). A positive angle tilts the direction of motion toward the orbit normal, which
   raises the inclination at an ascending node. "Opposite altitude" is the altitude of the
   far side of the orbit after the burn. Unset, it shows that altitude as it is and the orbit
-  keeps its shape; set, the burn point becomes an apsis. "Match plane with" burns where the
+  keeps its shape; set, the burn point becomes an apsis. A plane change that keeps the shape works at any time,
+  because it turns the velocity about the craft's position and leaves the speed and the
+  climb rate alone. The time decides what the angle does: the new plane always holds the
+  burn point, so the angle changes the inclination in full at an equatorial node and only
+  moves the node a quarter turn from one. "Match plane with" burns where the
   craft next crosses the target's orbital plane, at whichever of the two crossings costs
-  less, and keeps the orbit's shape. The math is `change_plane`, `match_plane` and
+  less, and keeps the orbit's shape. For a target going around the other way the craft
+  keeps its own direction. The math is `change_plane`, `match_plane` and
   `next_plane_crossing` in `em_sim::flight::maneuver`.
 - **Transfer candidates.** "Transfer to" lists candidates (`em_mission::plan::candidates`)
-  in a table: time to the maneuver, velocity change, closest approach distance, closest
-  approach velocity, total cost, and an "Add" button that adds the node. Total cost is the
-  velocity change plus the closest approach velocity. Each numeric column has one unit and
+  in a table: time to the maneuver, ΔV, "Miss" (the distance at the closest approach),
+  "Rel V" (the relative speed there), total, and an "Add" button that adds the node. Total
+  is the ΔV plus the relative speed. Each numeric column has one unit and
   one decimal, right-aligned in a fixed-width font so the decimal points line up. A dropdown
   above the table orders it by any of the five columns, time first by default. The window
   code is `windows/maneuver/candidates.rs`. Two
@@ -256,8 +276,7 @@ adding one of each per frame.
   half-ellipses are dropped. With none, the window says "No candidates.". The
   planner reads the state after any event already at the instant it picks, and looks for an
   apsis on later legs when the current one has none left. An altitude may be negative: the
-  craft then ends where it meets the surface. A target on the near side of the burn point,
-  such as an apoapsis below it, has no solution.
+  craft then ends where it meets the surface.
 - **Closest approach.** While an operation with a target is chosen, a cross on the craft's
   track marks where it comes nearest the target, with the distance and the relative speed
   under it. A target that is a craft has a second cross on its own track at the same time.

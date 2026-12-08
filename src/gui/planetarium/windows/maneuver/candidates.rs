@@ -34,9 +34,9 @@ impl Sort {
     fn label(self) -> &'static str {
         match self {
             Self::Time => "Time to maneuver",
-            Self::VelocityChange => "Least velocity change",
-            Self::ApproachVelocity => "Least velocity at closest approach",
-            Self::ApproachDistance => "Closest approach distance",
+            Self::VelocityChange => "Least ΔV",
+            Self::ApproachVelocity => "Least relative velocity",
+            Self::ApproachDistance => "Least miss distance",
             Self::Total => "Cheapest",
         }
     }
@@ -101,8 +101,8 @@ impl ManeuverPanel {
     }
 }
 
-const HEADERS: [&str; 5] =
-    ["Time", "Velocity change", "Closest approach distance", "Closest approach velocity", "Total cost"];
+/// "Miss" is the distance at the closest approach and "Rel V" the relative speed there.
+const HEADERS: [&str; 5] = ["Time", "ΔV", "Miss", "Rel V", "Total"];
 
 /// One candidate as the table's five cells. Every cell of a column has the same unit and
 /// the same count of decimals, so right-aligned in a fixed-width font the points line up.
@@ -158,7 +158,7 @@ pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: 
     let rows = sorted(&panel.candidates, panel.candidate_sort, now);
     let texts: Vec<[String; 5]> = rows.iter().map(|candidate| cells(candidate, now)).collect();
     let widths: [usize; 5] = std::array::from_fn(|column| {
-        texts.iter().map(|row| row[column].chars().count()).chain([HEADERS[column].len()]).max().unwrap_or(0)
+        texts.iter().map(|row| row[column].chars().count()).chain([HEADERS[column].chars().count()]).max().unwrap_or(0)
     });
     let cell = |text: &str, column: usize| {
         egui::RichText::new(format!("{text:>width$}", width = widths[column])).monospace()
@@ -181,7 +181,7 @@ pub(super) fn candidate_list(ui: &mut egui::Ui, panel: &mut ManeuverPanel, now: 
 }
 
 /// A span of seconds in its two largest units.
-fn duration_text(seconds: f64) -> String {
+pub(super) fn duration_text(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);
     match (days, hours) {
