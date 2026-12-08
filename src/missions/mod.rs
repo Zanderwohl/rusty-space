@@ -1,7 +1,7 @@
 //! The mission log and the craft tracks compiled from it. `docs/missions.md` is the model.
 //!
-//! Craft are not bodies: they live outside [`SimSystem`], so nothing here carries a
-//! `BodyRef`. A view reads a craft's state from its track at the clock's instant.
+//! Craft live outside [`SimSystem`]. A view reads a craft's state from its track at the
+//! clock's instant.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -45,7 +45,7 @@ impl Missions {
         &self.log
     }
 
-    /// The log, for editing. The tracks are recompiled before the next frame draws.
+    /// The tracks are recompiled before the next frame draws.
     pub fn edit(&mut self) -> &mut MissionLog {
         self.log_revision += 1;
         &mut self.log
@@ -59,13 +59,11 @@ impl Missions {
         &self.compiled.issues
     }
 
-    /// Changes whenever the tracks do, so a view can tell when to rebuild from them. Never
-    /// repeats, across [`Self::clear`] included.
+    /// Changes whenever the tracks do. Never repeats, across [`Self::clear`] included.
     pub fn track_revision(&self) -> u64 {
         self.track_revision
     }
 
-    /// Forget the log and its tracks, for leaving a universe.
     pub fn clear(&mut self) {
         *self = Self { track_revision: self.track_revision + 1, ..Default::default() };
     }
@@ -73,7 +71,6 @@ impl Missions {
 
 #[derive(Resource)]
 pub struct MissionView {
-    /// Draw where each craft would have gone had the event ending a leg not happened.
     pub show_would_be: bool,
 }
 
@@ -83,7 +80,6 @@ impl Default for MissionView {
     }
 }
 
-/// Fill an empty log with the demo missions once the bodies they need are loaded.
 pub fn load_demo_missions(
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
@@ -106,8 +102,8 @@ pub fn recompile_missions(system: Res<SimSystem>, mut missions: ResMut<Missions>
     let compiled = compile(&system.0, &missions.log, &Options::default());
     missions.compiled_from = Some(from);
 
-    // The arena's generation moves on edits that leave every track alone, some of them
-    // every frame: the body editor while it is open, a chain while it is being solved.
+    // The generation also moves on edits that change no track, every frame while the body
+    // editor is open or a chain is being solved.
     let fingerprint = fingerprint(&compiled);
     if fingerprint == missions.fingerprint && missions.track_revision > 0 {
         return;
@@ -120,8 +116,7 @@ pub fn recompile_missions(system: Res<SimSystem>, mut missions: ResMut<Missions>
     missions.track_revision += 1;
 }
 
-/// A hash of everything a view draws from: each leg's span, primary and states at both
-/// ends, each keyframe, each issue.
+/// Covers everything a view draws from.
 fn fingerprint(compiled: &Compiled) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let state = |hasher: &mut std::collections::hash_map::DefaultHasher, leg: &em_mission::Leg, time| {

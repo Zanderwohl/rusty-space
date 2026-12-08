@@ -1,12 +1,10 @@
 //! Craft tracks: the legs a craft flies, where it would have gone, and where it is now.
 //!
-//! A track crosses frames, so one picture needs one frame to hold it. That frame is the
-//! track's reference body: the nearest body every leg's primary descends from. A leg about
-//! the reference is drawn as it is. A leg about some other body is drawn about where that
-//! body sits, relative to the reference, at the instant of the leg nearest the clock. So a
-//! leg in flight is drawn about its primary now and the craft sits on it; a leg still to
-//! come is drawn where its primary will be when the craft arrives, and joins the leg
-//! before it; a leg already flown joins the leg after it.
+//! A track is drawn in the frame of its reference body: the nearest body every leg's
+//! primary is or descends from. A leg about another body is placed where that body is,
+//! relative to the reference, at the instant of the leg nearest the clock. A leg in flight
+//! is then about its primary now, a leg to come joins the leg before it, and a leg already
+//! flown joins the leg after it. `docs/missions.md` has the rest.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -33,33 +31,30 @@ use super::trajectory_material::TrajectoryMaterial;
 
 const TUBE_SIDES: usize = 3;
 
-/// Samples laid evenly in time before refinement.
+/// Evenly spaced in time, before refinement.
 const BASE_SAMPLES: usize = 96;
 
-/// A bend sharper than this between neighboring samples, radians, gets a sample added
-/// either side. Even spacing in time is sparse round a periapsis, where the path turns
-/// fastest.
+/// Radians. A sharper bend between neighboring samples gets a sample added either side:
+/// even spacing in time is sparse near a periapsis.
 const MAX_BEND: f64 = 0.08;
-/// Each pass halves the spacing where the path still bends too sharply.
+/// Each pass halves the spacing.
 const MAX_REFINE_PASSES: usize = 16;
 const MAX_SAMPLES: usize = 4096;
 
 const ACTUAL_BRIGHTNESS: f32 = 1.0;
 const WOULD_BE_BRIGHTNESS: f32 = 0.2;
 
-/// Tube radius as a fraction of range from the camera: the same width on screen at any
-/// zoom, since a track is looked at from beside a planet and from across a system.
+/// Tube radius as a fraction of range from the camera, so the width on screen is fixed.
 const ANGULAR_RADIUS: f32 = 0.0015;
 
-/// An open arc with nothing to end it is drawn out to this multiple of its starting radius.
+/// How far an open arc about a body with no sphere is drawn, in starting radii.
 const OPEN_ARC_REACH: f64 = 4.0;
 
-/// One drawn stretch of a track.
 #[derive(Component)]
 pub struct TrackLeg {
     primary: BodyId,
     reference: BodyId,
-    /// The clock is clamped to this span to pick the instant the primary is placed at.
+    /// The primary is placed where it is at the clock's instant clamped to this span.
     anchor: (Instant, Option<Instant>),
     would_be: bool,
 }
@@ -72,7 +67,6 @@ pub struct TrackMeshes {
     built: Option<(u64, f64)>,
 }
 
-/// Rebake every leg when the tracks or the view scale change.
 pub fn rebuild_track_legs(
     mut commands: Commands,
     missions: Res<Missions>,
@@ -144,7 +138,6 @@ pub fn rebuild_track_legs(
     }
 }
 
-/// Move each leg to where its primary is drawn this frame.
 pub fn place_track_legs(
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
@@ -170,7 +163,6 @@ pub fn place_track_legs(
     }
 }
 
-/// Follow the camera exposure and glow setting, as the body trajectories do.
 pub fn sync_track_materials(
     settings: Res<Settings>,
     color_grading: Single<&ColorGrading>,
@@ -190,7 +182,6 @@ pub fn sync_track_materials(
     }
 }
 
-/// Mark and name each craft that exists at the clock's instant.
 pub fn draw_craft_markers(
     missions: Res<Missions>,
     system: Res<SimSystem>,
@@ -268,8 +259,7 @@ fn reference_body(system: &System, track: &Track) -> Option<BodyId> {
     shared.last().map(|&index| system.id(index))
 }
 
-/// The stretch of a leg the craft flies, cut to one revolution: past that a closed coast
-/// retraces itself.
+/// The stretch of a leg the craft flies, cut to one revolution.
 fn flown_span(system: &System, leg: &Leg) -> (Instant, Instant) {
     let to = match (&leg.motion, leg.end, leg.period()) {
         (Motion::Burn(table), _, _) => table.end(),
@@ -281,9 +271,8 @@ fn flown_span(system: &System, leg: &Leg) -> (Instant, Instant) {
     (leg.start, to)
 }
 
-/// Where the craft would have gone past the end of leg `index`, for a leg ended by
-/// something that changed its course. A leg that ran out the far side of a sphere, hit the
-/// ground or ended with its craft has no such path.
+/// Where the craft would have gone past the end of leg `index`. `None` unless something
+/// changed its course: a sphere exit, an impact or the craft's end does not.
 fn would_be_span(system: &System, track: &Track, index: usize) -> Option<(Instant, Instant)> {
     let leg = &track.legs[index];
     let end = leg.end?;
@@ -302,15 +291,14 @@ fn would_be_span(system: &System, track: &Track, index: usize) -> Option<(Instan
     match leg.period() {
         Some(period) => {
             let flown = end - leg.start;
-            // Nothing left to show once the flown part already closes the ellipse.
             (flown < period * 0.99).then(|| (end, leg.start + period))
         }
         None => Some((end, open_reach(system, leg, end))),
     }
 }
 
-/// When an open coast, followed from `from`, leaves its primary's sphere, or gets
-/// [`OPEN_ARC_REACH`] times as far out as it started if the primary has no sphere.
+/// When an open coast followed from `from` leaves its primary's sphere, or reaches
+/// [`OPEN_ARC_REACH`] if the primary has none.
 fn open_reach(system: &System, leg: &Leg, from: Instant) -> Instant {
     let radius_at = |time| leg.local_state_at(time).map(|(position, _)| position.length());
     let limit = system
@@ -382,15 +370,15 @@ fn sample(leg: &Leg, from: Instant, to: Instant) -> Vec<DVec3> {
     points.into_iter().map(|(_, position)| position).collect()
 }
 
-/// A tube along `points` in the layout `trajectory.wgsl` expects, baked with no thickness:
-/// the shader pushes each vertex out along its normal.
+/// A tube in the layout `trajectory.wgsl` expects, baked with no thickness: the shader
+/// pushes each vertex out along its normal.
 fn tube(points: &[Vec3]) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(points.len() * TUBE_SIDES);
     let mut indices: Vec<u32> = Vec::with_capacity(points.len() * TUBE_SIDES * 6);
 
-    // Carried from ring to ring so the cross-section does not twist along the path.
+    // Carried from ring to ring so the cross-section does not twist.
     let mut side_a = Vec3::ZERO;
     for (ring, center) in points.iter().enumerate() {
         let tangent = (points[(ring + 1).min(points.len() - 1)] - points[ring.saturating_sub(1)])

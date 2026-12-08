@@ -70,8 +70,8 @@ pub fn advance_simulation(
     metrics.newtonian_bodies = system.newtonian_count();
     metrics.step_size_seconds = sim_time.step;
 
-    // Fully analytic: no intermediate state matters, so the clock moves by any amount in
-    // either direction and the arena is evaluated at wherever it lands.
+    // Fully analytic: no intermediate state matters, so the clock moves any amount in
+    // either direction.
     if !settings.simulation.newtonian || system.newtonian_count() == 0 {
         let target = if sim_time.playing {
             sim_time.time + TimeDelta::from_seconds(sim_time.gui_speed * time.delta_secs_f64())
@@ -95,8 +95,7 @@ pub fn advance_simulation(
         return;
     }
 
-    // Integration only runs forward: a clock set behind the arena would become one
-    // negative step.
+    // A clock set behind the arena would become one negative integration step.
     if sim_time.time < system.time() {
         sim_time.time = system.time();
         sim_time.previous_times.clear();

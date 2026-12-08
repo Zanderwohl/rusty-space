@@ -19,8 +19,7 @@ const THROTTLE_ARROW_HEIGHT_SCALE: f32 = 0.6;
 const THROTTLE_GROUP_PAD_X: f32 = 6.0;
 const THROTTLE_MATCH_RATIO: f64 = 0.95;
 const THROTTLE_ARROWS_REGION_RATIO: f32 = 0.62;
-/// Dragging the readout one pixel moves the clock this many seconds of play at the
-/// current speed, so the scrub is as coarse as the throttle.
+/// Seconds of play at the current speed per pixel dragged.
 const SCRUB_PLAY_SECONDS_PER_PIXEL: f64 = 0.02;
 /// Slowest speed the scrub is scaled by, so a pixel always moves the readout.
 const MIN_SCRUB_SPEED: f64 = 60.0;
@@ -143,7 +142,7 @@ pub fn mission_clock_widget(
     mut sim_time: ResMut<SimTime>,
     mut clock_settings: ResMut<MissionClockSettings>,
     mut throttle_level: Local<TimeThrottleLevel>,
-    // The text the entry opened with, and the text as typed.
+    // (text the entry opened with, text as typed)
     mut entry: Local<Option<(String, String)>>,
     settings: Res<Settings>,
     system: Res<SimSystem>,
@@ -567,8 +566,8 @@ fn format_met_string(seconds_since_j2000: f64) -> String {
     format!("MET {}{}d {:02}:{:02}:{:02}", sign, days, hours, mins, secs)
 }
 
-/// Reads what [`format_sim_time_for_mode`] writes, plus a bare date, a bare Julian day,
-/// and for MET bare seconds, days alone (`3d`) or a clock alone (`12:00:00`).
+/// Reads what [`format_sim_time_for_mode`] writes. Also a bare date, a bare Julian day,
+/// and for MET seconds, days (`3d`) or a clock (`12:00:00`) alone.
 fn parse_sim_time_for_mode(mode: MissionClockMode, text: &str) -> Option<Instant> {
     let text = text.trim();
     let without = |prefix: &str| {

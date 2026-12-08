@@ -78,8 +78,8 @@ pub struct TrajectoryMaterial {
     #[uniform(0)]
     pub distance_dim: f32,
 
-    /// Brightness falls off by distance squared inside this range of the camera, render
-    /// units. Zero for a path that has to stay readable with the camera beside it.
+    /// Render units. Brightness falls off by distance squared inside this range of the
+    /// camera; zero turns the fade off.
     #[uniform(0)]
     pub near_fade_distance: f32,
 

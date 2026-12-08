@@ -1,5 +1,4 @@
-//! Missions to look at until there is an editor to author them with: a lunar orbiter
-//! planned with the transfer search, and a tug that burns and releases a probe.
+//! Hard-coded missions, until there is an editor to author them with.
 
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::plan;
@@ -12,13 +11,12 @@ use em_sim::id::BodyIndex;
 use em_sim::system::System;
 use bevy::math::DVec3;
 
-/// How far from Luna's center the transfer is aimed, meters. Aimed at the center the craft
-/// would hit the surface; Luna's pull brings the closest approach in to about 3400 km.
+/// Meters from Luna's center the transfer is aimed. Luna's pull brings the closest
+/// approach in to about 3400 km.
 const LUNA_MISS_DISTANCE: f64 = 8.0e6;
 
-/// A moon's path pushed outward from its primary, so a transfer aimed at it passes the
-/// moon's far side instead of hitting it. A craft near the top of a transfer ellipse closes
-/// on the moon along the moon's own track, so outward is across the approach.
+/// A moon's path pushed outward from its primary, so a transfer aimed at it misses the
+/// surface. The craft closes along the moon's track, so outward is across the approach.
 struct Beyond<'a> {
     moon: BodyPath<'a>,
     primary: BodyPath<'a>,
@@ -77,9 +75,8 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
     Some(log)
 }
 
-/// The impulses that take a parked `orbiter` into orbit about Luna: the departure, then a
-/// capture if the flight has a closest approach above the surface. Empty when no transfer
-/// is found.
+/// The departure impulse, then a capture if the flight has a closest approach above the
+/// surface. Empty when no transfer is found.
 fn lunar_orbit_insertion(
     system: &System,
     log: &MissionLog,
