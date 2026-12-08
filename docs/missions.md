@@ -141,7 +141,9 @@ deploy saved before the plane existed reads as ecliptic.
 decides which names and paths are drawn, for craft as for bodies. Its rows, from the top, are
 Selected, Craft, Primary, All, and one per tag in the universe. A craft's track and name are
 shown when All is on, when a tag holding its body is on, or when it is selected and Selected
-is on. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
+is on. The name is the label of the craft's body, drawn as every body's is. A craft's track,
+its diamond and the rings on its track are pale green, and orange while it is selected; a
+selected body's orbit line is orange too. Craft and Primary are tags the panel keeps: Craft holds every craft's body, and
 Primary holds the selected body's primary and every body above that one. Both start with
 names and paths on. A track that is hidden cannot be hovered.
 

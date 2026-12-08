@@ -11,7 +11,7 @@ use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{CraftId, Leg, Motion};
 
-use super::mission_tracks::{CRAFT_COLOR as COLOR, Drawn, Frame, craft_frame, craft_shown, flown, track_turn};
+use super::mission_tracks::{Drawn, Frame, craft_frame, craft_shown, flown, overlay_color, track_turn};
 use super::render_space::ToRender;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
@@ -141,7 +141,7 @@ pub fn hover_tracks(
     // (distance, craft, leg, instant on the leg, where on screen)
     let mut best: Option<(f32, CraftId, Frame, usize, Instant, egui::Pos2)> = None;
     for (craft, ((_, frame, _), legs)) in &sampled.0 {
-        if !craft_shown(&view_settings, &focused, *craft, true) {
+        if !craft_shown(&view_settings, &focused, *craft) {
             continue;
         }
         for (index, drawn) in legs.iter().enumerate() {
@@ -169,18 +169,19 @@ pub fn hover_tracks(
         egui::Order::Background,
         egui::Id::new("track_hover"),
     ));
-    painter.circle_stroke(at, 6.0, egui::Stroke::new(1.5, COLOR));
+    let color = overlay_color(&focused, craft);
+    painter.circle_stroke(at, 6.0, egui::Stroke::new(1.5, color));
     let mut lines = vec![track.name.clone()];
     for (label, time) in [("Last", last), ("Next", next)] {
         if let Some(time) = time {
             lines.push(format!("{label} {}", format_sim_time_for_mode(clock.mode, time)));
         }
     }
-    let galley = painter.layout_no_wrap(lines.join("\n"), egui::FontId::proportional(12.0), COLOR);
+    let galley = painter.layout_no_wrap(lines.join("\n"), egui::FontId::proportional(12.0), color);
     let corner = at + egui::vec2(12.0, 10.0);
     let backing = egui::Rect::from_min_size(corner, galley.size()).expand(4.0);
     painter.rect_filled(backing, 3.0, egui::Color32::from_black_alpha(190));
-    painter.galley(corner, galley, COLOR);
+    painter.galley(corner, galley, color);
 
     if clicked {
         menu.open(cursor, craft, next.or(last).unwrap_or(hit), Vec::new());

@@ -66,7 +66,13 @@ const COARSE_STEPS: f64 = 4096.0;
 const OPEN_ARC_REACH: f64 = 4.0;
 
 /// Labels and rings drawn over the view for a craft.
-pub(super) const CRAFT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
+const CRAFT_COLOR: egui::Color32 = egui::Color32::from_rgb(160, 235, 190);
+const SELECTED_CRAFT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 170, 70);
+
+/// The color of what is drawn over the view for a craft, matching its track.
+pub(super) fn overlay_color(focused: &FocusedBodyState, craft: CraftId) -> egui::Color32 {
+    if focused.is_focused(&em_mission::install::body_name(craft)) { SELECTED_CRAFT_COLOR } else { CRAFT_COLOR }
+}
 
 #[derive(Component)]
 pub struct TrackLeg {
@@ -133,19 +139,14 @@ pub struct TrackMeshes {
     baked: BTreeMap<CraftId, (u64, Frame, i64)>,
 }
 
-/// Whether a craft's track (`trajectory`) or its name is shown, by the rule the show/hide
-/// panel gives every body: the row for all bodies, a tag the craft's body is in, or the
-/// row for the selected body.
-pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, craft: CraftId, trajectory: bool) -> bool {
+/// Whether a craft's track is shown, by the rule the show/hide panel gives every body's
+/// path: the row for all bodies, a tag the craft's body is in, or the row for the selected
+/// body.
+pub(super) fn craft_shown(view: &ViewSettings, focused: &FocusedBodyState, craft: CraftId) -> bool {
     let body = em_mission::install::body_name(craft);
-    let selected = focused.is_focused(&body);
-    if trajectory {
-        view.show_trajectories
-            || view.body_in_any_trajectory_tag(&body)
-            || (selected && view.show_selected_trajectories)
-    } else {
-        view.show_labels || view.body_in_any_visible_tag(&body) || (selected && view.show_selected_labels)
-    }
+    view.show_trajectories
+        || view.body_in_any_trajectory_tag(&body)
+        || (focused.is_focused(&body) && view.show_selected_trajectories)
 }
 
 impl TrackMeshes {
@@ -297,7 +298,7 @@ pub fn place_track_legs(
         if material.0 != *wanted {
             material.0 = wanted.clone();
         }
-        let shown = craft_shown(&view_settings, &focused, leg.craft, true)
+        let shown = craft_shown(&view_settings, &focused, leg.craft)
             && (!leg.would_be || view.show_would_be);
         let origin = shown
             .then(|| leg.origin.now(&system.0))
@@ -348,7 +349,6 @@ pub fn draw_craft_markers(
         egui::Id::new("craft_markers"),
     ));
     let scale = view_settings.distance_factor();
-    let color = CRAFT_COLOR;
     // The camera's `GlobalTransform` is a frame stale until `PostUpdate`.
     let camera_global = GlobalTransform::from(*camera_transform);
 
@@ -357,6 +357,7 @@ pub fn draw_craft_markers(
         let world = position.to_render_relative(scale, freecam.bevy_pos);
         let Ok(screen) = camera.world_to_viewport(&camera_global, world) else { continue };
         let center = egui::pos2(screen.x, screen.y);
+        let color = overlay_color(&focused, track.craft);
         const HALF: f32 = 5.0;
         painter.add(egui::Shape::closed_line(
             vec![
@@ -367,16 +368,7 @@ pub fn draw_craft_markers(
             ],
             egui::Stroke::new(1.5, color),
         ));
-        if !craft_shown(&view_settings, &focused, track.craft, false) {
-            continue;
-        }
-        painter.text(
-            center + egui::vec2(0.0, -HALF - 3.0),
-            egui::Align2::CENTER_BOTTOM,
-            &track.name,
-            egui::FontId::proportional(13.0),
-            color,
-        );
+        // The craft's body has the name label every body has.
     }
 
     let ring = hover.0.and_then(|keyframe| {
@@ -385,9 +377,9 @@ pub fn draw_craft_markers(
         let position = drawn_position(&system.0, track, keyframe.time, frame, sim_time.time)?;
         let world = position.to_render_relative(scale, freecam.bevy_pos);
         let screen = camera.world_to_viewport(&camera_global, world).ok()?;
-        Some((egui::pos2(screen.x, screen.y), keyframe.name))
+        Some((egui::pos2(screen.x, screen.y), keyframe.name, overlay_color(&focused, keyframe.craft)))
     });
-    if let Some((center, name)) = ring {
+    if let Some((center, name, color)) = ring {
         painter.circle_stroke(center, 9.0, egui::Stroke::new(1.5, color));
         painter.text(
             center + egui::vec2(0.0, 12.0),
