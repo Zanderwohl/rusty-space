@@ -15,6 +15,7 @@ use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::presentation::render_space::ToRender;
 
+use super::trajectory::set_mesh;
 use super::trajectory_material::{TrajectoryMaterial, TRAJECTORY_BASE_TUBE_RADIUS};
 
 const LIGHT_YEAR_M: f64 = 9.460_730_472_580_8e15;
@@ -47,23 +48,6 @@ const HORN_CTRL2_Y: f32 = 0.34;
 const HORN_TIP_X: f32 = 0.50;
 const HORN_TIP_Y: f32 = 0.22;
 
-/// Build an empty mesh that still declares the vertex layout required by
-/// `trajectory.wgsl` (`position`, `normal`, `color`).
-fn empty_marker_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(
-        Mesh::ATTRIBUTE_COLOR,
-        VertexAttributeValues::Float32x4(Vec::new()),
-    );
-    mesh.insert_indices(Indices::U32(Vec::new()));
-    mesh
-}
-
 #[derive(Component)]
 pub struct CelestialMarker {
     /// Position in simulation space (meters, Z-up ecliptic J2000).
@@ -82,7 +66,6 @@ pub fn sync_celestial_markers(
     mut commands: Commands,
     existing: Query<Entity, With<CelestialMarker>>,
     settings: Res<crate::gui::settings::Settings>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     let should_show = settings.display.show_point_of_aries;
@@ -102,9 +85,6 @@ pub fn sync_celestial_markers(
 
     // Point of Aries: vernal equinox direction = +X in ecliptic J2000
     let aries_pos = DVec3::new(LIGHT_YEAR_M, 0.0, 0.0);
-
-    let mesh = empty_marker_mesh();
-    let mesh_handle = meshes.add(mesh);
 
     let material = TrajectoryMaterial {
         base_color: LinearRgba::new(0.85, 0.55, 0.15, 1.0),
@@ -131,7 +111,7 @@ pub fn sync_celestial_markers(
     let material_handle = materials.add(material);
 
     commands.spawn((
-        Mesh3d(mesh_handle),
+        Mesh3d::default(),
         MeshMaterial3d(material_handle),
         Transform::default(),
         Visibility::Visible,
@@ -142,7 +122,7 @@ pub fn sync_celestial_markers(
 }
 
 pub fn update_celestial_markers(
-    mut markers: Query<(&CelestialMarker, &mut CelestialMarkerCache, &Mesh3d)>,
+    mut markers: Query<(&CelestialMarker, &mut CelestialMarkerCache, &mut Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
     view_settings: Res<ViewSettings>,
     fcam: Single<&Freecam, With<PlanetariumCamera>>,
@@ -153,7 +133,7 @@ pub fn update_celestial_markers(
     let exposure = color_grading.global.exposure;
     let brightness = MARKER_BRIGHTNESS * 2f32.powf(-exposure);
 
-    for (marker, mut cache, mesh3d) in markers.iter_mut() {
+    for (marker, mut cache, mut mesh3d) in markers.iter_mut() {
         let camera_moved = cache
             .last_camera_pos
             .map(|last| (last - camera_pos).length() > CAMERA_MOVE_THRESHOLD)
@@ -195,9 +175,7 @@ pub fn update_celestial_markers(
             brightness,
         );
 
-        if let Some(mut mesh_asset) = meshes.get_mut(&mesh3d.0) {
-            *mesh_asset = mesh;
-        }
+        set_mesh(&mut meshes, &mut mesh3d, mesh);
 
         cache.last_camera_pos = Some(camera_pos);
     }

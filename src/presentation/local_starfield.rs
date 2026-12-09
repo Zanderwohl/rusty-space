@@ -13,6 +13,7 @@ use crate::body::appearance::Appearance;
 use crate::body::universe::save::ViewSettings;
 use crate::camera::PlanetariumCamera;
 use crate::gui::settings::Settings;
+use crate::presentation::trajectory::set_mesh;
 use crate::presentation::local_starfield_material::{
     LocalStarfieldMaterial, LocalStarfieldMaterialUniform, ATTRIBUTE_LOCAL_STAR_COLOR,
     ATTRIBUTE_LOCAL_STAR_CORNER, ATTRIBUTE_LOCAL_STAR_PARAMS,
@@ -28,37 +29,20 @@ const QUAD_CORNERS: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.
 #[derive(Component)]
 pub struct LocalStarfield;
 
-fn empty_local_starfield_mesh() -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(
-        ATTRIBUTE_LOCAL_STAR_COLOR,
-        VertexAttributeValues::Float32x4(Vec::new()),
-    );
-    mesh.insert_attribute(
-        ATTRIBUTE_LOCAL_STAR_CORNER,
-        VertexAttributeValues::Float32x2(Vec::new()),
-    );
-    mesh.insert_attribute(
-        ATTRIBUTE_LOCAL_STAR_PARAMS,
-        VertexAttributeValues::Float32x3(Vec::new()),
-    );
-    mesh.insert_indices(Indices::U32(Vec::new()));
-    mesh
+/// Stop drawing. See [`set_mesh`] for why this is not an empty mesh.
+fn drop_mesh(mesh3d: &mut Mut<Mesh3d>) {
+    if mesh3d.0 != Handle::default() {
+        mesh3d.0 = Handle::default();
+    }
 }
 
 pub fn spawn_local_starfield(
     mut commands: Commands,
     settings: Res<Settings>,
     view_settings: Res<ViewSettings>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LocalStarfieldMaterial>>,
 ) {
     let distance_scale = view_settings.distance_factor() as f32;
-    let mesh_handle = meshes.add(empty_local_starfield_mesh());
     let material_handle = materials.add(LocalStarfieldMaterial {
         uniforms: LocalStarfieldMaterialUniform {
             brightness_min: settings.display.local_star_brightness_min,
@@ -71,7 +55,7 @@ pub fn spawn_local_starfield(
     });
 
     commands.spawn((
-        Mesh3d(mesh_handle),
+        Mesh3d::default(),
         MeshMaterial3d(material_handle),
         Transform::default(),
         NoFrustumCulling,
@@ -85,14 +69,14 @@ pub fn update_local_starfield(
     cameras: Query<(&Camera, &GlobalTransform, &Projection), With<PlanetariumCamera>>,
     stars: Query<(&Transform, &crate::sim::world::BodyRef)>,
     system: Res<crate::sim::world::SimSystem>,
-    local_starfield: Query<(&Mesh3d, &MeshMaterial3d<LocalStarfieldMaterial>), With<LocalStarfield>>,
+    mut local_starfield: Query<(&mut Mesh3d, &MeshMaterial3d<LocalStarfieldMaterial>), With<LocalStarfield>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LocalStarfieldMaterial>>,
 ) {
     let Ok((camera, camera_global, projection)) = cameras.single() else {
         return;
     };
-    let Ok((mesh3d, material_handle)) = local_starfield.single() else {
+    let Ok((mut mesh3d, material_handle)) = local_starfield.single_mut() else {
         return;
     };
     let Some(viewport_size) = camera.logical_viewport_size() else {
@@ -146,7 +130,9 @@ pub fn update_local_starfield(
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
-    if let Some(mut mesh_asset) = meshes.get_mut(&mesh3d.0) {
+    if positions.is_empty() {
+        drop_mesh(&mut mesh3d);
+    } else {
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -165,7 +151,7 @@ pub fn update_local_starfield(
             VertexAttributeValues::Float32x3(params),
         );
         mesh.insert_indices(Indices::U32(indices));
-        *mesh_asset = mesh;
+        set_mesh(&mut meshes, &mut mesh3d, mesh);
     }
 
     if let Some(mut material) = materials.get_mut(material_handle.id()) {
@@ -179,15 +165,12 @@ pub fn update_local_starfield(
 }
 
 pub fn clear_local_starfield(
-    local_starfield: Query<&Mesh3d, With<LocalStarfield>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut local_starfield: Query<&mut Mesh3d, With<LocalStarfield>>,
     mut materials: ResMut<Assets<LocalStarfieldMaterial>>,
     material_handles: Query<&MeshMaterial3d<LocalStarfieldMaterial>, With<LocalStarfield>>,
 ) {
-    for mesh3d in &local_starfield {
-        if let Some(mut mesh_asset) = meshes.get_mut(&mesh3d.0) {
-            *mesh_asset = empty_local_starfield_mesh();
-        }
+    for mut mesh3d in &mut local_starfield {
+        drop_mesh(&mut mesh3d);
     }
 
     for handle in &material_handles {

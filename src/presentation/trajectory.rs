@@ -18,7 +18,7 @@ use crate::sim::SimTime;
 use crate::presentation::render_space::{ToRender, ToRenderRotation};
 
 use super::line_frame::{self, LineFrame};
-use super::tube_mesh::{empty_trajectory_mesh, generate_tube_mesh};
+use super::tube_mesh::generate_tube_mesh;
 use super::trajectory_material::{TrajectoryMaterial, TRAJECTORY_BASE_TUBE_RADIUS};
 
 /// Marker component for trajectory mesh entities.
@@ -118,6 +118,21 @@ const MIN_ANGULAR_SIZE: f32 = 0.0005;
 // Distance-based dimming now lives entirely in `trajectory.wgsl` (DISTANCE_DIM_*), so
 // that a camera move no longer invalidates any geometry.
 
+/// Give `mesh3d` this geometry, creating the asset on first use.
+///
+/// Entities here spawn with `Mesh3d::default()`, which names no asset, and get one only
+/// when there is geometry. Bevy's mesh allocator logs "Use-after-free: attempted to copy
+/// element data for an unallocated key" for every extracted mesh with no vertices, so an
+/// empty placeholder asset must never reach `Assets<Mesh>`.
+pub fn set_mesh(meshes: &mut Assets<Mesh>, mesh3d: &mut Mesh3d, mesh: Mesh) {
+    debug_assert!(mesh.count_vertices() > 0);
+    if let Some(mut asset) = meshes.get_mut(&mesh3d.0) {
+        *asset = mesh;
+        return;
+    }
+    mesh3d.0 = meshes.add(mesh);
+}
+
 /// Calculate tube radius based on distance from camera.
 /// Uses a power curve for general scaling, with a minimum angular size floor
 /// to prevent sub-pixel aliasing at extreme distances.
@@ -141,12 +156,8 @@ pub fn calculate_tube_radius(distance_from_camera: f32) -> f32 {
 pub fn spawn_trajectory_mesh(
     commands: &mut Commands,
     body_entity: Entity,
-    meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<TrajectoryMaterial>>,
 ) -> Entity {
-    let mesh = empty_trajectory_mesh();
-    let mesh_handle = meshes.add(mesh);
-    
     // Trajectory tubes dim with range; markers do not.
     let material_handle = materials.add(TrajectoryMaterial {
         distance_dim: 1.0,
@@ -154,7 +165,7 @@ pub fn spawn_trajectory_mesh(
     });
     
     commands.spawn((
-        Mesh3d(mesh_handle),
+        Mesh3d::default(),
         MeshMaterial3d(material_handle),
         Transform::default(),
         Visibility::Hidden,
@@ -262,7 +273,7 @@ pub fn build_trajectory_meshes(
         &TrajectoryMesh,
         &mut TrajectoryCache,
         &mut Visibility,
-        &Mesh3d,
+        &mut Mesh3d,
         &MeshMaterial3d<TrajectoryMaterial>,
         &mut Transform,
     )>,
@@ -284,7 +295,7 @@ pub fn build_trajectory_meshes(
     // brightness range (uniforms), distance dimming (vertex shader) — is applied without
     // touching a vertex, so the clock advancing and the camera moving both cost nothing.
 
-    for (traj_mesh, mut cache, mut visibility, mesh3d, material_handle, mut transform) in
+    for (traj_mesh, mut cache, mut visibility, mut mesh3d, material_handle, mut transform) in
         trajectory_meshes.iter_mut()
     {
         // Find the body this trajectory belongs to using direct entity lookup (O(1))
@@ -478,11 +489,10 @@ pub fn build_trajectory_meshes(
             })
             .collect();
 
-        if let Some(mut mesh_asset) = meshes.get_mut(&mesh3d.0) {
-            // The samples are in perifocal space, so the orbit's plane normal is the
-            // render image of simulation +Z.
-            *mesh_asset = generate_tube_mesh(&vertices, TUBE_SIDES, Some(DVec3::Z.to_render()));
-        }
+        // The samples are in perifocal space, so the orbit's plane normal is the render
+        // image of simulation +Z.
+        let tube = generate_tube_mesh(&vertices, TUBE_SIDES, Some(DVec3::Z.to_render()));
+        set_mesh(&mut meshes, &mut mesh3d, tube);
 
         cache.mesh_dirty = false;
         cache.baked_as = Some(baked_as);
@@ -552,11 +562,10 @@ fn orbit_phase(current_time: f64, interval_start: Option<f64>, interval_size: Op
 pub fn spawn_trajectory_meshes_for_bodies(
     mut commands: Commands,
     bodies: Query<Entity, (With<BodyRef>, Without<TrajectoryMeshLink>)>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TrajectoryMaterial>>,
 ) {
     for body_entity in bodies.iter() {
-        let traj_entity = spawn_trajectory_mesh(&mut commands, body_entity, &mut meshes, &mut materials);
+        let traj_entity = spawn_trajectory_mesh(&mut commands, body_entity, &mut materials);
         // Link the body to its trajectory mesh
         commands.entity(body_entity).insert(TrajectoryMeshLink(traj_entity));
     }
