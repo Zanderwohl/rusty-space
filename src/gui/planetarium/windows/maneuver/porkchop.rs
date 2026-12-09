@@ -8,7 +8,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{CraftId, Track, install, plan};
+use em_mission::{CraftId, Track, install, plan, planetary};
 use em_plot::{ColorMap, Grid};
 use em_sim::crossing::BodyPath;
 use em_sim::system::System;
@@ -71,6 +71,18 @@ impl Field {
             arrived: [false; COLUMNS],
             pending: Vec::new(),
         })
+    }
+
+    /// The ranges a transfer to another body about the primary's parent is searched over.
+    fn over(plotted_for: PlottedFor, window: planetary::Window) -> Self {
+        Self {
+            plotted_for,
+            departures: window.departures,
+            flights: (window.flights.0.to_seconds(), window.flights.1.to_seconds()),
+            costs: vec![None; COLUMNS * ROWS],
+            arrived: [false; COLUMNS],
+            pending: Vec::new(),
+        }
     }
 
     fn span_seconds(&self) -> f64 {
@@ -158,14 +170,19 @@ fn column_costs(
     depart: Instant,
     flights: &[f64],
 ) -> Vec<Option<f64>> {
-    let target = system.by_name(target).map(|body| BodyPath::new(system, body));
+    let body = system.by_name(target);
+    let target = body.map(|body| BodyPath::new(system, body));
     // A departure after the craft has left this primary is about another body.
     let here = track.leg_at(depart).map(|leg| leg.primary) == primary;
+    let beyond = body.is_some_and(|body| planetary::reaches(system, track, body, depart));
     flights
         .iter()
         .map(|flight| {
             let target = target.as_ref().filter(|_| here)?;
             let arrive = depart + TimeDelta::from_seconds(*flight);
+            if beyond {
+                return planetary::cost(system, track, body?, depart, arrive);
+            }
             Some(plan::transfer(system, track, depart, target, arrive)?.total_delta_v())
         })
         .collect()
@@ -180,7 +197,12 @@ pub(super) struct Porkchop {
     dragging: bool,
     /// egui's time when the field was made.
     made_at: f64,
+    /// The candidates were worked out from this field's cheapest cells.
+    candidates_taken: bool,
 }
+
+/// The cheapest cells of a planetary field that become candidates, at most.
+const PLOT_CANDIDATES: usize = 6;
 
 /// Where the plot is on screen and what its sides stand for.
 struct Axes<'a> {
@@ -225,7 +247,11 @@ fn nearest(axes: &Axes, candidates: &[plan::Candidate], point: egui::Pos2) -> Op
 
 /// The transfer that departs at `depart` and meets the target `flight` seconds on.
 fn exact(system: &System, track: &Track, target: &str, depart: Instant, flight: f64) -> Option<plan::Candidate> {
-    let target = BodyPath::new(system, system.by_name(target)?);
+    let body = system.by_name(target)?;
+    if planetary::reaches(system, track, body, depart) {
+        return planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight));
+    }
+    let target = BodyPath::new(system, body);
     let transfer = plan::transfer(system, track, depart, &target, depart + TimeDelta::from_seconds(flight))?;
     Some(plan::Candidate {
         depart: transfer.depart,
@@ -253,27 +279,55 @@ impl ManeuverPanel {
         };
         let target_track = install::craft_of(&target).and_then(|craft| missions.track_print(craft));
         let wanted: PlottedFor = (track.craft, target, missions.track_print(track.craft), target_track);
+        let from = track.start().map_or(now, |start| now.max(start));
+        let body = system.by_name(&wanted.1);
+        let beyond = body.is_some_and(|body| planetary::reaches(system, track, body, from));
         let ahead: Vec<plan::Candidate> =
             self.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
         let kept = self.porkchop.as_ref().is_some_and(|porkchop| {
             let field = &porkchop.field;
             field.plotted_for == wanted
                 && (now - field.departures.0).to_seconds() <= PASSED_SHARE * field.span_seconds()
-                && ahead.iter().all(|candidate| field.holds(candidate))
+                // A planetary field is the search itself, and its candidates lie in it.
+                && (beyond || ahead.iter().all(|candidate| field.holds(candidate)))
         });
         // A held mark keeps the plot under it.
         let held = self.porkchop.as_ref().is_some_and(|porkchop| {
             porkchop.dragging || (porkchop.field.plotted_for == wanted && real - porkchop.made_at < REMAKE_SECONDS)
         });
         if !kept && !held {
-            let from = track.start().map_or(now, |start| now.max(start));
-            self.porkchop = Field::spanning(wanted, track, from, &ahead).map(|mut field| {
+            let field = match body.filter(|_| beyond) {
+                Some(body) => planetary::window(system, track, body, now).map(|window| Field::over(wanted, window)),
+                None => Field::spanning(wanted, track, from, &ahead),
+            };
+            self.porkchop = field.map(|mut field| {
                 field.start(system, track);
-                Porkchop { field, texture: None, dragging: false, made_at: real }
+                Porkchop { field, texture: None, dragging: false, made_at: real, candidates_taken: false }
             });
         }
+        let limits = self.limits();
+        let Some(porkchop) = &mut self.porkchop else { return };
+        porkchop.field.collect();
+        let field = &porkchop.field;
+        if let (true, Some(body)) = (beyond && field.arrived() == COLUMNS && !porkchop.candidates_taken, body) {
+            porkchop.candidates_taken = true;
+            // Each floor of the field, solved with the edge of the primary's sphere in it.
+            self.candidates = planetary::minima(&field.costs, ROWS, PLOT_CANDIDATES)
+                .into_iter()
+                .filter_map(|(column, row)| {
+                    let (depart, flight) = field.cell(column, row);
+                    planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight))
+                })
+                .filter(|found| limits.arrive_within.is_none_or(|limit| found.arrive <= from + limit))
+                .collect();
+            self.candidates.sort_by(|a, b| a.depart.cmp(&b.depart));
+        }
+    }
+
+    /// Have the plot give its candidates again, after what they are limited by changed.
+    pub(super) fn retake_plot_candidates(&mut self) {
         if let Some(porkchop) = &mut self.porkchop {
-            porkchop.field.collect();
+            porkchop.candidates_taken = false;
         }
     }
 }
@@ -461,6 +515,51 @@ mod tests {
             .count();
         assert_eq!(differing, 0);
         assert!(field.grid().range().is_some());
+    }
+
+    /// From Earth orbit, Mars is reached by leaving Earth's sphere. The plot covers a
+    /// synodic period, and its cheapest cells become the candidates.
+    #[test]
+    fn a_planetary_target_takes_its_candidates_from_the_plot() {
+        let mut system = System::from_contents(&em_sim::presets::solar_system()).expect("the solar system builds");
+        let mut missions = Missions::default();
+        let ship = CraftId::new();
+        missions.insert_event(ship, Instant::J2000, EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Earth".into(),
+            orbit: OrbitElements::circular(7.0e6, 0.0),
+        });
+        recompile(&mut system, &mut missions);
+        let track = &missions.tracks()[&ship];
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+
+        let mut panel = ManeuverPanel {
+            operation: super::super::planner::Operation::Transfer,
+            target: Some("Mars".into()),
+            ..Default::default()
+        };
+        while !panel.porkchop.as_ref().is_some_and(|porkchop| porkchop.candidates_taken) {
+            panel.advance_porkchop(&missions, &system, track, Instant::J2000, 0.0);
+            std::thread::yield_now();
+        }
+        let field = &panel.porkchop.as_ref().unwrap().field;
+        let days = field.span_seconds() / 86_400.0;
+        assert!((700.0..860.0).contains(&days), "Earth and Mars line up again every 780 days, not {days}");
+        assert!(!panel.candidates.is_empty());
+        for candidate in &panel.candidates {
+            assert!(field.holds(candidate) && candidate.approach == 0.0, "{candidate:?}");
+            assert!((3_000.0..8_000.0).contains(&candidate.delta_v.length()), "{candidate:?}");
+        }
+        // Dragged anywhere on the plot, the transfer is solved the same way.
+        let (depart, flight) = field.cell(COLUMNS / 3, ROWS / 2);
+        let dragged = exact(&system, track, "Mars", depart, flight).expect("a transfer exists there");
+        assert!(dragged.depart >= depart && dragged.arrive == depart + TimeDelta::from_seconds(flight));
+        panel.chosen = Some(dragged);
+        let Some(em_mission::Goal::Transfer { flight_seconds: Some(kept), .. }) = panel.goal() else {
+            panic!("the transfer keeps its flight time")
+        };
+        assert!((kept - (dragged.arrive - dragged.depart).to_seconds()).abs() < 1e-6);
     }
 
     #[test]

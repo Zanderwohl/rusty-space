@@ -288,6 +288,24 @@ adding one of each per frame.
   "Primary" (`em_mission::replan::escape`). An orbit out of the plane the primary moves in comes
   as near that direction as its plane allows. About a body with no parent, and on an orbit that
   is leaving already, there is no solution. The math is `em_sim::flight::maneuver::escape`.
+- **Transfer to another planet.** A Transfer can also aim at a body that orbits what the
+  craft's primary orbits: Mars from Earth orbit, or one moon from another. The flight is two
+  conics. The burn in the parking orbit puts the craft on a hyperbola about the primary, and
+  from the edge of the primary's sphere the craft flies a conic about the parent that reaches
+  the target's center at the arrival time (`em_mission::planetary::transfer`). The solver
+  follows the hyperbola to the edge of the sphere and corrects the velocity at infinity until
+  the craft's velocity there is the one the second conic needs, to within 1e-8 m/s, so the
+  compiled track enters the target's sphere. The burn includes the plane change the hyperbola
+  needs, and is placed in the revolution after the departure asked for where it is least
+  (`em_sim::flight::maneuver::depart`). The plot is the search for these targets. It covers
+  one synodic period of departures, at most four revolutions of the slower body, and flights
+  from half to one and a half times the half-ellipse between the two orbits. Its cells cost
+  the burn plus the speed relative to the target on arrival, with the primary's sphere taken
+  as a point. When the plot is complete, up to six of its cells that are cheaper than every
+  neighbor become the candidates, each solved in full. A cell on the plot's edge is not one.
+  "Approach within" does not apply, and there is no burn at the target: the craft arrives on
+  a flyby through the center. A craft on an orbit with no period has no such transfer. An
+  impulse planned this way keeps its arrival time when an earlier change moves the burn.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to

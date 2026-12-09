@@ -140,13 +140,16 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
 
 #[test]
 fn the_cheapest_cells_of_a_grid_are_its_separate_floors() {
-    // Three columns of four rows: a floor at (0, 1), a deeper one at (2, 2), a flat pair.
+    // Five columns of four rows: a floor at (1, 1), a deeper one at (3, 2) that is flat
+    // into the edge, and the cheapest cell of all on the edge at (0, 3).
     let costs = [
+        Some(5.0), Some(5.0), Some(5.0), Some(0.5),
         Some(5.0), Some(2.0), Some(4.0), Some(6.0),
         Some(7.0), Some(6.0), Some(5.0), None,
         Some(8.0), Some(3.0), Some(1.0), Some(1.0),
+        Some(9.0), Some(9.0), Some(9.0), Some(9.0),
     ];
-    assert_eq!(planetary::minima(&costs, 4, 4), vec![(2, 2), (0, 1)]);
-    assert_eq!(planetary::minima(&costs, 4, 1), vec![(2, 2)]);
+    assert_eq!(planetary::minima(&costs, 4, 4), vec![(3, 2), (1, 1)]);
+    assert_eq!(planetary::minima(&costs, 4, 1), vec![(3, 2)]);
     assert!(planetary::minima(&[], 4, 4).is_empty());
 }

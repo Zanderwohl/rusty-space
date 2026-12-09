@@ -2,7 +2,7 @@
 
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{CraftId, Track, install, plan};
+use em_mission::{CraftId, Track, install, plan, planetary};
 use em_sim::crossing::BodyPath;
 use em_sim::system::System;
 
@@ -62,7 +62,7 @@ fn total_cost(candidate: &plan::Candidate) -> f64 {
 }
 
 impl ManeuverPanel {
-    fn limits(&self) -> plan::Limits {
+    pub(super) fn limits(&self) -> plan::Limits {
         plan::Limits {
             arrive_within: self.arrive_within.0.then(|| TimeDelta::from_days(self.arrive_within.1)),
             approach_within: self.approach_within.0.then_some(self.approach_within.1 * 1_000.0),
@@ -89,6 +89,16 @@ impl ManeuverPanel {
             let period = track.leg_at(now).and_then(|leg| leg.period()).map(|period| period.to_seconds());
             moved.abs() > period.map_or(SEARCH_AGAIN_OPEN_SECONDS, |period| SEARCH_AGAIN_PERIODS * period)
         };
+        let from = track.start().map_or(now, |start| now.max(start));
+        if system.by_name(&wanted.1).is_some_and(|body| planetary::reaches(system, track, body, from)) {
+            // The plot's field is the search, and gives the candidates when it is whole.
+            if self.candidates_for.as_ref().is_none_or(|(searched, ..)| *searched != wanted) {
+                self.candidates.clear();
+                self.retake_plot_candidates();
+                self.candidates_for = Some((wanted, now, real));
+            }
+            return;
+        }
         if let Some((searched, at, real_then)) = &self.candidates_for
             && *searched == wanted
             && (real - real_then < SEARCH_AGAIN_SECONDS || !stale((now - *at).to_seconds()))

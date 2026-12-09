@@ -389,18 +389,22 @@ pub fn maneuver_gizmo(
     }
 }
 
-/// Bodies a transfer by `craft` from about `primary` can aim at: the others orbiting it at
-/// `time`, craft included.
+/// Bodies `craft` about `primary` can aim at: the others orbiting it at `time`, craft
+/// included. With `beyond`, also the others orbiting what `primary` orbits, which a
+/// transfer reaches by leaving `primary`'s sphere.
 fn transfer_targets(
     system: &System,
     craft: CraftId,
     primary: em_sim::id::BodyIndex,
     time: Instant,
+    beyond: bool,
 ) -> Vec<String> {
     let own = install::body_name(craft);
+    let parent = influence::primary_at(system, primary, time).filter(|_| beyond);
     influence::children_at(system, primary, time)
+        .chain(parent.into_iter().flat_map(|parent| influence::children_at(system, parent, time)))
         // `children_at` also lists a craft before its deploy and after its end.
-        .filter(|&body| system.motive(body).exists_at(time))
+        .filter(|&body| body != primary && system.motive(body).exists_at(time))
         .map(|body| system.name(body).to_string())
         .filter(|body| *body != own)
         .collect()
@@ -422,7 +426,8 @@ pub fn sync_targets(
         let transfer = panel.target.as_ref().filter(|target| {
             panel.operation.has_target()
                 && missions.tracks().get(&craft).is_some_and(|track| {
-                    transfer_targets_from(&system.0, track, sim_time.time).contains(target)
+                    let beyond = panel.operation == Operation::Transfer;
+                    transfer_targets_from(&system.0, track, sim_time.time, beyond).contains(target)
                 })
         });
         targets.extend(transfer.cloned());
@@ -474,7 +479,8 @@ pub fn pick_target_by_selecting(
         let track = craft.and_then(|craft| missions.tracks().get(&craft));
         match (track, focused.current_body_id.clone()) {
             (Some(track), Some(picked)) => {
-                if transfer_targets_from(&system.0, track, sim_time.time).contains(&picked) {
+                let beyond = panel.operation == Operation::Transfer;
+                if transfer_targets_from(&system.0, track, sim_time.time, beyond).contains(&picked) {
                     panel.target = Some(picked);
                     panel.picking = false;
                 }
@@ -488,12 +494,12 @@ pub fn pick_target_by_selecting(
 }
 
 /// [`transfer_targets`] for where `track` is at `now`, or at its start when that is later.
-fn transfer_targets_from(system: &System, track: &Track, now: Instant) -> Vec<String> {
+fn transfer_targets_from(system: &System, track: &Track, now: Instant, beyond: bool) -> Vec<String> {
     let from = track.start().map_or(now, |start| now.max(start));
     track
         .leg_at(from)
         .and_then(|leg| system.index_of(leg.primary))
-        .map(|primary| transfer_targets(system, track.craft, primary, from))
+        .map(|primary| transfer_targets(system, track.craft, primary, from, beyond))
         .unwrap_or_default()
 }
 

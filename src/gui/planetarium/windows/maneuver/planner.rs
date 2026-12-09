@@ -523,11 +523,11 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
             });
         }
         Operation::MatchPlane | Operation::MatchVelocity => {
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from));
+            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from, false));
         }
         Operation::Transfer => {
             let before = panel.target.clone();
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from));
+            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from, true));
             if panel.target != before {
                 panel.chosen = None;
             }

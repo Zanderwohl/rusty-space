@@ -194,6 +194,9 @@ pub fn transfer(
 /// The cells of a grid of costs that are cheaper than every cell next to them, cheapest
 /// first, `most` at most. `costs` is column by column, each of `rows` cells; `None` has no
 /// transfer. Returns each as (column, row).
+///
+/// A cell on the grid's edge is left out: the cost may keep falling past the edge, so it
+/// is cheaper than its neighbors without being the bottom of anything.
 pub fn minima(costs: &[Option<f64>], rows: usize, most: usize) -> Vec<(usize, usize)> {
     if rows == 0 {
         return Vec::new();
@@ -204,8 +207,8 @@ pub fn minima(costs: &[Option<f64>], rows: usize, most: usize) -> Vec<(usize, us
         inside.then(|| costs[column as usize * rows + row as usize]).flatten()
     };
     let mut found: Vec<(f64, usize, usize)> = Vec::new();
-    for column in 0..columns as isize {
-        for row in 0..rows as isize {
+    for column in 1..columns as isize - 1 {
+        for row in 1..rows as isize - 1 {
             let Some(cost) = at(column, row) else { continue };
             let least = (-1..=1)
                 .flat_map(|across| (-1..=1).map(move |up| (across, up)))
