@@ -908,6 +908,7 @@ mod tests {
         log.insert(event(craft, seconds(0.0), EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(6.771e6, 0.0),
         }));
@@ -1099,6 +1100,7 @@ mod tests {
                 delta_v: DVec3::X * (speed - (mu / radius).sqrt()),
                 frame: em_mission::BurnFrame::Orbital,
                 exhaust_velocity_m_s: None,
+                finite: false,
                 goal: None,
                 name: None,
             }));

@@ -43,6 +43,7 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
     log.insert(event(tug, start, EventKind::Deploy {
         name: "Tug".into(),
         mass_kg: 8_000.0,
+        propulsion: None,
         primary: earth_name.clone(),
         orbit: OrbitElements::circular(7.0e6, 51.6),
     }));
@@ -57,6 +58,7 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
         child: CraftId::new(),
         name: "Probe".into(),
         mass_kg: 500.0,
+        propulsion: None,
         delta_v: DVec3::X * 400.0,
         frame: BurnFrame::Orbital,
     }));
@@ -65,6 +67,7 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
     log.insert(event(orbiter, start, EventKind::Deploy {
         name: "Selene".into(),
         mass_kg: 20_000.0,
+        propulsion: None,
         primary: earth_name,
         orbit: OrbitElements::circular(6.671e6, 0.0),
     }));
@@ -133,6 +136,7 @@ fn lunar_orbit_insertion(
             delta_v: DVec3::X * prograde,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
+            finite: false,
             goal: None,
         name: None,
         }));

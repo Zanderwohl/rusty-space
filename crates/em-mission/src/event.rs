@@ -6,6 +6,7 @@ use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 pub use em_sim::burn::BurnFrame;
+pub use em_sim::flight::Propulsion;
 
 use crate::id::{AuthorId, CraftId, EventId};
 
@@ -83,8 +84,13 @@ impl Event {
     /// has no JSON form: the number is written as `null` and the event cannot be read back.
     pub fn is_finite(&self) -> bool {
         let numbers = match &self.kind {
-            EventKind::Deploy { mass_kg, orbit, .. } => {
+            EventKind::Deploy { mass_kg, propulsion, orbit, .. } => {
                 mass_kg.is_finite()
+                    && propulsion.is_none_or(|propulsion| {
+                        propulsion.dry_mass_kg.is_finite()
+                            && propulsion.exhaust_velocity_m_s.is_finite()
+                            && propulsion.thrust_n.is_finite()
+                    })
                     && [
                         orbit.semi_major_axis,
                         orbit.eccentricity,
@@ -217,7 +223,11 @@ pub enum EventKind {
     /// A craft appears in orbit. Stands in for a launch from the surface.
     Deploy {
         name: String,
+        /// With its propellant.
         mass_kg: f64,
+        /// The craft's engine and dry mass. Without, impulses are free.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        propulsion: Option<Propulsion>,
         /// `BodyInfo::id` of the body orbited.
         primary: String,
         orbit: OrbitElements,
@@ -227,8 +237,13 @@ pub enum EventKind {
         /// Meters a second, in `frame`.
         delta_v: DVec3,
         frame: BurnFrame,
-        /// With a value, mass falls by the rocket equation. Without one it is unchanged.
+        /// With a value, mass falls by the rocket equation. Without one the craft's own
+        /// engine gives it, and a craft with no engine keeps its mass.
         exhaust_velocity_m_s: Option<f64>,
+        /// Flown as a burn at the craft's thrust, centered on the event's time, in place of
+        /// an instant change. A planner works the impulse out as instantaneous either way.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        finite: bool,
         /// What a planner was asked for when it chose this impulse. Replay ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<Goal>,
@@ -249,8 +264,13 @@ pub enum EventKind {
     Separate {
         child: CraftId,
         name: String,
-        /// Taken from the parent. Must be less than the parent's mass.
+        /// Taken from the parent. Must be less than the parent's mass, and when the parent
+        /// has an engine, no more than its dry mass: a stage carries what it will release
+        /// as dry mass, and none of its propellant leaves with the child.
         mass_kg: f64,
+        /// The child's own engine and dry mass, for a stage that flies on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        propulsion: Option<Propulsion>,
         /// Velocity of the child relative to the parent after separation, in `frame`.
         /// Momentum is conserved, so the parent recoils.
         delta_v: DVec3,

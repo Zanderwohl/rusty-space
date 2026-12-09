@@ -58,6 +58,8 @@ pub struct BurnInput {
     pub position: DVec3,
     pub velocity: DVec3,
     pub mass_kg: f64,
+    /// The mass the burn may not go below, kilograms.
+    pub dry_mass_kg: f64,
     /// Of the primary, m^3/s^2.
     pub mu: f64,
     /// Of the primary, meters. The burn stops if it reaches it.
@@ -101,7 +103,9 @@ impl BurnTable {
             && duration.is_finite()
             && input.thrust_n > 0.0
             && input.exhaust_velocity_m_s > 0.0
-            && input.mass_kg > mass_flow * duration;
+            && input.mass_kg > mass_flow * duration
+            // A burn sized to empty the tanks lands on the dry mass to rounding.
+            && input.mass_kg - mass_flow * duration >= input.dry_mass_kg * (1.0 - 1e-12);
         if !usable {
             return Some(Err(BurnError::NotPossible));
         }

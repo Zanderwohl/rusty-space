@@ -252,6 +252,7 @@ mod tests {
         log.insert(event(1, at(0.0), EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(6.771e6, 0.0),
         }));

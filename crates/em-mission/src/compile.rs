@@ -156,7 +156,7 @@ fn apply(
     let time = event.time;
     let id = Some(event.id.as_u128());
 
-    if let EventKind::Deploy { name, mass_kg, primary, orbit } = &event.kind {
+    if let EventKind::Deploy { name, mass_kg, propulsion, primary, orbit } = &event.kind {
         if builders.contains_key(&event.craft) {
             return Err(Reason::CraftExists);
         }
@@ -168,7 +168,10 @@ fn apply(
         let (position, velocity) = orbit_state(mu, orbit).ok_or(Reason::InvalidOrbit)?;
         let to_ecliptic = orbit.plane.to_ecliptic(system, primary);
         let (position, velocity) = (to_ecliptic * position, to_ecliptic * velocity);
-        let flight = Flight::deploy(system, primary, position, velocity, *mass_kg, time, id)?;
+        let mut flight = Flight::deploy(system, primary, position, velocity, *mass_kg, time, id)?;
+        if let Some(propulsion) = propulsion {
+            flight.equip(*propulsion)?;
+        }
         builders.insert(event.craft, Craft { name: name.clone(), flight });
         return Ok(());
     }
@@ -177,8 +180,12 @@ fn apply(
     match &event.kind {
         EventKind::Deploy { .. } => unreachable!("handled above"),
 
-        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, .. } => {
-            flight.impulse(system, options, time, *delta_v, *frame, *exhaust_velocity_m_s, id)?;
+        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, finite, .. } => {
+            if *finite {
+                flight.finite_impulse(system, options, time, *delta_v, *frame, id)?;
+            } else {
+                flight.impulse(system, options, time, *delta_v, *frame, *exhaust_velocity_m_s, id)?;
+            }
         }
 
         EventKind::Burn { direction, frame, thrust_n, exhaust_velocity_m_s, duration } => {
@@ -192,12 +199,12 @@ fn apply(
             flight.burn(system, options, time, &burn, id)?;
         }
 
-        EventKind::Separate { child, name, mass_kg, delta_v, frame } => {
+        EventKind::Separate { child, name, mass_kg, propulsion, delta_v, frame } => {
             if builders.contains_key(child) {
                 return Err(Reason::CraftExists);
             }
             let flight = &mut builders.get_mut(&event.craft).ok_or(Reason::CraftMissing)?.flight;
-            let spawned = flight.separate(system, options, time, *mass_kg, *delta_v, *frame, id)?;
+            let spawned = flight.separate(system, options, time, *mass_kg, *propulsion, *delta_v, *frame, id)?;
             builders.insert(*child, Craft { name: name.clone(), flight: spawned });
         }
 

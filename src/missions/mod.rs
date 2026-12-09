@@ -637,6 +637,7 @@ mod tests {
                 delta_v: DVec3::X * speed,
                 frame: BurnFrame::Orbital,
                 exhaust_velocity_m_s: None,
+                finite: false,
                 goal: None,
             name: None,
             },
@@ -770,6 +771,7 @@ mod tests {
         let deploy = missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: em_mission::OrbitElements::circular(7.0e6, 0.0),
         });
@@ -800,6 +802,7 @@ mod tests {
         missions.insert_event(craft, Instant::J2000, em_mission::EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: em_mission::OrbitElements::circular(7.0e6, 0.0),
         });
@@ -807,6 +810,7 @@ mod tests {
             delta_v,
             frame: em_mission::BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
+            finite: false,
             goal,
             name: None,
         };

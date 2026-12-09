@@ -11,7 +11,8 @@ use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::replan::{self, pole, surface_radius, track_before};
 use em_mission::{
-    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, PlanePlace, Track, plan, planetary,
+    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, PlanePlace, Propulsion, Track, plan,
+    planetary,
 };
 use em_sim::burn;
 use em_sim::flight::maneuver;
@@ -215,7 +216,8 @@ impl ManeuverPanel {
 
     /// Show the settings the impulse `event` was made from.
     pub(super) fn load(&mut self, event: &Event) {
-        let EventKind::Impulse { goal, name, .. } = &event.kind else { return };
+        let EventKind::Impulse { goal, name, finite, .. } = &event.kind else { return };
+        self.finite = *finite;
         self.at_time = Some(event.time);
         self.name = name.clone();
         (self.chosen, self.flight_seconds, self.picking, self.no_solution) = (None, None, false, false);
@@ -411,6 +413,7 @@ fn values(
     escape: Option<replan::EscapePlan>,
     flyby: Option<planetary::Flyby>,
     returning: Option<replan::ReturnPlan>,
+    propulsion: Option<Propulsion>,
 ) -> Option<DVec3> {
     let (system, track) = (view.system, base.track);
     let basis = track
@@ -518,6 +521,14 @@ fn values(
                 }
             }
             Operation::Circularize | Operation::Capture => {}
+        }
+        // What the burn costs the craft as it is when the burn starts.
+        if let (Some(propulsion), Some(leg)) = (propulsion, track.leg_at(planned.time)) {
+            let mass = leg.mass_at(planned.time);
+            let speed = planned.delta_v.length();
+            let (spent, held) = (propulsion.propellant_kg(mass, speed), mass - propulsion.dry_mass_kg);
+            row(ui, "Propellant", format!("{spent:.1} of {held:.1} kg"));
+            row(ui, "Burn time", duration_text(propulsion.burn_seconds(mass, speed)));
         }
     });
     edited
@@ -702,6 +713,14 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
     }
 }
 
+/// The engine and dry mass `craft` was deployed with.
+fn craft_propulsion(missions: &Missions, craft: em_mission::CraftId) -> Option<Propulsion> {
+    missions.log().for_craft(craft).find_map(|event| match &event.kind {
+        EventKind::Deploy { propulsion, .. } => *propulsion,
+        _ => None,
+    })
+}
+
 /// Half a revolution before `burn`, so a search of one revolution from there finds the
 /// burn nearest it.
 fn revolution_around(track: &Track, burn: Instant) -> Instant {
@@ -791,6 +810,14 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         (panel.chosen, panel.flight_seconds) = (None, None);
     }
     settings(ui, panel, &base, view);
+    let propulsion = craft_propulsion(view.missions, view.track.craft);
+    if propulsion.is_some() {
+        let finite = panel.finite;
+        ui.checkbox(&mut panel.finite, "Finite burn");
+        if view.node.is_some() && panel.finite != finite {
+            actions.push(Action::Finite(panel.finite));
+        }
+    }
     let changed = before != (panel.operation, panel.goal(), panel.at_time);
     let name_before = panel.name.clone();
     // Solved once for the Draft's impulse and for the rows under it.
@@ -838,7 +865,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     };
 
     if view.node.is_none() {
-        panel.draft_node = planned.map(|planned| (view.track.craft, planned, panel.goal()));
+        panel.draft_node = planned.map(|planned| (view.track.craft, planned, panel.goal(), panel.finite));
     }
 
     ui.separator();
@@ -852,7 +879,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     }
     let flyby = planned.as_ref().and_then(|planned| flyby(panel, view, base.track, planned.time));
     if let Some(planned) = &planned
-        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning)
+        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning, propulsion)
     {
         match view.node {
             Some(_) => actions.push(Action::DeltaV(edited)),
@@ -940,6 +967,7 @@ mod tests {
                     delta_v: DVec3::X,
                     frame: BurnFrame::Orbital,
                     exhaust_velocity_m_s: None,
+                    finite: false,
                     goal: Some(goal.clone()),
                     name: None,
                 },
@@ -958,6 +986,7 @@ mod tests {
         missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(7.0e6, 0.0),
         });

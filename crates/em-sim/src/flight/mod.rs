@@ -14,6 +14,7 @@ mod search;
 
 use em_foundations::time::{Instant, TimeDelta};
 use glam::DVec3;
+use serde::{Deserialize, Serialize};
 
 pub use path::{Keyframe, KeyframeKind, Leg, Motion, Path, TrackPath};
 
@@ -51,7 +52,8 @@ pub enum Refusal {
     /// A deploy places the craft beyond the sphere of influence of its primary.
     OutsideSphere,
     /// Mass is not positive, a deployed craft is heavy enough to have a sphere of influence,
-    /// or a separation takes as much as the parent has.
+    /// a dry mass is more than the craft, or a separation takes as much as the parent has
+    /// or more than its dry mass.
     InvalidMass,
     /// The request falls inside a finite burn.
     NotCoasting,
@@ -75,9 +77,36 @@ pub struct Burn {
     pub duration: TimeDelta,
 }
 
+/// What a craft burns with, and the mass it cannot burn.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Propulsion {
+    /// The craft with its tanks empty, kilograms. The rest of its mass is propellant.
+    pub dry_mass_kg: f64,
+    pub exhaust_velocity_m_s: f64,
+    pub thrust_n: f64,
+}
+
+impl Propulsion {
+    /// How long a burn at full thrust takes to change the velocity of a craft of `mass_kg` by
+    /// `delta_v_m_s`, by the rocket equation.
+    pub fn burn_seconds(&self, mass_kg: f64, delta_v_m_s: f64) -> f64 {
+        self.propellant_kg(mass_kg, delta_v_m_s) * self.exhaust_velocity_m_s / self.thrust_n
+    }
+
+    /// The propellant that change of velocity takes.
+    pub fn propellant_kg(&self, mass_kg: f64, delta_v_m_s: f64) -> f64 {
+        mass_kg * (1.0 - em_foundations::math::exp(-delta_v_m_s / self.exhaust_velocity_m_s))
+    }
+}
+
+/// An impulse that would burn for less than this is applied in an instant: a burn of no
+/// length has no table.
+const SHORTEST_BURN_SECONDS: f64 = 1e-3;
+
 pub struct Flight {
     path: Path,
     mass_kg: f64,
+    propulsion: Option<Propulsion>,
     /// The open coast has been searched up to here.
     cursor: Instant,
     joins: usize,
@@ -143,6 +172,25 @@ impl Flight {
         Ok(flight)
     }
 
+    /// Give the craft its engine and its dry mass. Without this an impulse spends nothing
+    /// unless it names an exhaust velocity.
+    pub fn equip(&mut self, propulsion: Propulsion) -> Result<(), Refusal> {
+        let Propulsion { dry_mass_kg, exhaust_velocity_m_s, thrust_n } = propulsion;
+        if !(dry_mass_kg >= 0.0 && dry_mass_kg <= self.mass_kg) {
+            return Err(Refusal::InvalidMass);
+        }
+        let positive = |value: f64| value > 0.0 && value.is_finite();
+        if !(positive(exhaust_velocity_m_s) && positive(thrust_n)) {
+            return Err(Refusal::BurnNotPossible);
+        }
+        self.propulsion = Some(propulsion);
+        Ok(())
+    }
+
+    pub fn propulsion(&self) -> Option<Propulsion> {
+        self.propulsion
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -162,8 +210,44 @@ impl Flight {
         search::advance(system, options, self, until);
     }
 
-    /// An instantaneous change of velocity. With an exhaust velocity it spends mass by the
-    /// rocket equation.
+    /// [`impulse`](Self::impulse) flown as a burn at the engine's thrust, for as long as the
+    /// rocket equation gives. The burn is centered on `time` where the coast it is on
+    /// started early enough, and its direction is `delta_v`'s in `frame` throughout: an
+    /// orbital direction turns with the orbit.
+    ///
+    /// A craft with no engine, and a burn too short to tabulate, get the impulse.
+    pub fn finite_impulse(
+        &mut self,
+        system: &System,
+        options: &Options,
+        time: Instant,
+        delta_v: DVec3,
+        frame: BurnFrame,
+        event: Option<u128>,
+    ) -> Result<(), Refusal> {
+        let seconds = self.propulsion.map(|propulsion| propulsion.burn_seconds(self.mass_kg, delta_v.length()));
+        let (Some(propulsion), Some(seconds)) = (self.propulsion, seconds.filter(|s| *s >= SHORTEST_BURN_SECONDS))
+        else {
+            return self.impulse(system, options, time, delta_v, frame, None, event);
+        };
+        // Lays down any crossing before `time`, so the last leg is the one burned on.
+        self.coast_at(system, options, time)?;
+        let leg_start = self.path.legs.last().map_or(time, |leg| leg.start);
+        // Half before `time` and half after loses least to the burn's length.
+        let start = (time - TimeDelta::from_seconds(0.5 * seconds)).max(leg_start);
+        let burn = Burn {
+            direction: delta_v,
+            frame,
+            thrust_n: propulsion.thrust_n,
+            exhaust_velocity_m_s: propulsion.exhaust_velocity_m_s,
+            duration: TimeDelta::from_seconds(seconds),
+        };
+        self.burn(system, options, start, &burn, event)
+    }
+
+    /// An instantaneous change of velocity. With an exhaust velocity, its own or the
+    /// craft's, it spends mass by the rocket equation, and is refused when that takes the
+    /// craft below its dry mass.
     pub fn impulse(
         &mut self,
         system: &System,
@@ -175,14 +259,19 @@ impl Flight {
         event: Option<u128>,
     ) -> Result<(), Refusal> {
         let coast = self.coast_at(system, options, time)?;
-        let delta_v = coast.to_inertial(frame, delta_v)?;
         let mass_before = self.mass_kg;
-        if let Some(exhaust) = exhaust_velocity_m_s {
+        let exhaust = exhaust_velocity_m_s.or(self.propulsion.map(|propulsion| propulsion.exhaust_velocity_m_s));
+        if let Some(exhaust) = exhaust {
             if exhaust.is_nan() || exhaust <= 0.0 {
                 return Err(Refusal::BurnNotPossible);
             }
-            self.mass_kg *= em_foundations::math::exp(-delta_v.length() / exhaust);
+            let after = self.mass_kg * em_foundations::math::exp(-delta_v.length() / exhaust);
+            if self.propulsion.is_some_and(|propulsion| after < propulsion.dry_mass_kg) {
+                return Err(Refusal::BurnNotPossible);
+            }
+            self.mass_kg = after;
         }
+        let delta_v = coast.to_inertial(frame, delta_v)?;
         if let Err(refusal) =
             self.push_coast(system, coast.primary, coast.position, coast.velocity + delta_v, time)
         {
@@ -212,6 +301,7 @@ impl Flight {
             position: coast.position,
             velocity: coast.velocity,
             mass_kg: self.mass_kg,
+            dry_mass_kg: self.propulsion.map_or(0.0, |propulsion| propulsion.dry_mass_kg),
             mu,
             surface_radius: system.radius(coast.primary),
             direction: burn.direction,
@@ -264,19 +354,24 @@ impl Flight {
 
     /// Part of the craft leaves as a new craft of `mass_kg`, with `delta_v` between the
     /// two. Momentum is conserved about the pair's common velocity.
+    ///
+    /// What leaves comes out of the parent's dry mass, and the parent keeps its propellant:
+    /// a stage carries the stages above it as dry mass. `propulsion` is the child's own.
     pub fn separate(
         &mut self,
         system: &System,
         options: &Options,
         time: Instant,
         mass_kg: f64,
+        propulsion: Option<Propulsion>,
         delta_v: DVec3,
         frame: BurnFrame,
         event: Option<u128>,
     ) -> Result<Flight, Refusal> {
         let coast = self.coast_at(system, options, time)?;
         let parent_mass = self.mass_kg - mass_kg;
-        if !(mass_kg > 0.0 && parent_mass > 0.0) {
+        let from_dry = self.propulsion.is_none_or(|parent| mass_kg <= parent.dry_mass_kg);
+        if !(mass_kg > 0.0 && parent_mass > 0.0 && from_dry) {
             return Err(Refusal::InvalidMass);
         }
         let delta_v = coast.to_inertial(frame, delta_v)?;
@@ -284,6 +379,9 @@ impl Flight {
         let parent_velocity = coast.velocity - delta_v * (mass_kg / self.mass_kg);
 
         let mut child = Flight::new(mass_kg, time);
+        if let Some(propulsion) = propulsion {
+            child.equip(propulsion)?;
+        }
         child.push_coast(system, coast.primary, coast.position, child_velocity, time)?;
         child.keyframe(time, KeyframeKind::Separated, event);
 
@@ -294,6 +392,9 @@ impl Flight {
         {
             self.mass_kg = mass_before;
             return Err(refusal);
+        }
+        if let Some(propulsion) = &mut self.propulsion {
+            propulsion.dry_mass_kg -= mass_kg;
         }
         self.joins = 0;
         self.keyframe(time, KeyframeKind::Separate, event);
@@ -332,6 +433,10 @@ impl Flight {
             host.mass_kg -= arriving_mass;
             return Err(refusal);
         }
+        // The arriving craft's propellant joins the host's, and the rest of it is dry mass.
+        if let Some(propulsion) = &mut host.propulsion {
+            propulsion.dry_mass_kg += self.propulsion.map_or(arriving_mass, |arriving| arriving.dry_mass_kg);
+        }
         host.joins = 0;
         host.keyframe(time, KeyframeKind::Docked, event);
         self.finish(time, KeyframeKind::Dock, event);
@@ -351,7 +456,7 @@ impl Flight {
     }
 
     fn new(mass_kg: f64, at: Instant) -> Self {
-        Self { path: Path::default(), mass_kg, cursor: at, joins: 0 }
+        Self { path: Path::default(), mass_kg, propulsion: None, cursor: at, joins: 0 }
     }
 
     fn keyframe(&mut self, time: Instant, kind: KeyframeKind, event: Option<u128>) {

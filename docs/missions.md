@@ -337,6 +337,28 @@ adding one of each per frame.
   target's motion has no before or after, and has no solution with a side. In the candidate
   table a transfer with a side lists the periapsis distance from the target's center under
   "Miss" and the speed there under "Rel V".
+- **Ship parameters.** The Craft window, which places a new craft, has "Engine". With it on,
+  the craft has "Dry mass", "Exhaust velocity" and "Thrust" (`em_mission::Propulsion` on
+  `EventKind::Deploy`), and the window shows the ΔV the propellant gives and the acceleration
+  full and empty. "Mass" is the craft with its propellant. An impulse then spends propellant
+  by the rocket equation, and one that would take the craft below its dry mass does not
+  apply. A craft with no engine flies impulses for free, as before.
+- **Finite burns.** An impulse is instantaneous unless "Finite burn" is ticked in the
+  Maneuver window, which a craft with an engine offers (`finite` on `EventKind::Impulse`). A
+  finite impulse is flown as a burn at the craft's thrust for the time the rocket equation
+  gives, so the acceleration rises as propellant goes. The burn is centered on the impulse's
+  time where the coast it is on started early enough, and starts with that coast otherwise.
+  Its direction is the impulse's in the impulse's frame throughout, so a prograde burn turns
+  with the orbit. Every planner works the impulse out as instantaneous, and replanning
+  reads the track without the impulse's own burn (`replan::track_before`), so a ticked
+  impulse keeps its numbers and the track shows what a burn of that length does. A 1 km/s
+  prograde burn of 425 s in low Earth orbit reaches an apoapsis a little under the
+  instantaneous one. The window shows "Propellant", used and held, and "Burn time" for any
+  impulse of a craft with an engine.
+- **Staging.** A separated craft comes out of its parent's dry mass, and the parent keeps
+  its propellant: a stage carries the stages above it as dry mass. `Separate` takes the
+  child's own `propulsion`. A child heavier than the parent's dry mass does not apply. A
+  craft that docks adds its dry mass to its host's, and its propellant to the host's.
 - **Return.** "Return" leaves a moon for an orbit about its parent with an apsis at
   "Altitude" above the parent (`Goal::Return`, `em_mission::replan::return_from`). An
   altitude below the moon is the periapsis, and the craft leaves against the moon's motion.
@@ -506,7 +528,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
-| Maneuver editor, the rest | Finite burns, separation and docking have no editor. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
+| Maneuver editor, the rest | A `Burn` event of a set duration, separation and docking have no editor. No planner accounts for a burn's length. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |

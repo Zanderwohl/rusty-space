@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::Instant;
 use em_foundations::kepler::state;
-use em_mission::{CraftId, Event, EventId, EventKind, OrbitElements, Plane, Reason, install};
+use em_mission::{CraftId, Event, EventId, EventKind, OrbitElements, Plane, Propulsion, Reason, install};
 use em_sim::system::System;
 
 use super::maneuver::REFUSED_COLOR;
@@ -16,6 +16,11 @@ use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
 const NEW_CRAFT_MASS_KG: f64 = 1_000.0;
+/// An engine switched on starts as a storable-propellant stage: this share of the craft dry,
+/// which with this exhaust velocity gives about 2.9 km/s.
+const NEW_DRY_SHARE: f64 = 0.4;
+const NEW_EXHAUST_VELOCITY_M_S: f64 = 3_200.0;
+const NEW_THRUST_N: f64 = 2_000.0;
 /// A new craft starts in a circular orbit this far above the surface, as a fraction of the
 /// body's radius, and no lower than [`MIN_NEW_ALTITUDE_M`].
 const NEW_ALTITUDE_RADII: f64 = 0.05;
@@ -88,6 +93,7 @@ pub fn draft_new_craft(
         kind: EventKind::Deploy {
             name: new_craft_name(missions),
             mass_kg: NEW_CRAFT_MASS_KG,
+            propulsion: None,
             primary,
             orbit: OrbitElements {
                 plane: match orientation {
@@ -145,7 +151,8 @@ pub fn deploy_window(
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let Some(draft) = missions.draft().cloned() else { return };
-    let EventKind::Deploy { name, mass_kg, primary, orbit } = &draft.kind else { return };
+    let EventKind::Deploy { name, mass_kg, propulsion, primary, orbit } = &draft.kind else { return };
+    let mut propulsion = *propulsion;
     let system = &system.0;
     let (mut name, mut mass_kg, mut primary, mut orbit) = (name.clone(), *mass_kg, primary.clone(), *orbit);
     let mut time = draft.time;
@@ -176,6 +183,51 @@ pub fn deploy_window(
             ui.label("Mass");
             ui.add(egui::DragValue::new(&mut mass_kg).speed(10.0).range(1.0..=9.9e8).suffix(" kg"));
             ui.end_row();
+
+            ui.label("Engine");
+            let mut has_engine = propulsion.is_some();
+            ui.checkbox(&mut has_engine, "");
+            ui.end_row();
+            match (has_engine, &mut propulsion) {
+                (true, None) => {
+                    propulsion = Some(Propulsion {
+                        dry_mass_kg: NEW_DRY_SHARE * mass_kg,
+                        exhaust_velocity_m_s: NEW_EXHAUST_VELOCITY_M_S,
+                        thrust_n: NEW_THRUST_N,
+                    });
+                }
+                (false, Some(_)) => propulsion = None,
+                _ => {}
+            }
+            if let Some(propulsion) = &mut propulsion {
+                // The dry mass cannot be more than the craft.
+                propulsion.dry_mass_kg = propulsion.dry_mass_kg.min(mass_kg);
+                ui.label("Dry mass");
+                ui.add(egui::DragValue::new(&mut propulsion.dry_mass_kg).speed(10.0).range(0.0..=mass_kg).suffix(" kg"));
+                ui.end_row();
+
+                ui.label("Exhaust velocity");
+                let exhaust = egui::DragValue::new(&mut propulsion.exhaust_velocity_m_s).speed(10.0).suffix(" m/s");
+                ui.add(exhaust.range(1.0..=3.0e8));
+                ui.end_row();
+
+                ui.label("Thrust");
+                ui.add(egui::DragValue::new(&mut propulsion.thrust_n).speed(10.0).range(1e-3..=1.0e9).suffix(" N"));
+                ui.end_row();
+
+                ui.label("ΔV");
+                let delta_v = propulsion.exhaust_velocity_m_s * (mass_kg / propulsion.dry_mass_kg).ln();
+                ui.label(if delta_v.is_finite() { format!("{delta_v:.0} m/s") } else { "—".to_string() });
+                ui.end_row();
+
+                ui.label("Acceleration");
+                let (full, empty) = (propulsion.thrust_n / mass_kg, propulsion.thrust_n / propulsion.dry_mass_kg);
+                ui.label(match empty.is_finite() {
+                    true => format!("{full:.3} to {empty:.3} m/s²"),
+                    false => format!("{full:.3} m/s²"),
+                });
+                ui.end_row();
+            }
 
             ui.label("Primary");
             egui::ComboBox::from_id_salt("deploy_primary").selected_text(display(&primary)).show_ui(ui, |ui| {
@@ -303,7 +355,7 @@ pub fn deploy_window(
         }
     }
 
-    let kind = EventKind::Deploy { name, mass_kg, primary, orbit };
+    let kind = EventKind::Deploy { name, mass_kg, propulsion, primary, orbit };
     let edited = Event { time, kind, ..draft.clone() };
     if edited != draft
         && edited.is_finite()

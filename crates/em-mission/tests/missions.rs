@@ -39,6 +39,7 @@ fn deploy(id: u128, craft: CraftId, time: Instant, mass_kg: f64, radius: f64) ->
     event(id, craft, time, EventKind::Deploy {
         name: "Ship".into(),
         mass_kg,
+        propulsion: None,
         primary: "Earth".into(),
         orbit: OrbitElements::circular(radius, 0.0),
     })
@@ -49,6 +50,7 @@ fn prograde(id: u128, craft: CraftId, time: Instant, delta_v: f64) -> Event {
         delta_v: DVec3::X * delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
+        finite: false,
         goal: None,
     name: None,
     })
@@ -262,6 +264,7 @@ fn an_inertial_impulse_with_an_exhaust_velocity_spends_mass() {
             delta_v: DVec3::new(0.0, 0.0, 300.0),
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: Some(3_000.0),
+            finite: false,
             goal: None,
         name: None,
         }),
@@ -340,6 +343,7 @@ fn separate(id: u128, time: Instant, delta_v: f64) -> Event {
         child: PROBE,
         name: "Probe".into(),
         mass_kg: 500.0,
+        propulsion: None,
         delta_v: DVec3::X * delta_v,
         frame: BurnFrame::Orbital,
     })
@@ -421,6 +425,7 @@ fn an_orbit_through_the_surface_ends_in_an_impact() {
     let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
         name: "Lawn dart".into(),
         mass_kg: 100.0,
+        propulsion: None,
         primary: "Earth".into(),
         orbit: OrbitElements {
             semi_major_axis: 5.0e6,
@@ -483,6 +488,7 @@ fn a_planned_rendezvous_docks() {
         event(2, station, seconds(0.0), EventKind::Deploy {
             name: "Station".into(),
             mass_kg: 50_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements { true_anomaly_deg: 11.0, ..OrbitElements::circular(7.2e6, 3.0) },
         }),
@@ -514,6 +520,7 @@ fn a_planned_rendezvous_can_wait_several_revolutions() {
         event(2, station, seconds(0.0), EventKind::Deploy {
             name: "Station".into(),
             mass_kg: 50_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements { true_anomaly_deg: 140.0, ..OrbitElements::circular(7.2e6, 3.0) },
         }),
@@ -550,6 +557,7 @@ fn the_closest_approach_of_a_transfer_is_its_arrival() {
         event(2, station, seconds(0.0), EventKind::Deploy {
             name: "Station".into(),
             mass_kg: 50_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements { true_anomaly_deg: 11.0, ..OrbitElements::circular(7.2e6, 3.0) },
         }),
@@ -576,6 +584,7 @@ fn the_closest_approach_of_a_transfer_is_its_arrival() {
         delta_v: approach.relative_velocity,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
+        finite: false,
         goal: None,
     name: None,
     }));
@@ -599,6 +608,7 @@ fn transfer_candidates_wait_for_the_phase() {
         event(2, station, seconds(0.0), EventKind::Deploy {
             name: "Station".into(),
             mass_kg: 50_000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements { true_anomaly_deg: 90.0, ..OrbitElements::circular(7.2e6, 0.0) },
         }),
@@ -641,6 +651,7 @@ fn station_at(id: u128, radius: f64) -> Event {
     event(id, PROBE, seconds(0.0), EventKind::Deploy {
         name: "Station".into(),
         mass_kg: 50_000.0,
+        propulsion: None,
         primary: "Earth".into(),
         orbit: OrbitElements { true_anomaly_deg: 90.0, ..OrbitElements::circular(radius, 0.0) },
     })
@@ -753,6 +764,7 @@ fn events_at_one_instant_apply_by_kind_whatever_their_ids() {
             child: grandchild,
             name: "Cubesat".into(),
             mass_kg: 5.0,
+            propulsion: None,
             delta_v: DVec3::Y,
             frame: BurnFrame::Orbital,
         }),
@@ -854,6 +866,7 @@ fn a_periapsis_set_below_the_surface_ends_the_craft_at_impact() {
         delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
+        finite: false,
         goal: None,
     name: None,
     }));
@@ -896,6 +909,7 @@ fn a_deploy_is_oriented_to_the_plane_it_names() {
         let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 100.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements { plane, ..OrbitElements::circular(7.2e6, 0.0) },
         })]);
@@ -930,6 +944,7 @@ fn a_later_impulse_follows_a_change_to_an_earlier_one() {
         delta_v: first.delta_v,
         frame: first.frame,
         exhaust_velocity_m_s: None,
+        finite: false,
         goal: Some(goal),
         name: None,
     }));
@@ -975,6 +990,7 @@ fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
         delta_v: first.departure_delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
+        finite: false,
         goal: Some(Goal::Transfer { target: "Luna".into(), flight_seconds: Some(flight), pass: None }),
         name: None,
     }));
@@ -1016,6 +1032,7 @@ fn an_escape_leaves_faster_or_slower_than_its_primary() {
             delta_v: planned.delta_v,
             frame: planned.frame,
             exhaust_velocity_m_s: None,
+            finite: false,
             goal: Some(goal),
             name: None,
         }));
@@ -1068,6 +1085,7 @@ fn an_escape_from_an_eccentric_orbit_is_not_rewritten_when_planned_again() {
             delta_v: planned.delta_v,
             frame: planned.frame,
             exhaust_velocity_m_s: None,
+            finite: false,
             goal: Some(goal.clone()),
             name: None,
         }));
@@ -1090,6 +1108,7 @@ fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
         let mut log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Luna".into(),
             orbit: OrbitElements::circular(1.837e6, 0.0),
         })]);
@@ -1102,6 +1121,7 @@ fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
             delta_v: found.delta_v,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
+            finite: false,
             goal: Some(goal),
             name: None,
         }));
@@ -1126,6 +1146,7 @@ fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
     let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
         name: "Ship".into(),
         mass_kg: 1000.0,
+        propulsion: None,
         primary: "Luna".into(),
         orbit: OrbitElements::circular(1.837e6, 0.0),
     })]);
@@ -1159,4 +1180,149 @@ fn a_capture_passes_over_the_hyperbola_a_burn_starts() {
     assert!(position.dot(velocity) < 0.0, "and the craft is still on the way down");
     let base = Base { track, from: seconds(0.0), at_time: seconds(0.0) };
     assert!(replan::impulse(&system, &base, &Goal::Capture { apoapsis_altitude_m: None }, None).is_none());
+}
+
+fn engined(id: u128, craft: CraftId, time: Instant) -> Event {
+    event(id, craft, time, EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1000.0,
+        propulsion: Some(em_mission::Propulsion { dry_mass_kg: 400.0, exhaust_velocity_m_s: 3000.0, thrust_n: 2000.0 }),
+        primary: "Earth".into(),
+        orbit: OrbitElements::circular(LEO_RADIUS, 0.0),
+    })
+}
+
+fn impulse(id: u128, time: Instant, delta_v: f64, finite: bool, goal: Option<em_mission::Goal>) -> Event {
+    event(id, SHIP, time, EventKind::Impulse {
+        delta_v: DVec3::X * delta_v,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+        finite,
+        goal,
+        name: None,
+    })
+}
+
+/// A craft with an engine spends propellant on an impulse by the rocket equation, and an
+/// impulse that needs more than it holds does not apply.
+#[test]
+fn an_impulse_spends_the_crafts_propellant_and_stops_at_its_dry_mass() {
+    let system = system();
+    let options = Options::default();
+    let log = log_of([engined(1, SHIP, seconds(0.0)), impulse(2, seconds(600.0), 1000.0, false, None)]);
+    let flown = compile(&system, &log, &options);
+    assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+    let after = flown.tracks[&SHIP].legs.last().unwrap();
+    let wanted = 1000.0 * (-1000.0_f64 / 3000.0).exp();
+    assert!((after.mass_kg - wanted).abs() < 1e-9, "{} kg", after.mass_kg);
+
+    // 1000 kg to 400 kg is 3000 ln 2.5 = 2749 m/s. The second impulse passes that.
+    let log = log_of([
+        engined(1, SHIP, seconds(0.0)),
+        impulse(2, seconds(600.0), 1000.0, false, None),
+        impulse(3, seconds(1200.0), 1800.0, false, None),
+    ]);
+    let flown = compile(&system, &log, &options);
+    assert_eq!(flown.issues.len(), 1, "{:?}", flown.issues);
+    assert_eq!(flown.issues[0].event, EventId::from_u128(3));
+    assert!((flown.tracks[&SHIP].legs.last().unwrap().mass_kg - wanted).abs() < 1e-9);
+}
+
+/// A finite impulse is a burn centered on its time that ends at the mass the instant one
+/// leaves, and it raises the orbit a little less.
+#[test]
+fn a_finite_impulse_is_a_burn_centered_on_its_time() {
+    use em_mission::Motion;
+
+    let system = system();
+    let options = Options::default();
+    let fly = |finite: bool| {
+        let log = log_of([engined(1, SHIP, seconds(0.0)), impulse(2, seconds(3000.0), 1000.0, finite, None)]);
+        let flown = compile(&system, &log, &options);
+        assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+        flown.tracks[&SHIP].clone()
+    };
+    let (instant, burned) = (fly(false), fly(true));
+    let burn = burned.legs.iter().find(|leg| matches!(leg.motion, Motion::Burn(_))).expect("a burn leg");
+    let spent = 1000.0 * (1.0 - (-1000.0_f64 / 3000.0).exp());
+    let length = spent * 3000.0 / 2000.0;
+    let (start, end) = (burn.start, burn.end.unwrap());
+    assert!(((end - start).to_seconds() - length).abs() < 1e-6, "{:?}", end - start);
+    assert!(((seconds(3000.0) - start).to_seconds() - 0.5 * length).abs() < 1e-6);
+    let after = burned.legs.last().unwrap();
+    assert!((after.mass_kg - (1000.0 - spent)).abs() < 1e-6, "{} kg", after.mass_kg);
+
+    let apoapsis = |track: &em_mission::Track| {
+        let Motion::Coast { arc, .. } = &track.legs.last().unwrap().motion else { panic!("a coast") };
+        arc.apoapsis().expect("a closed orbit")
+    };
+    let (sharp, spread) = (apoapsis(&instant), apoapsis(&burned));
+    assert!(spread < sharp && spread > 0.9 * sharp, "{spread} m against {sharp}");
+}
+
+/// A finite impulse with a goal is planned against the track without its own burn, so it
+/// is found again as it is.
+#[test]
+fn a_finite_impulse_is_planned_again_as_it_is() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{BurnPlace, Goal};
+
+    let system = system();
+    let options = Options::default();
+    let mut log = log_of([engined(1, SHIP, seconds(0.0))]);
+    let parked = compile(&system, &log, &options);
+    let goal = Goal::Apoapsis { at: BurnPlace::Time, altitude_m: 2_000.0e3 };
+    let base = Base { track: &parked.tracks[&SHIP], from: seconds(3000.0), at_time: seconds(3000.0) };
+    let planned = replan::impulse(&system, &base, &goal, None).unwrap();
+    log.insert(event(2, SHIP, planned.time, EventKind::Impulse {
+        delta_v: planned.delta_v,
+        frame: planned.frame,
+        exhaust_velocity_m_s: None,
+        finite: true,
+        goal: Some(goal),
+        name: None,
+    }));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+}
+
+/// A stage carries the stage above it as dry mass. Releasing it leaves the parent its
+/// propellant, the child flies on its own engine, and a child heavier than the parent's dry
+/// mass would take propellant with it and is refused.
+#[test]
+fn a_separated_stage_comes_out_of_the_dry_mass() {
+    let system = system();
+    let options = Options::default();
+    let upper = em_mission::Propulsion { dry_mass_kg: 100.0, exhaust_velocity_m_s: 3000.0, thrust_n: 500.0 };
+    let release = |mass_kg: f64| {
+        event(2, SHIP, seconds(600.0), EventKind::Separate {
+            child: PROBE,
+            name: "Upper".into(),
+            mass_kg,
+            propulsion: Some(upper),
+            delta_v: DVec3::X,
+            frame: BurnFrame::Orbital,
+        })
+    };
+    let child_burn = event(3, PROBE, seconds(1200.0), EventKind::Impulse {
+        delta_v: DVec3::X * 3000.0,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+        finite: false,
+        goal: None,
+        name: None,
+    });
+    // The parent's 600 kg of propellant is still there: 700 kg down to 100 kg dry.
+    let parent_burn = impulse(4, seconds(1200.0), 3000.0 * 7.0_f64.ln() - 1.0, false, None);
+    let log = log_of([engined(1, SHIP, seconds(0.0)), release(300.0), child_burn.clone(), parent_burn]);
+    let flown = compile(&system, &log, &options);
+    assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+    let child = flown.tracks[&PROBE].legs.last().unwrap().mass_kg;
+    assert!((child - 300.0 * (-1.0_f64).exp()).abs() < 1e-9, "{child} kg");
+    let parent = flown.tracks[&SHIP].legs.last().unwrap().mass_kg;
+    assert!(parent > 100.0 && parent < 100.1, "{parent} kg");
+
+    let log = log_of([engined(1, SHIP, seconds(0.0)), release(450.0)]);
+    let flown = compile(&system, &log, &options);
+    assert_eq!(flown.issues.len(), 1, "{:?}", flown.issues);
+    assert!(!flown.tracks.contains_key(&PROBE));
 }

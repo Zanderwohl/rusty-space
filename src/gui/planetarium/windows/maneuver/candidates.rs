@@ -280,6 +280,7 @@ mod tests {
         missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
             name: "Ship".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(7.0e6, 0.0),
         });

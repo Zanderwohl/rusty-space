@@ -71,7 +71,11 @@ impl<'a> Base<'a> {
 /// left to coast on.
 pub fn track_before(track: &Track, time: Instant) -> Track {
     let mut before = track.clone();
-    before.path.legs.retain(|leg| leg.start < time);
+    // An impulse flown as a burn starts before its own time. That burn is the impulse's.
+    let burning = |leg: &em_sim::flight::Leg| {
+        matches!(leg.motion, em_sim::flight::Motion::Burn(_)) && leg.end.is_some_and(|end| end >= time)
+    };
+    before.path.legs.retain(|leg| leg.start < time && !burning(leg));
     if let Some(last) = before.path.legs.last_mut() {
         last.end = None;
     }

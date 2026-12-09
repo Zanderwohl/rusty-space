@@ -143,6 +143,7 @@ mod tests {
                 primary: "Earth".into(),
                 orbit: OrbitElements::circular(7.0e6, 51.6),
                 mass_kg: 4000.0,
+                propulsion: None,
             },
         });
         log.insert(Event {

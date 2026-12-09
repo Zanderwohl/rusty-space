@@ -138,12 +138,17 @@ fn vector(v: DVec3, frame: BurnFrame) -> String {
 
 fn event_rows(ui: &mut egui::Ui, missions: &Missions, system: &em_sim::system::System, event: &Event) {
     match &event.kind {
-        EventKind::Deploy { name, mass_kg, primary, orbit } => {
+        EventKind::Deploy { name, mass_kg, propulsion, primary, orbit } => {
             let primary = system
                 .by_name(primary)
                 .map_or(primary.clone(), |body| system.info(body).display_name().to_string());
             row(ui, "Name", name.clone());
             row(ui, "Mass", format!("{mass_kg:.0} kg"));
+            if let Some(propulsion) = propulsion {
+                row(ui, "Dry mass", format!("{:.0} kg", propulsion.dry_mass_kg));
+                row(ui, "Exhaust velocity", format!("{:.0} m/s", propulsion.exhaust_velocity_m_s));
+                row(ui, "Thrust", format!("{:.1} N", propulsion.thrust_n));
+            }
             row(ui, "Primary", primary);
             row(ui, "Semi-major axis", format!("{:.1} km", orbit.semi_major_axis / 1_000.0));
             row(ui, "Eccentricity", format!("{:.4}", orbit.eccentricity));

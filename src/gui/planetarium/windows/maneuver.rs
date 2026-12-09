@@ -111,7 +111,9 @@ pub struct ManeuverPanel {
     name: Option<String>,
     /// The Draft as the window last showed it: its craft, impulse and settings. `None`
     /// while an impulse is selected or the window is not shown.
-    draft_node: Option<(CraftId, planner::Planned, Option<Goal>)>,
+    draft_node: Option<(CraftId, planner::Planned, Option<Goal>, bool)>,
+    /// The impulse is flown as a burn at the craft's thrust.
+    finite: bool,
     /// The selected impulse the settings were read from. `None` for the Draft.
     loaded: Option<EventId>,
     /// The last change to the selected impulse's settings had no solution.
@@ -154,6 +156,7 @@ impl Default for ManeuverPanel {
             custom_delta_v: DVec3::ZERO,
             name: None,
             draft_node: None,
+            finite: false,
             loaded: None,
             no_solution: false,
             porkchop: None,
@@ -203,7 +206,7 @@ pub(super) fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, de
         author: missions.author(),
         craft,
         time,
-        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None, goal: None, name: None },
+        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None, finite: false, goal: None, name: None },
     }
 }
 
@@ -269,7 +272,7 @@ pub fn maneuver_gizmo(
     let node = missions.draft().cloned();
     let (craft, node_time) = match (&node, &panel.draft_node) {
         (Some(node), _) => (node.craft, node.time),
-        (None, Some((craft, planned, _))) => (*craft, planned.time),
+        (None, Some((craft, planned, ..))) => (*craft, planned.time),
         (None, None) => return,
     };
     let Some(track) = missions.tracks().get(&craft) else { return };
@@ -277,7 +280,7 @@ pub fn maneuver_gizmo(
     let Some(basis) = burn::orbital_basis(position, velocity) else { return };
     let delta_v = match (&node, &panel.draft_node) {
         (Some(node), _) => orbital_delta_v(&node.kind, basis),
-        (None, Some((_, planned, _))) => Some(match planned.frame {
+        (None, Some((_, planned, ..))) => Some(match planned.frame {
             BurnFrame::Orbital => planned.delta_v,
             BurnFrame::Inertial => basis.transpose() * planned.delta_v,
         }),
@@ -533,6 +536,8 @@ enum Action {
     SelectDraft,
     DeltaV(DVec3),
     Name(Option<String>),
+    /// The selected impulse is flown as a burn, or in an instant.
+    Finite(bool),
     /// The selected impulse, worked out again from changed settings.
     Rewrite(planner::Planned, Option<Goal>),
     /// The Draft joins the log, with its settings and its name.
@@ -634,6 +639,11 @@ pub fn maneuver_window(
                     rewrite(event, planned, goal);
                 }
             }
+            Action::Finite(wanted) => {
+                if let Some(Event { kind: EventKind::Impulse { finite, .. }, .. }) = missions.edit_draft() {
+                    *finite = wanted;
+                }
+            }
             Action::Name(wanted) => {
                 if let Some(Event { kind: EventKind::Impulse { name, .. }, .. }) = missions.edit_draft() {
                     *name = wanted;
@@ -642,8 +652,8 @@ pub fn maneuver_window(
             Action::Save(planned, goal, wanted) => {
                 let mut event = new_impulse(&missions, craft, planned.time, planned.delta_v, planned.frame);
                 rewrite(&mut event, planned, goal);
-                if let EventKind::Impulse { name, .. } = &mut event.kind {
-                    *name = wanted;
+                if let EventKind::Impulse { name, finite, .. } = &mut event.kind {
+                    (*name, *finite) = (wanted, panel.finite);
                 }
                 missions.draft_new(event);
                 missions.commit_draft();
@@ -668,6 +678,7 @@ mod tests {
         missions.insert_event(craft, Instant::J2000, EventKind::Deploy {
             name: name.into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(7.0e6, 0.0),
         });
@@ -769,6 +780,7 @@ mod tests {
         missions.insert_event(station, Instant::J2000, EventKind::Deploy {
             name: "Station".into(),
             mass_kg: 1000.0,
+            propulsion: None,
             primary: "Earth".into(),
             orbit: OrbitElements::circular(7.2e6, 3.0),
         });
