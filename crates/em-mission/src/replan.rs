@@ -15,6 +15,7 @@ use crate::event::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Plan
 use crate::id::CraftId;
 use crate::log::MissionLog;
 use crate::plan::{self, Approach};
+use crate::planetary;
 use crate::track::Track;
 
 /// An impulse a [`Goal`] asks for.
@@ -143,9 +144,15 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
             Some(orbital(found.burn.time, found.burn.delta_v))
         }
         Goal::Transfer { target, flight_seconds } => {
-            let target = BodyPath::new(system, system.by_name(target)?);
+            let body = system.by_name(target)?;
             let depart = base.at_time;
             let arrive = depart + TimeDelta::from_seconds((*flight_seconds)?);
+            if planetary::reaches(system, track, body, depart) {
+                // The burn is looked for within a revolution, as an apsis is.
+                let found = planetary::transfer(system, track, body, base.from, arrive)?;
+                return Some(Planned { time: found.depart, delta_v: found.delta_v, frame: BurnFrame::Inertial });
+            }
+            let target = BodyPath::new(system, body);
             let transfer = plan::transfer(system, track, depart, &target, arrive)?;
             Some(Planned { time: depart, delta_v: transfer.departure_delta_v, frame: BurnFrame::Inertial })
         }
@@ -201,8 +208,10 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
 /// Planning an impulse again from an unchanged track gives the same numbers, to rounding.
 /// An `Instant` in this century is exact to about 1e-7 s, and a burn found by a search can
 /// land one step either side, which moves its size by more than f64 rounding does.
+/// A burn in simulation axes turns with the orbit, by a hundredth of a millimeter a second
+/// for each microsecond in low orbit.
 const SAME_SECONDS: f64 = 1e-6;
-const SAME_M_S: f64 = 1e-5;
+const SAME_M_S: f64 = 1e-4;
 
 /// Work out again each of `craft`'s impulses that has a goal, earliest first, each against
 /// the track the ones before it leave. An impulse that comes out different is overwritten
@@ -239,6 +248,10 @@ pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: C
             continue;
         }
         (*delta_v, *frame) = (planned.delta_v, planned.frame);
+        // A transfer whose burn moves still arrives when it did.
+        if let Goal::Transfer { flight_seconds: Some(flight), .. } = goal {
+            *flight -= (planned.time - event.time).to_seconds();
+        }
         event.time = planned.time;
         log.overwrite(event.clone());
         rewritten.push(event);

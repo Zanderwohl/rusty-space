@@ -353,26 +353,106 @@ pub fn escape(
     // `along` is flat at its greatest, which leaves the time loose by the square root of
     // the rounding. `short` crosses zero there, and a later burn turns the exit further.
     let short = |seconds: f64| leaving(seconds).map(|found| found.short);
-    let brackets = |low: f64, high: f64| {
-        matches!((short(low), short(high)), (Some(low), Some(high)) if low > 0.0 && high < 0.0)
-    };
-    // Nothing before `from` is read: the path there may be another orbit, or none. When
+    Some(leaving(crossing_near(best, step, period, short))?.found)
+}
+
+/// Where `f` crosses zero within a sample `step` of `best`, in seconds after the start of a
+/// search over one revolution. `best` itself when `f` does not change sign there.
+///
+/// A greatest or least value found by sampling is loose by the square root of the rounding,
+/// because the value is flat there. A quantity that crosses zero at the same place gives
+/// the time to the rounding itself, so planning again finds the same burn.
+fn crossing_near(best: f64, step: f64, period: f64, f: impl Fn(f64) -> Option<f64>) -> f64 {
+    let brackets = |low: f64, high: f64| matches!((f(low), f(high)), (Some(low), Some(high)) if low * high < 0.0);
+    // Nothing before the start is read: the path there may be another orbit, or none. When
     // the first sample is the best, the crossing may be just before it, which on a closed
     // orbit is also a revolution later.
     let first = ((best - step).max(0.0), best + step);
     let wrapped = (best == 0.0).then_some((period - step, period));
-    let (low, high) =
-        [Some(first), wrapped].into_iter().flatten().find(|(low, high)| brackets(*low, *high)).unwrap_or((best, best));
-    let (mut low, mut high) = (low, high);
+    let Some((mut low, mut high)) =
+        [Some(first), wrapped].into_iter().flatten().find(|(low, high)| brackets(*low, *high))
+    else {
+        return best;
+    };
+    let rising = f(high).is_some_and(|high| high > 0.0);
     for _ in 0..60 {
         let middle = 0.5 * (low + high);
-        match short(middle) {
-            Some(short) if short > 0.0 => low = middle,
-            Some(_) => high = middle,
-            None => return Some(leaving(best)?.found),
+        match f(middle) {
+            Some(value) if (value > 0.0) == rising => high = middle,
+            Some(_) => low = middle,
+            None => return best,
         }
     }
-    Some(leaving(0.5 * (low + high))?.found)
+    0.5 * (low + high)
+}
+
+/// A burn that leaves the primary with a set velocity at infinity, from [`depart`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Departure {
+    pub time: Instant,
+    /// Orbital frame, meters a second.
+    pub delta_v: DVec3,
+    /// Position and velocity relative to the primary right after the burn.
+    pub position: DVec3,
+    pub velocity: DVec3,
+}
+
+/// The burn within one revolution of `from` that leaves the primary with velocity `excess`
+/// at infinity, as a vector relative to the primary, where that burn is least. A plane
+/// change is part of the burn, and moves the best place away from the one that suits the
+/// speed alone.
+///
+/// `None` on an orbit with no period.
+pub fn depart(path: &Path, from: Instant, excess: DVec3) -> Option<Departure> {
+    let period = path.leg_at(from)?.period()?.to_seconds();
+    let toward = excess.try_normalize()?;
+    let half = 0.5 * excess.length();
+    let burn = |seconds: f64| {
+        let time = from + TimeDelta::from_seconds(seconds);
+        let (position, velocity, mu) = coast_state(path, time)?;
+        let radius = position.length();
+        let outward = position / radius;
+        // The velocity at `position` of the hyperbola with this asymptote (Battin).
+        let d = (mu / ((1.0 + outward.dot(toward)) * radius) + half * half).sqrt();
+        let wanted = toward * (d + half) + outward * (d - half);
+        let delta_v = orbital(position, velocity, wanted)?;
+        delta_v.is_finite().then_some(Departure { time, delta_v, position, velocity: wanted })
+    };
+    let size = |seconds: f64| burn(seconds).map_or(f64::INFINITY, |found| found.delta_v.length());
+    let step = period / ESCAPE_SAMPLES as f64;
+    let best = (0..ESCAPE_SAMPLES).map(|i| i as f64 * step).min_by(|a, b| size(*a).total_cmp(&size(*b)))?;
+    // The slope of the burn's size, which crosses zero where the size is least.
+    let reach = step / 8.0;
+    let slope = |seconds: f64| {
+        let (before, after) = (burn(seconds - reach)?, burn(seconds + reach)?);
+        Some(after.delta_v.length_squared() - before.delta_v.length_squared())
+    };
+    burn(crossing_near(best, step, period, slope))
+}
+
+/// Where an orbit that escapes, at `position` and `velocity` about a primary of `mu`, is
+/// `radius_m` out on its way away: the seconds until then, and the position and velocity
+/// there. `None` for a closed orbit, and for a radius the craft is already past.
+pub fn exit_state(mu: f64, position: DVec3, velocity: DVec3, radius_m: f64) -> Option<(f64, DVec3, DVec3)> {
+    let radius = position.length();
+    let eccentricity_vector =
+        ((velocity.length_squared() - mu / radius) * position - position.dot(velocity) * velocity) / mu;
+    let eccentricity = eccentricity_vector.length();
+    if !(eccentricity >= 1.0 && radius_m >= radius) {
+        return None;
+    }
+    let toward_periapsis = eccentricity_vector.try_normalize()?;
+    let across = position.cross(velocity).try_normalize()?.cross(toward_periapsis);
+    let parameter = position.cross(velocity).length_squared() / mu;
+    let since_periapsis = |cos: f64, sin: f64| seconds_since_periapsis(mu, parameter, eccentricity, sin.atan2(cos));
+    let here = since_periapsis(position.dot(toward_periapsis) / radius, position.dot(across) / radius);
+    let cos = ((parameter / radius_m - 1.0) / eccentricity).clamp(-1.0, 1.0);
+    let sin = (1.0 - cos * cos).sqrt();
+    Some((
+        since_periapsis(cos, sin) - here,
+        (toward_periapsis * cos + across * sin) * radius_m,
+        (across * (eccentricity + cos) - toward_periapsis * sin) * (mu / parameter).sqrt(),
+    ))
 }
 
 /// Below this, `e - 1` is rounding and the orbit is taken as a parabola.
@@ -531,6 +611,34 @@ mod tests {
             let wanted = best.time + period * later;
             assert!((found.time - wanted).to_seconds().abs() < 1e-6, "{shift}: {:?} {wanted:?}", found.time);
             assert!(found.exit_velocity.angle_between(toward).to_degrees() < 1e-6);
+        }
+    }
+
+    /// A departure reaches the velocity asked for far out, plane change included, and its
+    /// state at a radius is where stepping the equations puts it.
+    #[test]
+    fn a_departure_reaches_the_velocity_asked_for() {
+        let system = system();
+        let flight = ellipse(&system);
+        for excess in [DVec3::new(1_800.0, -2_400.0, 0.0), DVec3::new(1_000.0, 2_000.0, 900.0)] {
+            let found = depart(flight.path(), Instant::J2000, excess).unwrap();
+            // A search from elsewhere in the revolution finds the same burn.
+            let period = flight.path().legs[0].period().unwrap();
+            let again = depart(flight.path(), found.time + period * 0.37, excess).unwrap();
+            assert!((again.time - (found.time + period)).to_seconds().abs() < 1e-5, "{:?} {:?}", again.time, found.time);
+            assert!((again.delta_v - found.delta_v).length() < 1e-6);
+            let (position, velocity) = flight.path().local_state_at(found.time).unwrap();
+            let after = velocity + burn::orbital_basis(position, velocity).unwrap() * found.delta_v;
+            assert!((after - found.velocity).length() < 1e-6);
+            let far = 2_000.0 * 21.0e6;
+            let (out, seconds) = state_at_radius(position, after, far);
+            // At a finite radius the craft is still a little faster than at infinity.
+            let left = (excess.length_squared() + 2.0 * MU / far).sqrt();
+            assert!((out.length() - left).abs() < 1e-3 * left);
+            assert!(out.angle_between(excess).to_degrees() < 0.5, "{} degrees", out.angle_between(excess).to_degrees());
+            let (planned, _, velocity_there) = exit_state(MU, position, after, far).unwrap();
+            assert!((planned - seconds).abs() < 2e-3 * seconds);
+            assert!((velocity_there - out).length() < 2e-3 * out.length());
         }
     }
 

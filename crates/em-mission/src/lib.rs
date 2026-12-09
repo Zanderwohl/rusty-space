@@ -35,6 +35,7 @@ mod id;
 pub mod install;
 mod log;
 pub mod plan;
+pub mod planetary;
 pub mod replan;
 mod track;
 
