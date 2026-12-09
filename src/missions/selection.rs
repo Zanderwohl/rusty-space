@@ -39,6 +39,15 @@ impl Missions {
         }
     }
 
+    /// Remove every selected event, each as [`Missions::delete_event`] does. A move in
+    /// progress is dropped first.
+    pub fn delete_selection(&mut self) {
+        self.cancel_move();
+        for id in std::mem::take(&mut self.selection) {
+            self.delete_event(id);
+        }
+    }
+
     pub fn is_moving(&self) -> bool {
         !self.moved.is_empty()
     }
@@ -180,6 +189,22 @@ mod tests {
         assert!(times.iter().any(|t| (t - PERIOD).abs() < 5.0), "{times:?}");
         assert!(times.iter().any(|t| (t - 20_000.0 - 0.8 * PERIOD).abs() < 1e-6), "{times:?}");
         assert!(missions.log().get(pinned).is_none() && missions.log().get(free).is_none());
+    }
+
+    /// Deleting a selected deploy takes the craft's other events with it, selected or not.
+    #[test]
+    fn deleting_the_selection_removes_each_event() {
+        let (mut system, mut missions, pinned, free) = planned();
+        missions.select([pinned]);
+        missions.delete_selection();
+        recompile(&mut system, &mut missions);
+        assert!(missions.log().get(pinned).is_none() && missions.log().get(free).is_some());
+        assert!(missions.selection().is_empty());
+
+        let deploy = missions.log().events().find(|event| matches!(event.kind, EventKind::Deploy { .. })).unwrap().id;
+        missions.select([deploy]);
+        missions.delete_selection();
+        assert!(missions.log().is_empty());
     }
 
     #[test]

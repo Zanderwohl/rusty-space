@@ -183,6 +183,7 @@ parent.
 | Shift-click a mark | Add its event to the selection, or take it out. |
 | Drag from an empty part of a row | A rectangle. On release the events of the marks inside are the selection. With shift they are added, or taken out when every one was already selected. A click there with no drag clears the selection. |
 | Drag a selected mark | Move every selected event in time by the same amount. Escape puts them back. |
+| Delete or Backspace | Remove every selected event, and the event being edited. |
 | Right-click a mark with an event behind it | A menu with Delete, and Edit for an impulse. |
 | Right-click elsewhere on a row | A menu that adds a maneuver or ends the craft at the instant under the cursor. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
@@ -201,8 +202,10 @@ While selected events are dragged, copies of them at the dragged times compile i
 the logged events, under the same ids, and the whole log is compiled on each frame the
 pointer moves. The log changes once, on release: each event that ended somewhere else is
 removed and added again under a new id. An edit open when the drag starts is finished
-first, and is opened again on release when one event is selected. Undo takes a move back
-and clears the selection.
+first, and is opened again on release when one event is selected. A finished move is one undo
+step however many events it moved, and so is a delete of the selection. After an undo the
+selection keeps the events that are still in the log under the same id, so undoing a move
+leaves nothing selected.
 
 Every impulse with a goal is worked out again at the time it is dragged to, as replanning
 does. The search for an apsis or a plane crossing starts half a revolution before that
@@ -574,7 +577,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 
 | Piece | Notes |
 |---|---|
-| Timeline editing | Deleting, copying or nudging a selection from the keyboard, and scrolling past eight rows. A move compiles every craft, not only the families of the moved events. A rectangle reaches only the rows shown. The add menu offers a maneuver and an end only, because the other events have no editor. |
+| Timeline editing | Copying or nudging a selection from the keyboard, and scrolling past eight rows. A move compiles every craft, not only the families of the moved events. A rectangle reaches only the rows shown. The add menu offers a maneuver and an end only, because the other events have no editor. |
 | Maneuver editor, the rest | A `Burn` event of a set duration, separation and docking have no editor. No planner accounts for a burn's length. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

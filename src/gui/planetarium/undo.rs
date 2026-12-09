@@ -394,6 +394,49 @@ mod tests {
         assert_eq!(undo.history.len(), 2, "undo and redo are not edits themselves");
     }
 
+    /// A move of several events, and a delete of several, are each one step.
+    #[test]
+    fn a_move_and_a_delete_of_a_selection_are_one_step_each() {
+        use em_foundations::time::TimeDelta;
+
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        let mut universe = Universe::default();
+        let mut missions = Missions::default();
+        let mut undo = Undo::default();
+        undo.observe_missions(&missions);
+        let (first, second) = (end(&mut missions, 10.0), end(&mut missions, 20.0));
+        undo.observe_missions(&missions);
+        let placed = missions.log().clone();
+        let steps = undo.history.len();
+
+        missions.select([first, second]);
+        for seconds in [5.0, 30.0, 60.0] {
+            missions.move_selection(TimeDelta::from_seconds(seconds));
+            recompile(&mut system, &mut missions);
+            undo.observe_missions(&missions);
+        }
+        assert_eq!(undo.history.len(), steps, "a move in progress is no edit");
+        missions.finish_move();
+        recompile(&mut system, &mut missions);
+        undo.observe_missions(&missions);
+        assert_eq!(undo.history.len(), steps + 1);
+        let moved = missions.log().clone();
+        let times: Vec<f64> = moved.in_order().iter().map(|event| event.time.to_j2000_seconds()).collect();
+        assert_eq!(times, [70.0, 80.0]);
+
+        missions.delete_selection();
+        undo.observe_missions(&missions);
+        assert_eq!(undo.history.len(), steps + 2);
+        assert!(missions.log().is_empty());
+
+        undo.apply(Direction::Undo, &mut missions, &mut system, &mut universe);
+        assert_eq!(*missions.log(), moved);
+        undo.apply(Direction::Undo, &mut missions, &mut system, &mut universe);
+        assert_eq!(*missions.log(), placed);
+        undo.apply(Direction::Redo, &mut missions, &mut system, &mut universe);
+        assert_eq!(*missions.log(), moved);
+    }
+
     /// Without the reset, the first edit in the next universe would record the previous
     /// universe's log as what to undo to.
     #[test]

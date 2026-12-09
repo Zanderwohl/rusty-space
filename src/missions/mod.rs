@@ -95,7 +95,7 @@ impl Missions {
     pub fn replace_log(&mut self, log: MissionLog) {
         self.replanned.clear();
         self.moved.clear();
-        self.selection.clear();
+        self.selection.retain(|id| log.get(*id).is_some());
         self.log_revision += 1;
         self.draft = None;
         self.demo_untouched = false;
