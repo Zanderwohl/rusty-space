@@ -35,6 +35,10 @@ pub struct PickState {
     last_pick_time: f64,
 }
 
+/// While set, one click on a body selects it. Otherwise selecting takes two.
+#[derive(Resource, Default)]
+pub struct SelectOnClick(pub bool);
+
 const DOUBLE_CLICK_WINDOW: f64 = 0.5;
 const TRAJECTORY_PICK_PIXEL_RADIUS: f32 = 10.0;
 
@@ -117,6 +121,7 @@ pub fn pick_body_on_click(
     over_strip: Option<Res<crate::gui::planetarium::PointerOverStrip>>,
     time: Res<Time>,
     mut pick_state: Local<PickState>,
+    select_on_click: Option<Res<SelectOnClick>>,
     mut focused_body_state: ResMut<FocusedBodyState>,
 ) {
     if !mouse_buttons.just_pressed(MouseButton::Left) {
@@ -143,7 +148,7 @@ pub fn pick_body_on_click(
         let is_double = pick_state.last_pick_id.as_deref() == Some(&info.id)
             && (now - pick_state.last_pick_time) <= DOUBLE_CLICK_WINDOW;
 
-        if is_double {
+        if is_double || select_on_click.is_some_and(|select| select.0) {
             focused_body_state.current_body_id = Some(info.id.clone());
             info!("Selected body: {} (id: {})", info.display_name(), info.id);
             pick_state.last_pick_id = None;

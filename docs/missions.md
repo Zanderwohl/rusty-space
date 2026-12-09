@@ -271,7 +271,8 @@ adding one of each per frame.
   to the default.
 - **Targets.** The three operations with a target show its name and "Pick in view", which
   makes the next body selected the target and keeps the craft selected, whether it is
-  selected in the view or on the timeline. A body the craft cannot transfer to is ignored
+  selected in the view or on the timeline. While picking, one click in the view selects a
+  body (`camera::picking::SelectOnClick`); otherwise it takes two. A body the craft cannot transfer to is ignored
   and picking goes on. There is no list of targets, because a system may hold hundreds of
   craft. A body picked on the timeline or in a list is the selection for one frame before
   the craft is selected again.

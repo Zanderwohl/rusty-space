@@ -67,6 +67,7 @@ impl Plugin for PlanetariumUI {
             .init_resource::<presentation::DraftMeshes>()
             .init_resource::<windows::right_panels::RightPanels>()
             .init_resource::<windows::maneuver::ManeuverPanel>()
+            .init_resource::<crate::camera::picking::SelectOnClick>()
             .init_resource::<windows::body_panel::BodyPickerState>()
             .add_message::<CalculateTrajectory>()
             .configure_sets(Update, (

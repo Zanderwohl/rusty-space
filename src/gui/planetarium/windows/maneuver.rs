@@ -439,8 +439,11 @@ pub fn pick_target_by_selecting(
     missions: Res<Missions>,
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
+    mut select_on_click: ResMut<crate::camera::picking::SelectOnClick>,
     mut last: Local<Option<String>>,
 ) {
+    // Read by the next frame's click.
+    select_on_click.0 = panel.picking;
     // A craft that lost its track has no window to pick from.
     let tracked = |body: &Option<String>| {
         body.as_deref().and_then(install::craft_of).is_some_and(|craft| missions.tracks().contains_key(&craft))
@@ -682,6 +685,7 @@ mod tests {
         world.insert_resource(SimSystem(system));
         world.insert_resource(SimTime::default());
         world.insert_resource(ManeuverPanel::default());
+        world.init_resource::<crate::camera::picking::SelectOnClick>();
         world.insert_resource(FocusedBodyState { current_body_id: Some(ship_body.clone()), ..Default::default() });
         let pick = world.register_system(pick_target_by_selecting);
         world.run_system(pick).unwrap();
@@ -693,6 +697,7 @@ mod tests {
         assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some(ship_body.as_str()));
         assert!(world.resource::<ManeuverPanel>().picking);
         assert_eq!(world.resource::<ManeuverPanel>().target, None);
+        assert!(world.resource::<crate::camera::picking::SelectOnClick>().0);
 
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
         world.run_system(pick).unwrap();
@@ -704,6 +709,7 @@ mod tests {
         world.resource_mut::<FocusedBodyState>().current_body_id = Some("Luna".into());
         world.run_system(pick).unwrap();
         assert_eq!(world.resource::<FocusedBodyState>().current_body_id.as_deref(), Some("Luna"));
+        assert!(!world.resource::<crate::camera::picking::SelectOnClick>().0);
     }
 
     /// A station 3 degrees out of the ship's plane. The planned node, committed, leaves the
