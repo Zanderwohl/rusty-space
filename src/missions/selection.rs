@@ -48,6 +48,15 @@ impl Missions {
         }
     }
 
+    /// False while the selection holds a draft that finishing would drop, a new node nobody
+    /// has pulled: starting a move finishes the draft.
+    pub fn can_move_selection(&self) -> bool {
+        let dropped = self.draft().is_some_and(|draft| {
+            self.selection.contains(&draft.id) && self.log.get(draft.id).is_none() && !self.draft_changes_log()
+        });
+        !self.selection.is_empty() && !dropped
+    }
+
     pub fn is_moving(&self) -> bool {
         !self.moved.is_empty()
     }
@@ -56,6 +65,9 @@ impl Missions {
     /// finished first. Each call is measured from the log, not from the call before.
     pub fn move_selection(&mut self, by: TimeDelta) {
         self.commit_draft();
+        if self.moved.is_empty() {
+            self.refused_before_move = self.selection.iter().copied().filter(|id| !self.applied(*id)).collect();
+        }
         self.moved = self
             .selection
             .iter()
@@ -66,8 +78,15 @@ impl Missions {
         self.log_revision += 1;
     }
 
-    /// The moved events join the log where the last compile put them, under new ids.
+    /// The moved events join the log where the last compile put them, under new ids. When
+    /// one of them stopped applying where it was moved to, they all go back: an event that
+    /// does not apply can take its craft's row, and the way to reach it, off the timeline.
     pub fn finish_move(&mut self) {
+        let refused = |event: &Event| !self.applied(event.id) && !self.refused_before_move.contains(&event.id);
+        if self.moved.iter().any(refused) {
+            self.cancel_move();
+            return;
+        }
         let moved = std::mem::take(&mut self.moved);
         // An impulse with a goal goes where the goal put it, not where it was dragged to.
         let placed = std::mem::take(&mut self.replanned);
@@ -205,6 +224,51 @@ mod tests {
         missions.select([deploy]);
         missions.delete_selection();
         assert!(missions.log().is_empty());
+    }
+
+    /// Starting a move finishes the draft, which drops a new node nobody has pulled.
+    #[test]
+    fn a_new_node_nobody_pulled_cannot_be_moved() {
+        let (_, mut missions, pinned, _) = planned();
+        let craft = missions.log().get(pinned).unwrap().craft;
+        let node = Event {
+            id: EventId::new(),
+            author: missions.author(),
+            craft,
+            time: Instant::from_seconds_since_j2000(30_000.0),
+            kind: EventKind::Impulse {
+                delta_v: DVec3::ZERO,
+                frame: BurnFrame::Orbital,
+                exhaust_velocity_m_s: None,
+                flown: Flown::Instant,
+                goal: None,
+                name: None,
+            },
+        };
+        let id = node.id;
+        missions.draft_new(node);
+        missions.select([id]);
+        assert!(!missions.can_move_selection());
+        missions.select([pinned]);
+        assert!(missions.can_move_selection());
+        missions.select([]);
+        assert!(!missions.can_move_selection());
+    }
+
+    /// A move that stops an event applying is put back on release.
+    #[test]
+    fn a_move_that_stops_an_event_applying_is_put_back() {
+        let (mut system, mut missions, _, free) = planned();
+        let log_before = missions.log().clone();
+        missions.select([free]);
+        // Before the craft is deployed.
+        missions.move_selection(TimeDelta::from_seconds(-1.0e6));
+        recompile(&mut system, &mut missions);
+        assert!(!missions.applied(free));
+        missions.finish_move();
+        recompile(&mut system, &mut missions);
+        assert_eq!(*missions.log(), log_before);
+        assert!(missions.issues().is_empty());
     }
 
     #[test]

@@ -40,6 +40,8 @@ const KEPT_REVOLUTION_SHARE: f64 = std::f64::consts::TAU / KEPT_PER_REVOLUTION;
 const MAX_STEP_OF_MASS: f64 = 0.01;
 /// Long burns kept, so compiling the same mission again does not integrate them again.
 const KEPT_LONG_BURNS: usize = 16;
+/// The most samples kept across them, about 64 MB.
+const KEPT_SAMPLES: usize = 1_000_000;
 /// About 12,000 revolutions.
 const MAX_STEPS: usize = 4_000_000;
 
@@ -78,7 +80,7 @@ struct Table {
     left_sphere: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum BurnError {
     /// No thrust, no duration, more mass than the craft has, or inputs that are not numbers.
     NotPossible,
@@ -152,25 +154,35 @@ impl BurnInput {
 
 impl BurnTable {
     pub fn integrate(input: &BurnInput) -> Result<Self, BurnError> {
-        static LONG_BURNS: Mutex<VecDeque<(Vec<u64>, BurnTable)>> = Mutex::new(VecDeque::new());
+        type Kept = VecDeque<(Vec<u64>, Result<BurnTable, BurnError>)>;
+        static LONG_BURNS: Mutex<Kept> = Mutex::new(VecDeque::new());
 
-        let key = input.bits();
-        let kept = |burns: &VecDeque<(Vec<u64>, BurnTable)>| {
-            burns.iter().find(|(from, _)| *from == key).map(|(_, table)| table.clone())
-        };
-        if let Some(table) = LONG_BURNS.lock().ok().and_then(|burns| kept(&burns)) {
-            return Ok(table);
+        let long = input.duration.to_seconds() > DENSE_STEPS as f64 * TARGET_STEP_SECONDS;
+        if !long {
+            return Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible));
         }
-        let table = Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible))?;
-        if input.duration.to_seconds() > DENSE_STEPS as f64 * TARGET_STEP_SECONDS
-            && let Ok(mut burns) = LONG_BURNS.lock()
+        let key = input.bits();
+        if let Ok(mut burns) = LONG_BURNS.lock()
+            && let Some(at) = burns.iter().position(|(from, _)| *from == key)
         {
-            if burns.len() == KEPT_LONG_BURNS {
+            // To the back, so the burns of one mission do not push each other out.
+            let found = burns.remove(at).expect("the position just found");
+            let result = found.1.clone();
+            burns.push_back(found);
+            return result;
+        }
+        // A refusal is kept too: one found on the last step costs as much as a burn.
+        let result = Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible));
+        if let Ok(mut burns) = LONG_BURNS.lock() {
+            burns.push_back((key, result.clone()));
+            let samples = |burns: &Kept| -> usize {
+                burns.iter().map(|(_, kept)| kept.as_ref().map_or(0, |table| table.0.samples.len())).sum()
+            };
+            while burns.len() > 1 && (burns.len() > KEPT_LONG_BURNS || samples(&burns) > KEPT_SAMPLES) {
                 burns.pop_front();
             }
-            burns.push_back((key, table.clone()));
         }
-        Ok(table)
+        result
     }
 
     /// `None` where a state stops being a usable number.

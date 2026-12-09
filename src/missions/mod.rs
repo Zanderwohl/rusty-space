@@ -45,6 +45,8 @@ pub struct Missions {
     selection: BTreeSet<EventId>,
     /// Selected events at the times a move in progress has them, under their logged ids.
     moved: Vec<Event>,
+    /// The selected events that did not apply when the move began.
+    refused_before_move: BTreeSet<EventId>,
     author: AuthorId,
     /// Counts the changes a player made to the log, for the unsaved-changes prompt.
     authored: u64,
@@ -80,6 +82,7 @@ impl Default for Missions {
             replanned: Vec::new(),
             selection: BTreeSet::new(),
             moved: Vec::new(),
+            refused_before_move: BTreeSet::new(),
             author: AuthorId::new(),
             authored: 0,
             saved: 0,
@@ -117,7 +120,7 @@ impl Missions {
         self.demo_untouched
     }
 
-    /// Changes whenever the log or the draft's existence does. Never repeats, across
+    /// Changes whenever the log, the draft's existence or a move in progress does. Never repeats, across
     /// [`Self::clear`] included.
     pub fn log_revision(&self) -> u64 {
         self.log_revision
@@ -250,6 +253,10 @@ impl Missions {
         if self.draft.as_ref().is_some_and(|draft| !created.contains(&draft.event.craft)) {
             self.draft = None;
             self.log_revision += 1;
+        }
+        let gone: Vec<EventId> = self.selection.iter().copied().filter(|id| self.event(*id).is_none()).collect();
+        for id in gone {
+            self.selection.remove(&id);
         }
     }
 
@@ -388,11 +395,31 @@ impl Missions {
                 rewritten.extend(em_mission::replan::replan(system, &mut working, &options, craft));
             }
         } else if let Some((_, affected)) = changed_since(&self.compiled_log, &working) {
-            for craft in affected {
+            for craft in &affected {
                 // Measured again, because a rewrite can land earlier than the change did.
                 let Some((from, _)) = changed_since(&self.compiled_log, &working) else { break };
                 let previous = Some((&self.compiled, from));
-                rewritten.extend(em_mission::replan::replan_after(system, &mut working, &options, craft, previous));
+                rewritten.extend(em_mission::replan::replan_after(system, &mut working, &options, *craft, previous));
+            }
+            // A craft whose goal names a changed craft is tied to it by no event. It is
+            // planned against that craft's body, which still has the track from before.
+            let names: BTreeSet<String> = affected.iter().map(|craft| install::body_name(*craft)).collect();
+            let aims_at_changed = |event: &Event| match &event.kind {
+                em_mission::EventKind::Impulse { goal: Some(goal), .. } => match goal {
+                    em_mission::Goal::Transfer { target, .. }
+                    | em_mission::Goal::MatchVelocity { target }
+                    | em_mission::Goal::MatchPlane { target } => names.contains(target),
+                    _ => false,
+                },
+                _ => false,
+            };
+            let chasers: BTreeSet<CraftId> = working
+                .events()
+                .filter(|event| !affected.contains(&event.craft) && aims_at_changed(event))
+                .map(|event| event.craft)
+                .collect();
+            for craft in chasers {
+                rewritten.extend(em_mission::replan::replan(system, &mut working, &options, craft));
             }
         }
         if rewritten.is_empty() {
@@ -473,7 +500,6 @@ impl TrackMenu {
 
 #[derive(Resource, Default)]
 pub struct TrackHover(pub Option<HoveredKeyframe>);
-
 
 pub fn load_demo_missions(
     system: Res<SimSystem>,
@@ -588,6 +614,10 @@ pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
             });
             compiled.tracks.extend(part.tracks);
             compiled.issues.extend(part.issues);
+            // The order a whole compile gives, so the same issues hash the same.
+            let order: BTreeMap<EventId, usize> =
+                working.in_order().into_iter().enumerate().map(|(at, event)| (event.id, at)).collect();
+            compiled.issues.sort_by_key(|issue| order.get(&issue.event).copied());
             affected.into_iter().collect()
         }
         (false, None) => Vec::new(),
@@ -723,6 +753,99 @@ mod tests {
         assert!(missions.draft_existing(edited));
         missions.delete_draft();
         assert!(missions.log().is_empty() && missions.draft().is_none());
+    }
+
+    /// The demo's tug releases a probe. A change to an unrelated craft reaches neither, and
+    /// deleting the release reaches both: the probe is in the tug's family in the old log.
+    #[test]
+    fn a_change_reaches_the_families_of_both_logs() {
+        use em_sim::presets::soi_test;
+        use em_sim::system::System;
+
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let old = demo::log(&system, Instant::J2000).expect("Earth and Luna are present");
+        assert!(changed_since(&old, &old).is_none());
+        let named = |name: &str| {
+            let deploy = old.events().find(|event| matches!(&event.kind, EventKind::Deploy { name: n, .. } if n == name));
+            deploy.unwrap().craft
+        };
+        let (tug, xenon) = (named("Tug"), named("Xenon"));
+        let release = old.events().find(|event| matches!(event.kind, EventKind::Separate { .. })).unwrap().clone();
+        let EventKind::Separate { child: probe, .. } = release.kind else { panic!() };
+
+        let mut new = old.clone();
+        let spiral = old.events().find(|event| event.craft == xenon && matches!(event.kind, EventKind::Impulse { .. })).unwrap();
+        new.remove(spiral.id);
+        assert_eq!(changed_since(&old, &new), Some((spiral.time, BTreeSet::from([xenon]))));
+
+        let mut new = old.clone();
+        new.remove(release.id);
+        assert_eq!(changed_since(&old, &new), Some((release.time, BTreeSet::from([tug, probe]))));
+
+        let mut new = old.clone();
+        let deploy = old.events().find(|event| event.craft == tug && matches!(event.kind, EventKind::Deploy { .. })).unwrap();
+        new.remove(deploy.id);
+        assert_eq!(changed_since(&old, &new), Some((deploy.time, BTreeSet::from([tug, probe]))));
+    }
+
+    /// After edits, moves and a delete, the tracks kept up to date from each change are the
+    /// tracks a compile of the final log gives.
+    #[test]
+    fn tracks_kept_up_through_edits_match_a_compile_of_the_log() {
+        use em_foundations::time::TimeDelta;
+        use em_sim::presets::soi_test;
+        use em_sim::system::System;
+
+        let mut system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut system, Instant::J2000);
+        let mut missions = Missions::default();
+        missions.replace_log(demo::log(&system, Instant::J2000).expect("Earth and Luna are present"));
+        recompile(&mut system, &mut missions);
+        let impulse_of = |missions: &Missions, name: &str, nth: usize| {
+            let craft = missions.tracks().values().find(|track| track.name == name).unwrap().craft;
+            missions.impulses(craft)[nth].id
+        };
+
+        // Pull the lunar departure, then move the capture, then delete the spiral.
+        let depart = impulse_of(&missions, "Selene", 0);
+        missions.draft_existing(depart);
+        for extra in [1.0, 2.0, 3.0] {
+            let Some(Event { kind: EventKind::Impulse { delta_v, .. }, .. }) = missions.edit_draft() else { panic!() };
+            *delta_v += DVec3::X * extra;
+            recompile(&mut system, &mut missions);
+        }
+        missions.commit_draft();
+        recompile(&mut system, &mut missions);
+        let capture = impulse_of(&missions, "Selene", 1);
+        missions.select([capture]);
+        for seconds in [60.0, 600.0] {
+            missions.move_selection(TimeDelta::from_seconds(seconds));
+            recompile(&mut system, &mut missions);
+        }
+        missions.finish_move();
+        recompile(&mut system, &mut missions);
+        missions.select([impulse_of(&missions, "Xenon", 0)]);
+        missions.delete_selection();
+        recompile(&mut system, &mut missions);
+
+        let mut fresh_system = System::from_contents(&soi_test()).expect("the test system builds");
+        propagate::evaluate_at(&mut fresh_system, Instant::J2000);
+        let wanted = compile(&fresh_system, missions.log(), &Options::default());
+        assert_eq!(missions.issues(), &wanted.issues[..]);
+        assert_eq!(missions.tracks().keys().collect::<Vec<_>>(), wanted.tracks.keys().collect::<Vec<_>>());
+        for (craft, wanted) in &wanted.tracks {
+            let got = &missions.tracks()[craft];
+            let marks = |track: &Track| track.keyframes.iter().map(|k| (k.kind, k.event)).collect::<Vec<_>>();
+            assert_eq!(marks(got), marks(wanted), "{}", wanted.name);
+            assert_eq!(got.legs.len(), wanted.legs.len());
+            for (a, b) in got.keyframes.iter().zip(&wanted.keyframes) {
+                assert!((a.time - b.time).to_seconds().abs() < 1e-3, "{}: {:?} and {:?}", wanted.name, a.time, b.time);
+            }
+            let at = wanted.legs.last().unwrap().start + TimeDelta::from_seconds(100.0);
+            let (p, q) = (got.local_state_at(at).unwrap().0, wanted.local_state_at(at).unwrap().0);
+            assert!((p - q).length() < 1.0, "{}: {} m apart", wanted.name, (p - q).length());
+        }
     }
 
     /// A dragged node edits the draft every frame. Only its craft may be recompiled and

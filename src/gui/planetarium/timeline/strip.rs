@@ -20,7 +20,7 @@ use super::{LABEL_WIDTH, MAX_ROWS, ROW_HEIGHT, RULER_HEIGHT, Timeline, ruler};
 const TICK_POOL: usize = 40;
 const GLYPH_SIZE: f32 = 9.0;
 /// Marks closer than this are drawn as one with a count.
-const MERGE_PX: f32 = 10.0;
+pub(super) const MERGE_PX: f32 = 10.0;
 const ISSUE_COLOR: Color = Color::srgb(1.0, 0.25, 0.2);
 const LEG_COLORS: [Color; 5] = [
     Color::srgb(0.20, 0.55, 0.40),

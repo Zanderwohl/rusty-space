@@ -21,7 +21,7 @@ use crate::gui::menu::escape::{EscapeMenuPlugin, EscMenuContext, EscMenuState, U
 
 mod windows;
 mod timeline;
-pub use timeline::PointerOverStrip;
+pub use timeline::{PointerOverStrip, Timeline};
 mod input;
 mod undo;
 mod focused_body;

@@ -201,43 +201,41 @@ impl Flight {
         self.propulsion
     }
 
-    /// A flight that carries on from `path` as it stood before `from`, for applying again
-    /// only the requests at `from` and later. What a request before `from` caused stays,
-    /// whenever it happened: a burn runs to its end. The coast open at `from` is searched
-    /// again from its start, so crossings and impacts come out as they did.
+    /// A flight that carries on from `path` without what the requests at `from` and later
+    /// caused, for applying those again. `kept` is true of the id of a request before
+    /// `from`, and what such a request caused stays whenever it happened: a burn runs to its
+    /// end. A request at `from` or later can have a keyframe before `from`, a burn centered
+    /// on its time, and that goes too.
     ///
-    /// `None` when the craft did not exist before `from`.
-    pub fn resume(mut path: Path, from: Instant) -> Option<Self> {
-        let ended = |path: Path| {
-            let last = path.legs.last()?;
-            Some(Self { mass_kg: last.mass_kg, propulsion: last.propulsion, cursor: last.start, joins: 0, path })
-        };
-        if path.end.is_some_and(|end| end < from) {
-            return ended(path);
-        }
-        let mut kept = path.legs.iter().take_while(|leg| leg.start < from).count();
-        let burn_end = match &path.legs.get(kept.checked_sub(1)?)?.motion {
-            Motion::Burn(table) => Some(table.end()),
-            Motion::Coast { .. } => None,
-        };
-        if burn_end.is_some() {
-            // No coast after the burn: it ended the craft at the surface.
-            if path.legs.len() == kept {
-                return ended(path);
+    /// The coast left open is searched again from its start, so a crossing or an impact on
+    /// it is found again, to the search's tolerance.
+    ///
+    /// `None` when nothing of the craft is left.
+    pub fn resume(mut path: Path, from: Instant, kept: impl Fn(u128) -> bool) -> Option<Self> {
+        let mut burning = false;
+        let cut = path.keyframes.iter().position(|keyframe| {
+            // The end of a burn that stays is that burn's, however late it comes.
+            let ends_burn = burning && matches!(keyframe.kind, KeyframeKind::BurnEnd | KeyframeKind::Impact(_));
+            burning = keyframe.kind == KeyframeKind::BurnStart;
+            match keyframe.event {
+                Some(id) => !kept(id),
+                None => !ends_burn && keyframe.time >= from,
             }
-            kept += 1;
-        }
-        path.legs.truncate(kept);
-        path.end = None;
-        path.keyframes.retain(|keyframe| {
-            keyframe.time < from || (keyframe.kind == KeyframeKind::BurnEnd && Some(keyframe.time) == burn_end)
         });
+        if let Some(cut) = cut {
+            path.legs.truncate(path.legs_before(cut));
+            path.keyframes.truncate(cut);
+            path.end = None;
+        }
         let crossing = |keyframe: &&Keyframe| {
             matches!(keyframe.kind, KeyframeKind::SoiEnter(_) | KeyframeKind::SoiExit(_))
         };
         let joins = path.keyframes.iter().rev().take_while(crossing).count();
+        let open = path.end.is_none();
         let last = path.legs.last_mut()?;
-        last.end = None;
+        if open {
+            last.end = None;
+        }
         // A coast that began at a crossing is searched from just past it, as it first was.
         let clearance = if joins > 0 { search::JOIN_CLEARANCE } else { TimeDelta::ZERO };
         Some(Self { mass_kg: last.mass_kg, propulsion: last.propulsion, cursor: last.start + clearance, joins, path })

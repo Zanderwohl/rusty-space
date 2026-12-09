@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
-use em_sim::flight::{KeyframeKind, Motion};
 use em_sim::{influence, propagate};
 use em_sim::system::System;
 use glam::DVec3;
@@ -73,20 +72,22 @@ impl<'a> Base<'a> {
 pub fn track_before(track: &Track, event: EventId, time: Instant) -> Track {
     let mut before = track.clone();
     let id = Some(event.as_u128());
-    // An impulse flown as a centered burn starts before its own time.
-    let own_burn = track.keyframes.iter().find(|k| k.event == id && k.kind == KeyframeKind::BurnStart);
-    let burn_leg = own_burn.and_then(|burn| {
-        track.legs.iter().position(|leg| matches!(leg.motion, Motion::Burn(_)) && leg.start == burn.time)
-    });
-    match burn_leg {
-        Some(index) => before.path.legs.truncate(index),
-        // A burn or a crossing that ends at `time` leaves a coast of no length there.
-        None => before.path.legs.retain(|leg| leg.start < time || leg.end == Some(time)),
+    // By the impulse's own keyframe where it has one: a centered burn starts before `time`,
+    // and another event at `time` can have closed the impulse's leg with no length.
+    match track.keyframes.iter().position(|keyframe| keyframe.event == id) {
+        Some(own) => {
+            before.path.legs.truncate(track.legs_before(own));
+            before.path.keyframes.truncate(own);
+        }
+        // An impulse that is not in the track, or did not apply.
+        None => {
+            before.path.legs.retain(|leg| leg.start < time || leg.end == Some(time));
+            before.path.keyframes.retain(|keyframe| keyframe.time < time);
+        }
     }
     if let Some(last) = before.path.legs.last_mut() {
         last.end = None;
     }
-    before.path.keyframes.retain(|keyframe| keyframe.time < time && keyframe.event != id);
     before.path.end = None;
     before
 }
@@ -392,12 +393,14 @@ pub fn replan_after(
     let mut seen = BTreeSet::new();
     // The family's tracks, and the time from which a rewrite has left them out of date.
     let mut compiled: Option<(Compiled, Option<Instant>)> = None;
+    // A rewrite can land earlier than `from`, and the impulses after it follow.
+    let mut floor = previous.map(|(_, from)| from);
     loop {
         let next = log
             .in_order()
             .into_iter()
             .filter(|event| event.craft == craft && !seen.contains(&event.id))
-            .filter(|event| previous.is_none_or(|(_, from)| event.time >= from))
+            .filter(|event| floor.is_none_or(|floor| event.time >= floor))
             .find(|event| matches!(&event.kind, EventKind::Impulse { goal: Some(_), .. }))
             .cloned();
         let Some(mut event) = next else { break };
@@ -426,6 +429,7 @@ pub fn replan_after(
             *flight -= (planned.time - event.time).to_seconds();
         }
         let stale_from = event.time.min(planned.time);
+        floor = floor.map(|floor| floor.min(stale_from));
         event.time = planned.time;
         log.overwrite(event.clone());
         rewritten.push(event);

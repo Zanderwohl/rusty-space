@@ -1560,6 +1560,16 @@ fn a_compile_carried_on_from_any_instant_matches_a_whole_one() {
     let system = system();
     let options = Options::default();
     let other = CraftId::from_u128(20);
+    let tug = CraftId::from_u128(21);
+    // A burn of 425 s for 1000 m/s, centered on 3000 s.
+    let centered = |delta_v: f64| event(10, tug, seconds(3_000.0), EventKind::Impulse {
+        delta_v: DVec3::X * delta_v,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+        flown: em_mission::Flown::Centered,
+        goal: None,
+        name: None,
+    });
     let events = |escape: f64| {
         log_of([
             deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
@@ -1577,6 +1587,9 @@ fn a_compile_carried_on_from_any_instant_matches_a_whole_one() {
             prograde(6, SHIP, seconds(5_000.0), escape),
             deploy(7, other, seconds(200.0), 500.0, 7.2e6),
             prograde(8, other, seconds(900.0), 30.0),
+            engined(9, tug, seconds(0.0)),
+            centered(1_000.0),
+            prograde(11, tug, seconds(6_000.0), 5.0),
         ])
     };
     let same = |got: &Compiled, wanted: &Compiled, what: &str| {
@@ -1602,9 +1615,9 @@ fn a_compile_carried_on_from_any_instant_matches_a_whole_one() {
     let whole = compile(&system, &log, &options);
     assert_eq!(whole.issues.len(), 1);
     let exit = whole.tracks[&SHIP].keyframes.iter().find(|k| matches!(k.kind, KeyframeKind::SoiExit(_))).expect("it leaves Earth");
-    let family: std::collections::BTreeSet<CraftId> = [SHIP, PROBE, other].into();
+    let family: std::collections::BTreeSet<CraftId> = [SHIP, PROBE, other, tug].into();
     let after_exit = (exit.time - seconds(0.0)).to_seconds() + 1_000.0;
-    for from in [-10.0, 0.0, 50.0, 100.0, 400.0, 700.0, 1_000.0, 1_030.0, 1_060.0, 3_000.0, 5_000.0, 6_000.0, after_exit] {
+    for from in [-10.0, 0.0, 50.0, 100.0, 400.0, 700.0, 1_000.0, 1_030.0, 1_060.0, 2_900.0, 3_000.0, 3_100.0, 5_000.0, 6_000.0, after_exit] {
         let carried = compile_after(&system, &log, &options, &family, &whole, seconds(from));
         same(&carried, &whole, &format!("from {from} s"));
     }
@@ -1621,4 +1634,98 @@ fn a_compile_carried_on_from_any_instant_matches_a_whole_one() {
         };
         same(&part(&carried), &part(&wanted), "after a change");
     }
+
+    // A centered burn starts before its impulse's time. Changing the impulse, moving it
+    // later and deleting it each take the old burn out.
+    let part = |compiled: &Compiled| Compiled { tracks: [(tug, compiled.tracks[&tug].clone())].into(), issues: Vec::new() };
+    let mut edited = log.clone();
+    edited.overwrite(centered(400.0));
+    let mut later = log.clone();
+    later.overwrite(Event { time: seconds(4_500.0), ..centered(1_000.0) });
+    let mut deleted = log.clone();
+    deleted.remove(EventId::from_u128(10));
+    for (changed, what) in [(edited, "edited"), (later, "moved later"), (deleted, "deleted")] {
+        let carried = compile_after(&system, &changed, &options, &log.family(tug), &whole, seconds(3_000.0));
+        assert!(carried.issues.is_empty(), "{what}: {:?}", carried.issues);
+        same(&part(&carried), &part(&compile(&system, &changed, &options)), what);
+    }
+}
+
+/// Replanning from a changed impulse on gives what replanning everything gives, with a
+/// centered burn first: the impulses after it are planned against its new burn.
+#[test]
+fn replanning_after_a_change_matches_replanning_everything() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{BurnPlace, Flown, Goal};
+
+    let system = system();
+    let options = Options::default();
+    let raise = |altitude_m: f64| Goal::Apoapsis { at: BurnPlace::Time, altitude_m };
+    let round = |altitude_m: f64| Goal::Periapsis { at: BurnPlace::Apoapsis, altitude_m };
+    let planned = |id: u128, log: &MissionLog, at: f64, goal: Goal, flown: Flown| {
+        let flown_so_far = compile(&system, log, &options);
+        let base = Base { track: &flown_so_far.tracks[&SHIP], from: seconds(at), at_time: seconds(at) };
+        let found = replan::impulse(&system, &base, &goal, None).unwrap();
+        event(id, SHIP, found.time, EventKind::Impulse {
+            delta_v: found.delta_v,
+            frame: found.frame,
+            exhaust_velocity_m_s: None,
+            flown,
+            goal: Some(goal),
+            name: None,
+        })
+    };
+    let mut log = log_of([engined(1, SHIP, seconds(0.0))]);
+    let first = planned(2, &log, 3_000.0, raise(1_500.0e3), Flown::Centered);
+    log.insert(first.clone());
+    let second = planned(3, &log, 3_500.0, round(1_000.0e3), Flown::Instant);
+    log.insert(second);
+    // An instant plan flown as a burn misses a little, so the second settles first.
+    replan::replan(&system, &mut log, &options, SHIP);
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+    let previous = compile(&system, &log, &options);
+
+    let EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, flown, name, .. } = first.kind.clone() else { panic!() };
+    let retargeted = Event {
+        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, flown, goal: Some(raise(2_500.0e3)), name },
+        ..first
+    };
+    let (mut everything, mut after) = (log.clone(), log.clone());
+    everything.overwrite(retargeted.clone());
+    after.overwrite(retargeted);
+    let wanted = replan::replan(&system, &mut everything, &options, SHIP);
+    let got = replan::replan_after(&system, &mut after, &options, SHIP, Some((&previous, seconds(3_000.0))));
+    assert_eq!(wanted.len(), 2);
+    assert_eq!(got.len(), wanted.len());
+    for (a, b) in got.iter().zip(&wanted) {
+        let (EventKind::Impulse { delta_v: p, .. }, EventKind::Impulse { delta_v: q, .. }) = (&a.kind, &b.kind) else { panic!() };
+        assert_eq!(a.id, b.id);
+        assert!((a.time - b.time).to_seconds().abs() < 1e-3 && (*p - *q).length() < 1e-3, "{a:?} and {b:?}");
+    }
+}
+
+/// An impulse with a goal is planned against the track without it when another impulse
+/// sits at the same instant.
+#[test]
+fn an_impulse_sharing_its_instant_is_planned_again_as_it_is() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{BurnPlace, Goal};
+
+    let system = system();
+    let options = Options::default();
+    let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS)]);
+    let parked = compile(&system, &log, &options);
+    let goal = Goal::Apoapsis { at: BurnPlace::Time, altitude_m: 2_000.0e3 };
+    let base = Base { track: &parked.tracks[&SHIP], from: seconds(600.0), at_time: seconds(600.0) };
+    let found = replan::impulse(&system, &base, &goal, None).unwrap();
+    log.insert(event(2, SHIP, found.time, EventKind::Impulse {
+        delta_v: found.delta_v,
+        frame: found.frame,
+        exhaust_velocity_m_s: None,
+        flown: em_mission::Flown::Instant,
+        goal: Some(goal),
+        name: None,
+    }));
+    log.insert(prograde(3, SHIP, found.time, 50.0));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
 }

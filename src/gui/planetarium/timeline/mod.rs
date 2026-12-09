@@ -69,6 +69,8 @@ pub struct Timeline {
     last_cursor: Vec2,
     /// When and on which row the last press landed, for double-clicks.
     last_press: Option<(f64, usize)>,
+    /// Escape ended a move this frame, so the press is spent.
+    canceled_move: bool,
 }
 
 impl Default for Timeline {
@@ -81,6 +83,7 @@ impl Default for Timeline {
             drag: None,
             last_cursor: Vec2::ZERO,
             last_press: None,
+            canceled_move: false,
         }
     }
 }
@@ -88,6 +91,11 @@ impl Default for Timeline {
 impl Timeline {
     fn height(&self, rows: usize) -> f32 {
         RULER_HEIGHT + 1.0 + rows.min(MAX_ROWS) as f32 * ROW_HEIGHT * self.open_fraction
+    }
+
+    /// True while Escape belongs to a move of the selection.
+    pub fn takes_escape(&self) -> bool {
+        self.canceled_move || matches!(self.drag, Some(Drag::Move { .. }))
     }
 
     /// Two corners of the rectangle being dragged out, x across the time area and y down
@@ -111,12 +119,16 @@ fn events_inside(rows: &StripRows, view: &View, width: f32, (low, high): (Vec2, 
     }
     let mut events = Vec::new();
     for row in &rows.0[row_of(low.y)..=row_of(high.y)] {
-        for mark in &row.marks {
-            if (low.x..=high.x).contains(&view.x_of(mark.time, width))
-                && let Some(event) = mark.event
-                && !events.contains(&event)
-            {
-                events.push(event);
+        let xs: Vec<f32> = row.marks.iter().map(|mark| view.x_of(mark.time, width)).collect();
+        // Marks drawn as one are at the first one's place, and are taken together.
+        for (first, count) in em_ui::timeline::clusters(&xs, strip::MERGE_PX) {
+            if !(low.x..=high.x).contains(&xs[first]) {
+                continue;
+            }
+            for event in row.marks[first..first + count].iter().filter_map(|mark| mark.event) {
+                if !events.contains(&event) {
+                    events.push(event);
+                }
             }
         }
     }
@@ -151,6 +163,11 @@ pub fn timeline_input(
     let Ok(window) = window.single() else { return };
     let width = (window.width() - LABEL_WIDTH).max(1.0);
     let timeline = &mut *timeline;
+    timeline.canceled_move = false;
+    // A collapsed strip shows no marks, so nothing on it stays selected.
+    if !timeline.open && !missions.selection().is_empty() {
+        missions.select([]);
+    }
 
     if missions.tracks().is_empty() {
         timeline.framed = false;
@@ -264,6 +281,9 @@ pub fn timeline_input(
                     None if !shift => missions.select([]),
                     _ => {}
                 }
+                if !shift {
+                    selected.0 = Some(keyframe);
+                }
                 timeline.drag = Some(Drag::Press { from: at, keyframe, shift });
             } else {
                 timeline.drag = Some(Drag::Rectangle { from: at, shift });
@@ -280,6 +300,11 @@ pub fn timeline_input(
     if matches!(timeline.drag, Some(Drag::Move { .. })) && keys.just_pressed(KeyCode::Escape) {
         missions.cancel_move();
         timeline.drag = None;
+        timeline.canceled_move = true;
+    }
+    // Undo during a move puts the log back and ends the move.
+    if matches!(timeline.drag, Some(Drag::Move { by, .. }) if by != 0.0) && !missions.is_moving() {
+        timeline.drag = None;
     }
     let held = match timeline.drag {
         Some(Drag::Pan) => buttons.pressed(MouseButton::Middle),
@@ -292,7 +317,9 @@ pub fn timeline_input(
         let rectangle = timeline.rectangle();
         match timeline.drag.take() {
             // A click on a mark: the clock goes there, and its event is the one edited.
-            Some(Drag::Press { keyframe, shift: false, .. }) => {
+            Some(Drag::Press { from, keyframe, shift: false })
+                if cursor.is_none_or(|at| at.distance(from) <= DRAG_PX) =>
+            {
                 if can_set_clock {
                     sim_time.time = keyframe.time;
                 }
@@ -333,6 +360,7 @@ pub fn timeline_input(
     // row it offers events to add at the instant under the cursor.
     if buttons.just_pressed(MouseButton::Right)
         && !menu_open
+        && timeline.drag.is_none()
         && let Some(at) = over.filter(|at| at.x >= 0.0)
         && let Some(row) = row_at(at)
         && let Some(screen) = window.cursor_position()
@@ -366,6 +394,7 @@ pub fn timeline_input(
             }
             Some(Drag::Press { from, keyframe, .. })
                 if (at.x - from.x).abs() > DRAG_PX
+                    && missions.can_move_selection()
                     && keyframe.event.is_some_and(|id| missions.selection().contains(&id)) =>
             {
                 timeline.drag = Some(Drag::Move { from_x: from.x, by: 0.0 });

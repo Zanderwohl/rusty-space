@@ -81,7 +81,10 @@ differing event, which is that craft and every craft tied to it by a separation 
 docking (`MissionLog::family`), taken in both logs. Only those craft are compiled, and only
 from that time: each track is carried on from where it stood just before it, and the events
 at that time and later are applied again (`em_mission::compile_after`,
-`em_sim::flight::Flight::resume`). A burn that started earlier runs to its end. The coast
+`em_sim::flight::Flight::resume`). What an earlier event caused stays whenever it
+happened, so a burn that started earlier runs to its end. The cut is by the event behind
+each keyframe, not by time: an impulse flown as a centered burn has its burn start before
+its own time, and that burn goes with it. The coast
 open at that time is searched again from its start for crossings and impacts. A change of
 generation means the bodies may have changed, so every craft is compiled from its start.
 `Missions` keeps a hash of each track, and only a
@@ -191,7 +194,7 @@ parent.
 | Shift-click a mark | Add its event to the selection, or take it out. |
 | Drag from an empty part of a row | A rectangle. On release the events of the marks inside are the selection. With shift they are added, or taken out when every one was already selected. A click there with no drag clears the selection. |
 | Drag a selected mark | Move every selected event in time by the same amount. Escape puts them back. |
-| Delete or Backspace | Remove every selected event, and the event being edited. |
+| Delete or Backspace | Remove the event being edited and, with the pointer over the timeline, every selected event. |
 | Right-click a mark with an event behind it | A menu with Delete, and Edit for an impulse. |
 | Right-click elsewhere on a row | A menu that adds a maneuver or ends the craft at the instant under the cursor. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
@@ -210,7 +213,10 @@ While selected events are dragged, copies of them at the dragged times compile i
 the logged events, under the same ids, and the tracks are compiled from the earliest moved
 event on each frame the pointer moves. The log changes once, on release: each event that ended somewhere else is
 removed and added again under a new id. An edit open when the drag starts is finished
-first, and is opened again on release when one event is selected. A finished move is one undo
+first. On release, when one event is selected, it is opened in its editor. A move that
+stops a moved event applying, such as an impulse dragged into a burn or before its craft's
+deploy, is put back on release. A new node nobody has pulled cannot be dragged, because
+finishing its draft would drop it. Collapsing the strip clears the selection. A finished move is one undo
 step however many events it moved, and so is a delete of the selection. After an undo the
 selection keeps the events that are still in the log under the same id, so undoing a move
 leaves nothing selected.
@@ -296,8 +302,9 @@ adding one of each per frame.
   them every frame. A transfer that meets its target exactly keeps its flight time and is solved
   again for the same departure and arrival; a half-ellipse candidate is kept as it was chosen.
   An impulse whose settings have no solution any more is left as it is. Match velocity looks for
-  its closest approach from the start of the leg it is on. A change to one craft does not replan
-  another craft that targets it until the whole log is compiled again.
+  its closest approach from the start of the leg it is on. A craft with a goal that names a changed
+  craft is replanned whole, against that craft's body as the last compile left it, so it
+  follows one change behind.
 - **The Draft in the view.** The Draft's node is drawn on the craft's track in blue with the
   same handles as a selected impulse; pulling one makes the Draft Custom and pins its time. When
   the Draft changes the velocity, the track it would give is drawn in blue from the node on,
@@ -406,9 +413,9 @@ adding one of each per frame.
   orbit it is on, and no more than an eighth of the burn or 1% of the time its mass would
   last. It keeps 64 samples a revolution (`em_sim::burn`). A burn that would take more
   than 4,000,000 such steps, judged from its first step, is refused before it is
-  integrated: about 2 years in low Earth orbit. The last 16 long burns are kept, so
-  compiling a mission again while a node is dragged does not integrate them again, and a
-  cloned track shares its tables.
+  integrated: about 2 years in low Earth orbit. The last 16 long burns are kept, up to a million samples
+  between them and refusals included, so compiling a mission again while a node is dragged
+  does not integrate them again, and a cloned track shares its tables.
 - **Burns and spheres.** A burn is integrated about the primary it starts in. It ends at
   the surface, and at the edge of that primary's sphere of influence taken at its widest,
   where the craft coasts on about the next primary. Thrust asked for past that point is

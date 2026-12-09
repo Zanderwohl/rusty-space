@@ -242,9 +242,14 @@ fn set_orbital_delta_v(missions: &mut Missions, wanted: DVec3) {
     }
 }
 
-/// Enter saves the impulse being edited. Delete or Backspace removes it and every event
-/// selected on the timeline.
-pub fn maneuver_keys(keys: Res<ButtonInput<KeyCode>>, mut contexts: EguiContexts, mut missions: ResMut<Missions>) {
+/// Enter saves the impulse being edited. Delete or Backspace removes it, and with the
+/// pointer over the timeline every event selected there.
+pub fn maneuver_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut contexts: EguiContexts,
+    mut missions: ResMut<Missions>,
+    over_strip: Res<crate::gui::planetarium::PointerOverStrip>,
+) {
     let delete = keys.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]);
     let done = keys.just_pressed(KeyCode::Enter);
     if !(delete || done) || egui_wants_keyboard(&mut contexts) {
@@ -255,7 +260,9 @@ pub fn maneuver_keys(keys: Res<ButtonInput<KeyCode>>, mut contexts: EguiContexts
         if let Some(id) = missions.draft().map(|draft| draft.id) {
             missions.delete_event(id);
         }
-        missions.delete_selection();
+        if over_strip.0 {
+            missions.delete_selection();
+        }
     } else {
         missions.commit_draft();
     }

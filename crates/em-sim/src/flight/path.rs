@@ -101,7 +101,20 @@ pub struct Path {
     pub end: Option<Instant>,
 }
 
+impl KeyframeKind {
+    /// Whether the keyframe is where a new leg starts. Every leg starts at one of these, in
+    /// order, so the legs before a keyframe can be counted from the keyframes before it.
+    fn starts_leg(self) -> bool {
+        !matches!(self, KeyframeKind::Dock | KeyframeKind::End | KeyframeKind::Impact(_))
+    }
+}
+
 impl Path {
+    /// How many legs had started before keyframe `index` was laid down.
+    pub fn legs_before(&self, index: usize) -> usize {
+        self.keyframes[..index].iter().filter(|keyframe| keyframe.kind.starts_leg()).count()
+    }
+
     pub fn start(&self) -> Option<Instant> {
         self.legs.first().map(|leg| leg.start)
     }

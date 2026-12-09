@@ -96,16 +96,20 @@ pub fn compile_after(
     previous: &Compiled,
     from: Instant,
 ) -> Compiled {
+    let before: BTreeSet<u128> = log
+        .events()
+        .filter(|event| event.time < from && family.contains(&event.craft))
+        .map(|event| event.id.as_u128())
+        .collect();
     let builders = family
         .iter()
         .filter_map(|craft| {
             let track = previous.tracks.get(craft)?;
-            let flight = Flight::resume(track.path.clone(), from)?;
+            let flight = Flight::resume(track.path.clone(), from, |id| before.contains(&id))?;
             Some((*craft, Craft { name: track.name.clone(), flight }))
         })
         .collect();
-    let before = |id: EventId| log.get(id).is_some_and(|event| event.time < from && family.contains(&event.craft));
-    let issues = previous.issues.iter().filter(|issue| before(issue.event)).cloned().collect();
+    let issues = previous.issues.iter().filter(|issue| before.contains(&issue.event.as_u128())).cloned().collect();
     let events = log
         .in_order()
         .into_iter()
@@ -125,7 +129,6 @@ fn replay_onto(
     mut builders: BTreeMap<CraftId, Craft>,
     mut issues: Vec<Issue>,
 ) -> Compiled {
-
     for instant in events.chunk_by(|a, b| a.time == b.time) {
         let creates = |event: &&Event| {
             matches!(event.kind, EventKind::Deploy { .. } | EventKind::Separate { .. })

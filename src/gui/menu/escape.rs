@@ -176,12 +176,13 @@ pub fn handle_escape_key(
     mut sim_time: ResMut<SimTime>,
     mut contexts: EguiContexts,
     track_menu: Option<Res<crate::missions::TrackMenu>>,
+    timeline: Option<Res<crate::gui::planetarium::Timeline>>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    // This press closes the menu on a track.
-    if track_menu.is_some_and(|menu| menu.0.is_some()) {
+    // This press closes the menu on a track, or puts back events being moved.
+    if track_menu.is_some_and(|menu| menu.0.is_some()) || timeline.is_some_and(|timeline| timeline.takes_escape()) {
         return;
     }
 

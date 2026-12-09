@@ -409,6 +409,8 @@ mod tests {
         let placed = missions.log().clone();
         let steps = undo.history.len();
 
+        // These events have no craft and never apply. A move is put back only for one that stops applying.
+        recompile(&mut system, &mut missions);
         missions.select([first, second]);
         for seconds in [5.0, 30.0, 60.0] {
             missions.move_selection(TimeDelta::from_seconds(seconds));
