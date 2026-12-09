@@ -177,9 +177,12 @@ parent.
 | Input | Effect |
 |---|---|
 | Wheel | Zoom about the instant under the cursor. The view stores `log10(seconds per pixel)` and eases toward a target, so a notch is the same factor at every scale. Range 0.01 s to 10 years a pixel. |
-| Shift-wheel, or drag a row | Pan. |
+| Shift-wheel, or middle-drag | Pan. |
 | Drag the ruler or the head | Scrub the clock. |
-| Click a mark | Set the clock to it and select it. An impulse opens in the maneuver editor and a deploy in the Craft window. Anything else is shown in the Event window. |
+| Click a mark | Set the clock to it and select its event alone. An impulse opens in the maneuver editor and a deploy in the Craft window. Anything else is shown in the Event window. |
+| Shift-click a mark | Add its event to the selection, or take it out. |
+| Drag from an empty part of a row | A rectangle. On release the events of the marks inside are the selection. With shift they are added, or taken out when every one was already selected. A click there with no drag clears the selection. |
+| Drag a selected mark | Move every selected event in time by the same amount. Escape puts them back. |
 | Right-click a mark with an event behind it | A menu with Delete, and Edit for an impulse. |
 | Right-click elsewhere on a row | A menu that adds a maneuver or ends the craft at the instant under the cursor. |
 | Hover a mark | Its leg brightens in the 3D view and a ring marks the point on it. |
@@ -188,6 +191,27 @@ parent.
 | `<>` button | Fit every craft. |
 | `+` button | New craft at the clock. |
 | `v` button | Collapse to the ruler. |
+
+**Selection and moving.** `Missions` holds the selected events by id (`missions/selection.rs`)
+and gives a selected mark a white outline. Only a mark with an authored event behind it can
+be selected. A cluster drawn as one mark is outlined when any event in it is selected. The
+selection follows an event through the id changes an edit makes.
+
+While selected events are dragged, copies of them at the dragged times compile in place of
+the logged events, under the same ids, and the whole log is compiled on each frame the
+pointer moves. The log changes once, on release: each event that ended somewhere else is
+removed and added again under a new id. An edit open when the drag starts is finished
+first, and is opened again on release when one event is selected. Undo takes a move back
+and clears the selection.
+
+Every impulse with a goal is worked out again at the time it is dragged to, as replanning
+does. The search for an apsis or a plane crossing starts half a revolution before that
+time, so an impulse placed at a periapsis, an apoapsis or a node stays at its passage until
+the drag is nearer the next one, and then goes there. Return, Escape and Capture find their
+own time the same way. An impulse placed "at time" moves freely and its ΔV is worked out for
+the new time. A transfer keeps its flight time, so its arrival moves with it and it may no
+longer be the cheapest. An impulse with no goal, and every other kind of event, moves with
+its numbers unchanged. Impulses with goals that come after a moved event follow it.
 
 **Causes and effects.** A keyframe with an authored event behind it is a cause: a deploy, an
 impulse, a burn's start, a separation, a docking, an end. It can be deleted, from the menu or
@@ -550,7 +574,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 
 | Piece | Notes |
 |---|---|
-| Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
+| Timeline editing | Deleting, copying or nudging a selection from the keyboard, and scrolling past eight rows. A move compiles every craft, not only the families of the moved events. A rectangle reaches only the rows shown. The add menu offers a maneuver and an end only, because the other events have no editor. |
 | Maneuver editor, the rest | A `Burn` event of a set duration, separation and docking have no editor. No planner accounts for a burn's length. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

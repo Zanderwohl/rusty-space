@@ -4,7 +4,7 @@
 //! and labels treat it as any other body. The track keeps what a body does not: keyframes,
 //! and legs that are evaluable past their end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
@@ -18,6 +18,7 @@ use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
 pub(crate) mod demo;
+mod selection;
 
 #[derive(Resource)]
 pub struct Missions {
@@ -38,6 +39,10 @@ pub struct Missions {
     /// Logged impulses after the draft, worked out again from their goals for the draft as
     /// it is now. They compile in place of the logged ones while the draft is open.
     replanned: Vec<Event>,
+    /// The timeline's selected events, by the ids their marks carry.
+    selection: BTreeSet<EventId>,
+    /// Selected events at the times a move in progress has them, under their logged ids.
+    moved: Vec<Event>,
     author: AuthorId,
     /// Counts the changes a player made to the log, for the unsaved-changes prompt.
     authored: u64,
@@ -70,6 +75,8 @@ impl Default for Missions {
             demo_tried: false,
             draft: None,
             replanned: Vec::new(),
+            selection: BTreeSet::new(),
+            moved: Vec::new(),
             author: AuthorId::new(),
             authored: 0,
             saved: 0,
@@ -87,6 +94,8 @@ impl Missions {
     /// recompiled before the next frame draws.
     pub fn replace_log(&mut self, log: MissionLog) {
         self.replanned.clear();
+        self.moved.clear();
+        self.selection.clear();
         self.log_revision += 1;
         self.draft = None;
         self.demo_untouched = false;
@@ -223,6 +232,7 @@ impl Missions {
     /// reached to delete.
     pub fn delete_event(&mut self, id: EventId) {
         let drafted = |draft: &Draft| draft.event.id == id || draft.replaces == Some(id);
+        self.selection.remove(&id);
         if self.draft.as_ref().is_some_and(drafted) {
             self.delete_draft();
         } else if self.log.remove(id) {
@@ -279,6 +289,7 @@ impl Missions {
         self.commit_draft();
         let Some(original) = self.log.get(id) else { return false };
         let event = Event { id: EventId::new(), author: self.author, ..original.clone() };
+        self.reselect(id, Some(event.id));
         self.draft = Some(Draft { event, replaces: Some(id) });
         self.log_revision += 1;
         true
@@ -308,6 +319,8 @@ impl Missions {
             }
             self.log.insert(draft.event);
             self.changed_by_player();
+        } else {
+            self.reselect(draft.event.id, draft.replaces);
         }
         self.log_revision += 1;
     }
@@ -315,7 +328,8 @@ impl Missions {
     /// Drop the draft and leave the log as it was.
     pub fn cancel_draft(&mut self) {
         self.replanned.clear();
-        if self.draft.take().is_some() {
+        if let Some(draft) = self.draft.take() {
+            self.reselect(draft.event.id, draft.replaces);
             self.log_revision += 1;
         }
     }
@@ -324,6 +338,7 @@ impl Missions {
     pub fn delete_draft(&mut self) {
         self.replanned.clear();
         let Some(draft) = self.draft.take() else { return };
+        self.selection.remove(&draft.event.id);
         if let Some(replaced) = draft.replaces {
             self.log.remove(replaced);
             self.changed_by_player();
@@ -338,13 +353,17 @@ impl Missions {
 
     /// The log with the draft applied: what the tracks are compiled from.
     pub fn working_log(&self) -> std::borrow::Cow<'_, MissionLog> {
-        let Some(draft) = &self.draft else { return std::borrow::Cow::Borrowed(&self.log) };
-        let mut log = self.log.clone();
-        if let Some(replaced) = draft.replaces {
-            log.remove(replaced);
+        if self.draft.is_none() && self.moved.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.log);
         }
-        log.insert(draft.event.clone());
-        for event in &self.replanned {
+        let mut log = self.log.clone();
+        if let Some(draft) = &self.draft {
+            if let Some(replaced) = draft.replaces {
+                log.remove(replaced);
+            }
+            log.insert(draft.event.clone());
+        }
+        for event in self.moved.iter().chain(&self.replanned) {
             if log.get(event.id).is_some() {
                 log.overwrite(event.clone());
             }
@@ -380,10 +399,13 @@ impl Missions {
                     }
                 }
             }
+            None if !self.moved.is_empty() => self.replanned = rewritten,
             None => {
                 for event in rewritten {
+                    let id = EventId::new();
                     self.log.remove(event.id);
-                    self.log.insert(Event { id: EventId::new(), ..event });
+                    self.reselect(event.id, Some(id));
+                    self.log.insert(Event { id, ..event });
                 }
                 self.log_revision += 1;
             }

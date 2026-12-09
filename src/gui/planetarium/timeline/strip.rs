@@ -35,6 +35,8 @@ pub struct Strip {
     root: Entity,
     rows: Entity,
     head: Entity,
+    /// The rectangle a drag selects with.
+    selecting: Entity,
     tab_label: Entity,
     /// (line, label)
     ticks: Vec<(Entity, Entity)>,
@@ -46,6 +48,7 @@ pub struct Strip {
 pub struct RowLabel(CraftId);
 
 const SELECTED_LABEL: Color = Color::srgb(1.0, 0.55, 0.12);
+const SELECTED_MARK: Color = Color::WHITE;
 
 pub fn color_row_labels(
     focused: Res<FocusedBodyState>,
@@ -212,7 +215,16 @@ pub fn spawn_strip(mut commands: Commands) {
         ))
         .id();
 
-    commands.insert_resource(Strip { root, rows, head, tab_label, ticks, built: None, ticks_for: None });
+    let selecting = commands
+        .spawn((
+            Node { display: Display::None, border: UiRect::all(Val::Px(1.0)), ..absolute(0.0, 0.0, 0.0, 0.0) },
+            BackgroundColor(vfd::AMBER.with_alpha(0.12)),
+            BorderColor::all(vfd::AMBER),
+            ChildOf(root),
+        ))
+        .id();
+
+    commands.insert_resource(Strip { root, rows, head, selecting, tab_label, ticks, built: None, ticks_for: None });
     commands.insert_resource(StripRows::default());
 }
 
@@ -270,6 +282,7 @@ fn spawn_glyph(commands: &mut Commands, parent: Entity, shape: Shape, filled: bo
             node,
             BackgroundColor(if filled { color } else { Color::NONE }),
             BorderColor::all(color),
+            Outline { width: Val::Px(1.5), offset: Val::Px(1.5), color: Color::NONE },
             UiTransform::from_rotation(Rot2::degrees(turn)),
             ChildOf(parent),
         ))
@@ -435,7 +448,9 @@ pub fn layout_strip(
     sim_time: Res<SimTime>,
     clock: Res<MissionClockSettings>,
     window: Query<&Window, With<PrimaryWindow>>,
+    missions: Res<Missions>,
     bars: Query<(Entity, &Bar)>,
+    mut outlines: Query<&mut Outline>,
     mut nodes: Query<&mut Node>,
     mut texts: Query<&mut Text>,
 ) {
@@ -480,10 +495,29 @@ pub fn layout_strip(
         });
     }
 
+    let (low, high) = timeline.rectangle().unwrap_or_default();
+    place(strip.selecting, &|node| Node {
+        left: Val::Px(LABEL_WIDTH + low.x.max(0.0)),
+        top: Val::Px(low.y.max(RULER_HEIGHT + 1.0)),
+        width: Val::Px(high.x - low.x.max(0.0)),
+        height: Val::Px((high.y - low.y.max(RULER_HEIGHT + 1.0)).max(0.0)),
+        display: shown(timeline.rectangle().is_some()),
+        ..node.clone()
+    });
+
     for row in &rows.0 {
         let xs: Vec<f32> = row.marks.iter().map(|mark| view.x_of(mark.time, width)).collect();
         for (first, count) in timeline::clusters(&xs, MERGE_PX) {
-            for (offset, mark) in row.marks[first..first + count].iter().enumerate() {
+            // Only the first of a cluster is drawn, so it stands for the others.
+            let cluster = &row.marks[first..first + count];
+            let selected = cluster.iter().any(|mark| mark.event.is_some_and(|id| missions.selection().contains(&id)));
+            let wanted = if selected { SELECTED_MARK } else { Color::NONE };
+            if let Ok(mut outline) = outlines.get_mut(cluster[0].glyph)
+                && outline.color != wanted
+            {
+                outline.color = wanted;
+            }
+            for (offset, mark) in cluster.iter().enumerate() {
                 let x = xs[first];
                 let visible = offset == 0 && (-GLYPH_SIZE..=width + GLYPH_SIZE).contains(&x);
                 place(mark.glyph, &|node| {
@@ -586,6 +620,30 @@ mod tests {
         let tug = names.iter().position(|name| *name == "Tug").unwrap();
         assert_eq!(names.len(), 4);
         assert_eq!(names[tug + 1], "Probe");
+    }
+
+    /// A rectangle takes the events of the marks inside it, on the rows it crosses only.
+    #[test]
+    fn a_rectangle_takes_the_events_of_the_marks_inside_it() {
+        let app = laid_out();
+        let rows = app.world().resource::<StripRows>();
+        let view = &app.world().resource::<Timeline>().view;
+        let row_top = |row: usize| RULER_HEIGHT + 1.0 + row as f32 * ROW_HEIGHT;
+        let everything = (Vec2::new(-1.0e9, row_top(0)), Vec2::new(1.0e9, row_top(rows.0.len()) - 1.0));
+        let all = crate::gui::planetarium::timeline::events_inside(rows, view, 1000.0, everything);
+        let authored: std::collections::BTreeSet<_> =
+            rows.0.iter().flat_map(|row| &row.marks).filter_map(|mark| mark.event).collect();
+        assert_eq!(all.iter().copied().collect::<std::collections::BTreeSet<_>>(), authored);
+        assert_eq!(all.len(), authored.len());
+
+        let first_row = (Vec2::new(-1.0e9, row_top(0) + 2.0), Vec2::new(1.0e9, row_top(0) + 5.0));
+        let some = crate::gui::planetarium::timeline::events_inside(rows, view, 1000.0, first_row);
+        let wanted: Vec<_> = rows.0[0].marks.iter().filter_map(|mark| mark.event).collect();
+        assert!(!some.is_empty() && some.iter().all(|id| wanted.contains(id)) && some.len() < all.len());
+
+        let x = view.x_of(rows.0[0].marks[0].time, 1000.0);
+        let before = (Vec2::new(x - 50.0, row_top(0)), Vec2::new(x - 20.0, row_top(0) + 5.0));
+        assert!(crate::gui::planetarium::timeline::events_inside(rows, view, 1000.0, before).is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The mission timeline: a strip along the bottom with a ruler, a row per craft and the
-//! scrub head. It reads [`Missions`], sets the clock, and picks the impulse to edit. `docs/missions.md` has the
-//! design.
+//! scrub head. It reads [`Missions`], sets the clock, selects events and moves them in time,
+//! and picks the impulse to edit. `docs/missions.md` has the design.
 //!
 //! The strip is Bevy UI, but its pointer handling is worked out from the window's cursor
 //! and the strip's known geometry: every hit target is a position in time, which a node's
@@ -12,7 +12,7 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, egui};
 use em_ui::timeline::View;
 
-use crate::foundations::time::Instant;
+use crate::foundations::time::{Instant, TimeDelta};
 use crate::gui::planetarium::FocusedBodyState;
 use crate::gui::settings::Settings;
 use crate::missions::{HoveredKeyframe, Missions, SelectedKeyframe, TrackHover, TrackMenu};
@@ -38,6 +38,8 @@ const BUTTON_SIZE: f32 = 18.0;
 const GRAB_PX: f32 = 6.0;
 const PIXELS_PER_WHEEL_LINE: f32 = 40.0;
 const DOUBLE_CLICK_SECONDS: f64 = 0.35;
+/// A press that moves less than this is a click, pixels.
+const DRAG_PX: f32 = 3.0;
 /// Seconds for the rows to open or close.
 const TOGGLE_SECONDS: f32 = 0.2;
 /// How near an edge, as a fraction of the width, the head gets in play before the view
@@ -48,6 +50,11 @@ const FOLLOW_MARGIN: f32 = 0.1;
 enum Drag {
     Scrub,
     Pan,
+    /// The button went down on a mark and has not yet moved far enough to drag it.
+    Press { from: Vec2, keyframe: HoveredKeyframe, shift: bool },
+    /// The selection is `by` seconds from where it is logged.
+    Move { from_x: f32, by: f64 },
+    Rectangle { from: Vec2, shift: bool },
 }
 
 #[derive(Resource)]
@@ -82,6 +89,38 @@ impl Timeline {
     fn height(&self, rows: usize) -> f32 {
         RULER_HEIGHT + 1.0 + rows.min(MAX_ROWS) as f32 * ROW_HEIGHT * self.open_fraction
     }
+
+    /// Two corners of the rectangle being dragged out, x across the time area and y down
+    /// from the strip's top.
+    fn rectangle(&self) -> Option<(Vec2, Vec2)> {
+        match self.drag {
+            Some(Drag::Rectangle { from, .. }) if from.distance(self.last_cursor) > DRAG_PX => {
+                Some((from.min(self.last_cursor), from.max(self.last_cursor)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The events of the marks inside a rectangle from [`Timeline::rectangle`].
+fn events_inside(rows: &StripRows, view: &View, width: f32, (low, high): (Vec2, Vec2)) -> Vec<em_mission::EventId> {
+    let shown = rows.0.len().min(MAX_ROWS);
+    let row_of = |y: f32| ((y - RULER_HEIGHT - 1.0) / ROW_HEIGHT).floor().clamp(0.0, shown as f32 - 1.0) as usize;
+    if shown == 0 || high.y < RULER_HEIGHT {
+        return Vec::new();
+    }
+    let mut events = Vec::new();
+    for row in &rows.0[row_of(low.y)..=row_of(high.y)] {
+        for mark in &row.marks {
+            if (low.x..=high.x).contains(&view.x_of(mark.time, width))
+                && let Some(event) = mark.event
+                && !events.contains(&event)
+            {
+                events.push(event);
+            }
+        }
+    }
+    events
 }
 
 fn frame_all(view: &mut View, rows: &StripRows, width: f32) {
@@ -138,9 +177,9 @@ pub fn timeline_input(
         (row >= 0.0 && (row as usize) < rows.0.len().min(MAX_ROWS)).then_some(row as usize)
     };
 
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     match over {
         Some(at) => {
-            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
             for event in wheel.read() {
                 let lines = |amount: f32| match event.unit {
                     MouseScrollUnit::Line => amount,
@@ -217,25 +256,77 @@ pub fn timeline_input(
         } else if at.x >= 0.0 {
             if row.is_none() || (at.x - head).abs() <= GRAB_PX {
                 timeline.drag = Some(Drag::Scrub);
-            } else if let Some(keyframe) = &hover.0 {
-                if can_set_clock {
-                    sim_time.time = keyframe.time;
+            } else if let Some(keyframe) = hover.0 {
+                // A press on one of several selected marks keeps them, to drag together.
+                match keyframe.event {
+                    Some(id) if shift => missions.toggle_selected(id),
+                    Some(id) if !missions.selection().contains(&id) => missions.select([id]),
+                    None if !shift => missions.select([]),
+                    _ => {}
                 }
-                selected.0 = Some(*keyframe);
-                let editable = keyframe
-                    .event
-                    .and_then(|id| missions.event(id))
-                    .is_some_and(crate::gui::planetarium::windows::event::has_editor);
-                if let (true, Some(id)) = (editable, keyframe.event) {
-                    missions.draft_existing(id);
-                }
+                timeline.drag = Some(Drag::Press { from: at, keyframe, shift });
             } else {
-                timeline.drag = Some(Drag::Pan);
+                timeline.drag = Some(Drag::Rectangle { from: at, shift });
             }
         }
     }
-    if !buttons.pressed(MouseButton::Left) {
+    if buttons.just_pressed(MouseButton::Middle)
+        && !menu_open
+        && over.is_some()
+        && timeline.drag.is_none()
+    {
+        timeline.drag = Some(Drag::Pan);
+    }
+    if matches!(timeline.drag, Some(Drag::Move { .. })) && keys.just_pressed(KeyCode::Escape) {
+        missions.cancel_move();
         timeline.drag = None;
+    }
+    let held = match timeline.drag {
+        Some(Drag::Pan) => buttons.pressed(MouseButton::Middle),
+        _ => buttons.pressed(MouseButton::Left),
+    };
+    if !held {
+        let editable = |missions: &Missions, id| {
+            missions.event(id).is_some_and(crate::gui::planetarium::windows::event::has_editor)
+        };
+        let rectangle = timeline.rectangle();
+        match timeline.drag.take() {
+            // A click on a mark: the clock goes there, and its event is the one edited.
+            Some(Drag::Press { keyframe, shift: false, .. }) => {
+                if can_set_clock {
+                    sim_time.time = keyframe.time;
+                }
+                selected.0 = Some(keyframe);
+                missions.select(keyframe.event);
+                if let Some(id) = keyframe.event.filter(|id| editable(&missions, *id)) {
+                    missions.draft_existing(id);
+                }
+            }
+            Some(Drag::Move { .. }) => {
+                missions.finish_move();
+                // Moving finished the edit that was open, so open the moved event again.
+                let mut ids = missions.selection().iter().copied();
+                if let (Some(id), None) = (ids.next(), ids.next())
+                    && editable(&missions, id)
+                {
+                    missions.draft_existing(id);
+                }
+            }
+            Some(Drag::Rectangle { shift, .. }) => {
+                let inside = rectangle.map_or(Vec::new(), |corners| events_inside(&rows, &timeline.view, width, corners));
+                let all_selected = !inside.is_empty() && inside.iter().all(|id| missions.selection().contains(id));
+                let mut wanted = if shift { missions.selection().clone() } else { Default::default() };
+                for id in inside {
+                    if shift && all_selected {
+                        wanted.remove(&id);
+                    } else {
+                        wanted.insert(id);
+                    }
+                }
+                missions.select(wanted);
+            }
+            _ => {}
+        }
     }
 
     // On a mark with an event behind it the menu is about that event. Anywhere else on a
@@ -271,6 +362,19 @@ pub fn timeline_input(
                 let dx = at.x - timeline.last_cursor.x;
                 if dx != 0.0 {
                     timeline.view.pan(dx);
+                }
+            }
+            Some(Drag::Press { from, keyframe, .. })
+                if (at.x - from.x).abs() > DRAG_PX
+                    && keyframe.event.is_some_and(|id| missions.selection().contains(&id)) =>
+            {
+                timeline.drag = Some(Drag::Move { from_x: from.x, by: 0.0 });
+            }
+            Some(Drag::Move { from_x, by }) => {
+                let wanted = timeline.view.time_at(at.x, width) - timeline.view.time_at(from_x, width);
+                if wanted != by {
+                    missions.move_selection(TimeDelta::from_seconds(wanted));
+                    timeline.drag = Some(Drag::Move { from_x, by: wanted });
                 }
             }
             _ => {}
