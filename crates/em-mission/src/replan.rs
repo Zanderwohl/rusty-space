@@ -199,8 +199,10 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
 }
 
 /// Planning an impulse again from an unchanged track gives the same numbers, to rounding.
+/// An `Instant` in this century is exact to about 1e-7 s, and a burn found by a search can
+/// land one step either side, which moves its size by more than f64 rounding does.
 const SAME_SECONDS: f64 = 1e-6;
-const SAME_M_S: f64 = 1e-9;
+const SAME_M_S: f64 = 1e-5;
 
 /// Work out again each of `craft`'s impulses that has a goal, earliest first, each against
 /// the track the ones before it leave. An impulse that comes out different is overwritten

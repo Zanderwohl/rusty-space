@@ -156,7 +156,7 @@ pub enum Goal {
     MatchPlane { target: String },
 }
 
-/// Which way an escape leaves, against the primary's own motion about its parent.
+/// Which way an escape leaves, compared with the primary's own motion about its parent.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscapeWay {
     /// Against the primary's motion, so the craft is slower about the parent than it is.

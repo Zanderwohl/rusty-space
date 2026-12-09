@@ -140,6 +140,13 @@ impl Default for ManeuverPanel {
 }
 
 impl ManeuverPanel {
+    /// The craft the window shows when `selected` is the one selected. A target picked on
+    /// the timeline or in a list is the selection for a frame, and the window stays with
+    /// the craft that is picking. An open impulse has the window whatever is picking.
+    fn window_craft(&self, selected: CraftId, impulse_open: bool, has_track: impl Fn(&CraftId) -> bool) -> CraftId {
+        self.craft.filter(|own| self.picking && !impulse_open && has_track(own)).unwrap_or(selected)
+    }
+
     /// Turn to `craft`, with the Draft it was left with or a fresh one. `has_track` says
     /// which craft still exist.
     fn show_craft(&mut self, craft: CraftId, has_track: impl Fn(&CraftId) -> bool) {
@@ -151,6 +158,8 @@ impl ManeuverPanel {
         // With an impulse selected the settings are that impulse's, and the Draft is gone.
         if let (Some(id), None) = (left.craft, left.loaded) {
             (left.picking, left.draft_node) = (false, None);
+            // Dropping the plot cancels its tasks.
+            left.porkchop = None;
             set_aside.insert(id, left);
         }
         set_aside.retain(|id, _| has_track(id));
@@ -522,6 +531,7 @@ pub fn maneuver_window(
     else {
         return;
     };
+    let craft = panel.window_craft(craft, impulse.is_some(), |id| missions.tracks().contains_key(id));
     let now = sim_time.time;
     let selected = impulse.map(|draft| draft.id);
     panel.show_craft(craft, |id| missions.tracks().contains_key(id));
@@ -773,6 +783,15 @@ mod tests {
         panel.show_craft(first, exists);
         assert!(panel.operation == Operation::ChangeApoapsis);
         assert_eq!((panel.altitude_km, panel.name.as_deref()), (900.0, Some("Raise")));
+
+        // While the first craft picks a target, selecting the second leaves the window, and
+        // so the picking, with the first.
+        panel.picking = true;
+        assert!(panel.window_craft(second, false, exists) == first);
+        assert!(panel.window_craft(second, true, exists) == second);
+        assert!(panel.window_craft(second, false, |id| *id != first) == second);
+        panel.picking = false;
+        assert!(panel.window_craft(second, false, exists) == second);
 
         // A craft that is gone leaves no Draft behind.
         panel.show_craft(second, |id| *id != first);

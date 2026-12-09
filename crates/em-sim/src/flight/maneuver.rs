@@ -321,17 +321,14 @@ pub fn escape(
             let cos = ((parameter / exit - 1.0) / eccentricity).clamp(-1.0, 1.0);
             (cos, (1.0 - cos * cos).sqrt())
         };
-        // The exit radius is asked for at the exit, which it sets the time of. The second
-        // pass moves that time by the little the radius changes during the climb.
-        let mut exit = None;
-        let mut radius_there = exit_radius_m(time);
-        for _ in 0..2 {
-            let Some(there) = radius_there else { break };
+        let exit_at = |there: f64| {
             let (cos, sin) = anomaly_at(there);
-            let at = time + TimeDelta::from_seconds(since_periapsis(cos, sin) - here);
-            exit = Some(at);
-            radius_there = exit_radius_m(at).or(radius_there);
-        }
+            time + TimeDelta::from_seconds(since_periapsis(cos, sin) - here)
+        };
+        // The exit radius is asked for at the exit, which it sets the time of. The radius
+        // at the burn gives a first time, and the radius then is the one used.
+        let radius_there = exit_radius_m(time).map(|first| exit_radius_m(exit_at(first)).unwrap_or(first));
+        let exit = radius_there.map(exit_at);
         let there = radius_there.unwrap_or(f64::INFINITY);
         let (cos, sin) = anomaly_at(there);
         let heading = (across * (eccentricity + cos) - toward_periapsis * sin)
@@ -355,17 +352,24 @@ pub fn escape(
     let best = (0..ESCAPE_SAMPLES).map(|i| i as f64 * step).max_by(|a, b| along(*a).total_cmp(&along(*b)))?;
     // `along` is flat at its greatest, which leaves the time loose by the square root of
     // the rounding. `short` crosses zero there, and a later burn turns the exit further.
-    let (mut low, mut high) = (best - step, best + step);
     let short = |seconds: f64| leaving(seconds).map(|found| found.short);
-    if !(short(low)? > 0.0 && short(high)? < 0.0) {
-        return Some(leaving(best)?.found);
-    }
+    let brackets = |low: f64, high: f64| {
+        matches!((short(low), short(high)), (Some(low), Some(high)) if low > 0.0 && high < 0.0)
+    };
+    // Nothing before `from` is read: the path there may be another orbit, or none. When
+    // the first sample is the best, the crossing may be just before it, which on a closed
+    // orbit is also a revolution later.
+    let first = ((best - step).max(0.0), best + step);
+    let wrapped = (best == 0.0).then_some((period - step, period));
+    let (low, high) =
+        [Some(first), wrapped].into_iter().flatten().find(|(low, high)| brackets(*low, *high)).unwrap_or((best, best));
+    let (mut low, mut high) = (low, high);
     for _ in 0..60 {
         let middle = 0.5 * (low + high);
-        if short(middle)? > 0.0 {
-            low = middle;
-        } else {
-            high = middle;
+        match short(middle) {
+            Some(short) if short > 0.0 => low = middle,
+            Some(_) => high = middle,
+            None => return Some(leaving(best)?.found),
         }
     }
     Some(leaving(0.5 * (low + high))?.found)
@@ -510,6 +514,24 @@ mod tests {
         assert!((exit - found.time).to_seconds() > 5.0 * 86_400.0);
         let off = found.exit_velocity.angle_between(toward(exit).unwrap()).to_degrees();
         assert!(off < 1e-6, "{off} degrees");
+    }
+
+    /// A search that starts just before or just after the best burn still finds it
+    /// exactly: at once, or a revolution later.
+    #[test]
+    fn an_escape_is_exact_when_the_best_burn_is_at_the_start_of_the_search() {
+        let system = system();
+        let flight = ellipse(&system);
+        let toward = DVec3::new(0.6, -0.8, 0.0);
+        let from = |from: Instant| escape(flight.path(), from, 500.0, |_| Some(9.0e8), |_| Some(toward)).unwrap();
+        let best = from(Instant::J2000);
+        let period = flight.path().legs[0].period().unwrap();
+        for (shift, later) in [(-1e-3, 0.0), (1e-3, 1.0)] {
+            let found = from(best.time + TimeDelta::from_seconds(shift));
+            let wanted = best.time + period * later;
+            assert!((found.time - wanted).to_seconds().abs() < 1e-6, "{shift}: {:?} {wanted:?}", found.time);
+            assert!(found.exit_velocity.angle_between(toward).to_degrees() < 1e-6);
+        }
     }
 
     #[test]

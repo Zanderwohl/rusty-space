@@ -24,6 +24,7 @@ pub struct Settings {
 
 /// Which parts of a craft's track are drawn.
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
+#[serde(default)]
 pub struct PathSettings {
     /// Legs the craft has finished.
     pub show_past: bool,

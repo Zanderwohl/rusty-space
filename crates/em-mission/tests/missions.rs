@@ -1042,3 +1042,35 @@ fn an_escape_leaves_faster_or_slower_than_its_primary() {
     assert!(gained[0] > 0.98 * excess, "{gained:?}");
     assert!(gained[1] < -0.98 * excess, "{gained:?}");
 }
+
+/// On an eccentric orbit, at a date where an instant is exact to a tenth of a microsecond,
+/// an escape planned from the clock is left alone when it is planned again from half a
+/// revolution before it.
+#[test]
+fn an_escape_from_an_eccentric_orbit_is_not_rewritten_when_planned_again() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{EscapeWay, Goal};
+
+    let system = system();
+    let options = Options::default();
+    let start = 8.5e8;
+    let log = log_of([
+        deploy(1, SHIP, seconds(start), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, seconds(start + 10.0), 1_500.0),
+    ]);
+    let goal = Goal::Escape { way: EscapeWay::Fastest, excess_m_s: 700.0 };
+    let raised = compile(&system, &log, &options);
+    for (id, from) in [(3, start + 20.0), (4, start + 4_321.0)] {
+        let base = Base { track: &raised.tracks[&SHIP], from: seconds(from), at_time: seconds(from) };
+        let planned = replan::impulse(&system, &base, &goal, None).expect("the ellipse can be left");
+        let mut log = log.clone();
+        log.insert(event(id, SHIP, planned.time, EventKind::Impulse {
+            delta_v: planned.delta_v,
+            frame: planned.frame,
+            exhaust_velocity_m_s: None,
+            goal: Some(goal.clone()),
+            name: None,
+        }));
+        assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty(), "planned from {from}");
+    }
+}

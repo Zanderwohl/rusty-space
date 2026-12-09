@@ -175,7 +175,14 @@ pub fn hover_tracks(
         if !craft_shown(&view_settings, &focused, &em_mission::install::body_name(*craft)) {
             continue;
         }
+        let finished = |index: usize| {
+            let end = missions.tracks().get(craft).and_then(|track| track.legs.get(index)?.end);
+            end.is_some_and(|end| end <= now)
+        };
         for (index, (_, drawn)) in legs.iter().enumerate() {
+            if !settings.paths.show_past && finished(index) {
+                continue;
+            }
             let points = &drawn.points;
             let Some(origin) = drawn.origin.now(&system.0) else { continue };
             let mut before: Option<egui::Pos2> = None;

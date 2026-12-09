@@ -21,6 +21,9 @@ const COLUMNS: usize = 96;
 const ROWS: usize = 48;
 /// The plot is made again when the clock has passed this share of its departures.
 const PASSED_SHARE: f64 = 0.25;
+/// For the same craft and target it is made again at most this often, in seconds of real
+/// time. A fast clock would otherwise start it over before it is drawn.
+const REMAKE_SECONDS: f64 = 1.0;
 /// Room past the last candidate's departure, as a share of the span up to it.
 const DEPARTURE_MARGIN: f64 = 0.15;
 const PLOT_HEIGHT: f32 = 150.0;
@@ -175,6 +178,8 @@ pub(super) struct Porkchop {
     texture: Option<(egui::TextureHandle, usize)>,
     /// The chosen transfer's mark is held and follows the pointer.
     dragging: bool,
+    /// egui's time when the field was made.
+    made_at: f64,
 }
 
 /// Where the plot is on screen and what its sides stand for.
@@ -241,7 +246,7 @@ fn cross(painter: &egui::Painter, center: egui::Pos2, arm: f32, color: egui::Col
 
 impl ManeuverPanel {
     /// Bring the plot's field up to date with the candidates and take its finished columns.
-    fn advance_porkchop(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant) {
+    fn advance_porkchop(&mut self, missions: &Missions, system: &System, track: &Track, now: Instant, real: f64) {
         let Some(target) = self.target.clone() else {
             self.porkchop = None;
             return;
@@ -257,11 +262,14 @@ impl ManeuverPanel {
                 && ahead.iter().all(|candidate| field.holds(candidate))
         });
         // A held mark keeps the plot under it.
-        if !kept && !self.porkchop.as_ref().is_some_and(|porkchop| porkchop.dragging) {
+        let held = self.porkchop.as_ref().is_some_and(|porkchop| {
+            porkchop.dragging || (porkchop.field.plotted_for == wanted && real - porkchop.made_at < REMAKE_SECONDS)
+        });
+        if !kept && !held {
             let from = track.start().map_or(now, |start| now.max(start));
             self.porkchop = Field::spanning(wanted, track, from, &ahead).map(|mut field| {
                 field.start(system, track);
-                Porkchop { field, texture: None, dragging: false }
+                Porkchop { field, texture: None, dragging: false, made_at: real }
             });
         }
         if let Some(porkchop) = &mut self.porkchop {
@@ -279,7 +287,8 @@ pub(super) fn porkchop(
     track: &Track,
     now: Instant,
 ) -> Option<plan::Candidate> {
-    panel.advance_porkchop(missions, system, track, now);
+    let real = ui.input(|input| input.time);
+    panel.advance_porkchop(missions, system, track, now, real);
     let chosen = panel.chosen;
     let ahead: Vec<plan::Candidate> =
         panel.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
@@ -350,9 +359,10 @@ pub(super) fn porkchop(
         let (depart, flight) = axes.value(pointer);
         let across = (depart - field.departures.0).to_seconds() / field.span_seconds();
         let up = (flight - field.flights.0) / (field.flights.1 - field.flights.0);
-        let cost = field
-            .grid()
-            .get((across * (COLUMNS - 1) as f64).round() as usize, (up * (ROWS - 1) as f64).round() as usize);
+        let column = (across * (COLUMNS - 1) as f64).round() as usize;
+        let cost = field.grid().get(column, (up * (ROWS - 1) as f64).round() as usize);
+        // A column not back yet has no cost to read, which is not the same as no transfer.
+        let known = field.arrived.get(column).is_some_and(|arrived| *arrived);
         response.on_hover_ui_at_pointer(|ui| {
             egui::Grid::new("maneuver_porkchop_cell").num_columns(2).show(ui, |ui| {
                 ui.label("Departs in");
@@ -361,9 +371,11 @@ pub(super) fn porkchop(
                 ui.label("Flight");
                 ui.label(duration_text(flight));
                 ui.end_row();
-                ui.label("Total ΔV");
-                ui.label(cost.map_or("None".to_string(), |cost| format!("{cost:.1} m/s")));
-                ui.end_row();
+                if known {
+                    ui.label("Total ΔV");
+                    ui.label(cost.map_or("None".to_string(), |cost| format!("{cost:.1} m/s")));
+                    ui.end_row();
+                }
             });
         });
     }

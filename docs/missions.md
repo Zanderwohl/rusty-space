@@ -221,76 +221,73 @@ adding one of each per frame.
   axes are those of `BurnFrame::Orbital` just before the impulse. The handles are under the
   egui windows, so a window over the node takes the pointer.
 - **Window.** With a craft selected, the Maneuver window lists "Draft" and then the craft's
-  impulses. The Draft is a node being planned: it is in no log and no track until "Save"
-  adds it, after which the window starts a fresh Draft. "Clear" resets the Draft. Each
-  craft has its own Draft and planner settings, kept for the session while another craft
-  is selected; a craft with none starts at Custom with no change of velocity. With an
-  impulse selected, edits go to the tracks as they are made, "Save" finishes them and
-  returns to the Draft, and "Delete" removes the impulse. Choosing another row keeps the
-  edits to the one left. The planner code is `windows/maneuver/planner.rs`.
+  impulses. The Draft is a node being planned: it is in no log and no track until "Save" adds
+  it, after which the window starts a fresh Draft. "Clear" resets the Draft. Each craft has its
+  own Draft and planner settings, kept for the session while another craft is selected; a craft
+  with none starts at Custom with no change of velocity. With an impulse selected, edits go to
+  the tracks as they are made, "Save" finishes them and returns to the Draft, and "Delete"
+  removes the impulse. Choosing another row keeps the edits to the one left. The planner code is
+  `windows/maneuver/planner.rs`.
 - **Operations.** A dropdown sets how the impulse is chosen. "Custom", the first and the
-  default, sets it by hand. The others work it out with `em_sim::flight::maneuver`:
-  circularize, set the apoapsis or periapsis altitude, change the plane, escape the primary, transfer to
-  another body about the same primary, match velocity with one, or match its plane. Under
-  every operation the window shows the impulse's prograde, normal and radial components,
-  its total, its time and how long until then, and what the operation changes: both apsides
-  after an apsis change (`shape_after`), the inclination to the primary's equator after a
-  plane change, with the apsides when "Opposite altitude" is set, the angle turned for
-  Match plane, and the distance at the closest approach for Match velocity. Custom shows
-  apsides and inclination. Editing a component by hand switches the operation to Custom
-  and keeps the numbers. The Draft's impulse is worked out again every frame, so it follows
-  the clock; with no solution the window says so and "Save" is disabled.
-- **Settings kept on the impulse.** A saved impulse carries the operation and settings it
-  was made from, as `em_mission::Goal` on `EventKind::Impulse`, and selecting it shows them
-  again. Replay ignores the record. Changing a setting of a selected impulse works the
-  impulse out again against the track as it would be without it, and "at periapsis", "at
-  apoapsis" and the node places mean the passage nearest the impulse, wherever the clock
-  is. Moving the node
-  or its handles in the view makes the impulse Custom and drops the record. A selected
-  transfer shows its target and keeps its impulse: candidates are searched for the Draft
-  only.
+  default, sets it by hand. The others work it out with `em_sim::flight::maneuver`: circularize,
+  set the apoapsis or periapsis altitude, change the plane, escape the primary, transfer to
+  another body about the same primary, match velocity with one, or match its plane. Under every
+  operation the window shows the impulse's prograde, normal and radial components, its total,
+  its time and how long until then, and what the operation changes: both apsides after an apsis
+  change (`shape_after`), the inclination to the primary's equator after a plane change, with
+  the apsides when "Opposite altitude" is set, the angle turned for Match plane, and the
+  distance at the closest approach for Match velocity. Custom shows apsides and inclination.
+  Editing a component by hand switches the operation to Custom and keeps the numbers. The
+  Draft's impulse is worked out again every frame, so it follows the clock; with no solution the
+  window says so and "Save" is disabled.
+- **Settings kept on the impulse.** A saved impulse carries the operation and settings it was
+  made from, as `em_mission::Goal` on `EventKind::Impulse`, and selecting it shows them again.
+  Replay ignores the record. Changing a setting of a selected impulse works the impulse out
+  again against the track as it would be without it, and "at periapsis", "at apoapsis" and the
+  node places mean the passage nearest the impulse, wherever the clock is. Moving the node or
+  its handles in the view makes the impulse Custom and drops the record. A selected transfer
+  shows its target and keeps its impulse: candidates are searched for the Draft only.
 - **Later impulses follow.** Whenever the log or the draft changes, each impulse with kept
   settings is worked out again, earliest first, against the track the ones before it leave
   (`em_mission::replan`, called from `Missions::replan` before the compile). So raising an
   apoapsis moves a later "circularize at apoapsis" to the new apoapsis. While an impulse is
-  being edited only its craft is done, and the later ones change in the tracks and stay as
-  they were in the log, which takes them when the edit is finished: a drag would otherwise
-  replace them every frame. A transfer that meets its target exactly keeps its flight time
-  and is solved again for the same departure and arrival; a half-ellipse candidate is kept
-  as it was chosen. An impulse whose settings have no solution any more is left as it is. Match velocity looks for its closest approach
-  from the start of the leg it is on. A change to one craft does not replan another craft
-  that targets it until the whole log is compiled again.
-- **The Draft in the view.** The Draft's node is drawn on the craft's track in blue with
-  the same handles as a selected impulse; pulling one makes the Draft Custom and pins its
-  time. When the Draft changes the velocity, the track it would give is drawn in blue from
-  the node on, through any change of primary, with the craft's later impulses worked out
-  again. That track is compiled apart from the others (`compile_draft_preview`,
-  `presentation/draft_track.rs`): no body, timeline row or other craft follows it.
+  being edited only its craft is done, and the later ones change in the tracks and stay as they
+  were in the log, which takes them when the edit is finished: a drag would otherwise replace
+  them every frame. A transfer that meets its target exactly keeps its flight time and is solved
+  again for the same departure and arrival; a half-ellipse candidate is kept as it was chosen.
+  An impulse whose settings have no solution any more is left as it is. Match velocity looks for
+  its closest approach from the start of the leg it is on. A change to one craft does not replan
+  another craft that targets it until the whole log is compiled again.
+- **The Draft in the view.** The Draft's node is drawn on the craft's track in blue with the
+  same handles as a selected impulse; pulling one makes the Draft Custom and pins its time. When
+  the Draft changes the velocity, the track it would give is drawn in blue from the node on,
+  through any change of primary, with the craft's later impulses worked out again. That track is
+  compiled apart from the others (`compile_draft_preview`, `presentation/draft_track.rs`): no
+  body, timeline row or other craft follows it.
 - **Names.** An impulse has an optional name, `name` on `EventKind::Impulse`, edited in the
   "Name" box above its time and shown in the list before its time. Until one is typed the
   box and the list show a default that is not stored: "Maneuver" and the impulse's number
   among the craft's for Custom, and the operation's name for the others, such as "Change
   Apoapsis". A typed name is stored when the impulse is saved, and an emptied box goes back
   to the default.
-- **Targets.** The three operations with a target show its name and "Pick in view", which
-  makes the next body selected the target and keeps the craft selected, whether it is
-  selected in the view or on the timeline. While picking, one click in the view selects a
-  body (`camera::picking::SelectOnClick`); otherwise it takes two. A body the craft cannot transfer to is ignored
-  and picking goes on. There is no list of targets, because a system may hold hundreds of
-  craft. A body picked on the timeline or in a list is the selection for one frame before
-  the craft is selected again.
+- **Targets.** The three operations with a target show its name and "Pick in view", which makes
+  the next body selected the target and keeps the craft selected, whether it is selected in the
+  view or on the timeline. While picking, one click in the view selects a body
+  (`camera::picking::SelectOnClick`); otherwise it takes two. A body the craft cannot transfer
+  to is ignored and picking goes on. There is no list of targets, because a system may hold
+  hundreds of craft. A body picked on the timeline or in a list is the selection for one frame
+  before the craft is selected again.
 - **Escape.** "Escape" burns along the craft's motion to leave the primary with "Excess
-  velocity" left at infinity; 0 is the least burn that leaves. "Max velocity" picks the
-  time in the next revolution whose escape is moving along the primary's own motion about
-  its parent when it reaches the edge of the primary's sphere, so the craft is faster about
-  the parent than the primary is and its far side rises. "Min velocity" leaves the other
-  way and lowers it. The primary's velocity and the size of its sphere are read at the
-  time the craft reaches the edge, which the conic gives in closed form. The window shows
-  that time after the burn as "Escape time", the craft's speed about the parent then as
-  "Velocity after", and the primary's own as "Primary" (`em_mission::replan::escape`). An orbit
-  out of the plane the primary moves in comes as near that direction as its plane allows.
-  About a body with no parent, and on an orbit that is leaving already, there is no
-  solution. The math is `em_sim::flight::maneuver::escape`.
+  velocity" left at infinity; 0 is the least burn that leaves. "Max velocity" picks the time in
+  the next revolution whose escape is moving along the primary's own motion about its parent
+  when it reaches the edge of the primary's sphere, so the craft is faster about the parent than
+  the primary is and its far side rises. "Min velocity" leaves the other way and lowers it. The
+  primary's velocity and the size of its sphere are read at the time the craft reaches the edge,
+  which the conic gives in closed form. The window shows that time after the burn as "Escape
+  time", the craft's speed about the parent then as "Velocity after", and the primary's own as
+  "Primary" (`em_mission::replan::escape`). An orbit out of the plane the primary moves in comes
+  as near that direction as its plane allows. About a body with no parent, and on an orbit that
+  is leaving already, there is no solution. The math is `em_sim::flight::maneuver::escape`.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to
@@ -339,17 +336,17 @@ adding one of each per frame.
   apsis on later legs when the current one has none left. An altitude may be negative: the
   craft then ends where it meets the surface.
 - **Transfer plot.** Under the candidates, the Draft has a plot of every exact transfer:
-  departure time across, flight time up, colored by the departure burn plus the relative
-  speed at arrival. The color is the cell's rank among the plot's costs, cheapest dark and
-  costliest yellow, so each color covers the same count of cells. Gray has no
-  transfer. It spans every candidate, and at least one revolution of departures and half
-  to one and a half times the candidates' flight times. The candidates are yellow crosses
-  and the Draft's transfer a red one. A click takes the nearest candidate. Dragging the red
-  cross solves the transfer under the pointer (`plan::transfer`) each frame. The part the
-  clock has passed is darkened, and the plot is made again when a quarter of it has
-  passed. Each of its 96 columns of 48 cells is worked out in a task on the compute pool,
-  coarse columns first, and a column not back yet shows the nearest one that is. The image comes from
-  `em_plot::Grid`; the code is `windows/maneuver/porkchop.rs`.
+  departure time across, flight time up, colored by the departure burn plus the relative speed
+  at arrival. The color is the cell's rank among the plot's costs, cheapest dark and costliest
+  yellow, so each color covers the same count of cells. Gray has no transfer. It spans every
+  candidate, and at least one revolution of departures and half to one and a half times the
+  candidates' flight times. The candidates are yellow crosses and the Draft's transfer a red
+  one. A click takes the nearest candidate. Dragging the red cross solves the transfer under the
+  pointer (`plan::transfer`) each frame. The part the clock has passed is darkened, and the plot
+  is made again when a quarter of it has passed. Each of its 96 columns of 48 cells is worked
+  out in a task on the compute pool, coarse columns first, and a column not back yet shows the
+  nearest one that is. The image comes from `em_plot::Grid`; the code is
+  `windows/maneuver/porkchop.rs`.
 - **Closest approach.** While an operation with a target is chosen, a cross on the craft's
   track marks where it comes nearest the target, with the distance and the relative speed
   under it. A target that is a craft has a second cross on its own track at the same time.

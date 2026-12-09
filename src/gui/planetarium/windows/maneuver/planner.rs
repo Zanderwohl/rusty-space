@@ -315,7 +315,14 @@ fn time_fields(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: 
 
 /// The impulse's components, editable, then its time and what the operation changes about
 /// the orbit. Returns the components when one was edited. A typed name goes to the panel.
-fn values(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View, planned: &Planned) -> Option<DVec3> {
+fn values(
+    ui: &mut egui::Ui,
+    panel: &mut ManeuverPanel,
+    base: &Base,
+    view: &View,
+    planned: &Planned,
+    escape: Option<replan::EscapePlan>,
+) -> Option<DVec3> {
     let (system, track) = (view.system, base.track);
     let basis = track
         .local_state_at(planned.time)
@@ -393,8 +400,7 @@ fn values(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View
                 }
             }
             Operation::Escape => {
-                let found = replan::escape(system, &base.goal_base(panel), panel.escape_way, panel.escape_excess_m_s);
-                if let Some(found) = found {
+                if let Some(found) = escape {
                     if let Some(exit) = found.burn.exit {
                         row(ui, "Escape time", duration_text((exit - found.burn.time).to_seconds()));
                     }
@@ -573,7 +579,6 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     };
 
     let before = (panel.operation, panel.goal(), panel.at_time);
-    let shown_before = draft_planned(panel);
     egui::ComboBox::from_id_salt("maneuver_operation")
         .selected_text(panel.operation.label())
         .show_ui(ui, |ui| {
@@ -588,8 +593,14 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
             Operation::ChangePeriapsis => panel.place = BurnPlace::Apoapsis,
             // Custom starts from what the Draft's last operation worked out.
             Operation::Custom => {
-                if let (None, Some(shown)) = (view.node, shown_before) {
-                    panel.set_custom(&base, shown);
+                if view.node.is_none() {
+                    // The dropdown has changed nothing but the operation so far.
+                    let custom = std::mem::replace(&mut panel.operation, before.0);
+                    let shown = draft_planned(panel);
+                    panel.operation = custom;
+                    if let Some(shown) = shown {
+                        panel.set_custom(&base, shown);
+                    }
                 }
             }
             _ => {}
@@ -602,6 +613,10 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     settings(ui, panel, &base, view);
     let changed = before != (panel.operation, panel.goal(), panel.at_time);
     let name_before = panel.name.clone();
+    // Solved once for the Draft's impulse and for the rows under it.
+    let escape = (panel.operation == Operation::Escape)
+        .then(|| replan::escape(view.system, &base.goal_base(panel), panel.escape_way, panel.escape_excess_m_s))
+        .flatten();
 
     let planned = match (view.node, node_values) {
         (Some(_), Some(current)) => {
@@ -623,6 +638,9 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
             }
             Some(current)
         }
+        _ if panel.operation == Operation::Escape => {
+            escape.map(|found| Planned { time: found.burn.time, delta_v: found.burn.delta_v, frame: BurnFrame::Orbital })
+        }
         _ => draft_planned(panel),
     };
 
@@ -640,7 +658,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         ui.colored_label(REFUSED_COLOR, "No solution");
     }
     if let Some(planned) = &planned
-        && let Some(edited) = values(ui, panel, &base, view, planned)
+        && let Some(edited) = values(ui, panel, &base, view, planned, escape)
     {
         match view.node {
             Some(_) => actions.push(Action::DeltaV(edited)),
