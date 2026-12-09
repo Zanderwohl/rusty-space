@@ -236,8 +236,9 @@ fn a_burn_into_the_ground_ends_the_craft_there() {
     assert!(!track.exists_at(end + TimeDelta::from_seconds(1.0)));
 }
 
+/// A month at a tenth of a newton is about 480 revolutions, and is flown.
 #[test]
-fn a_burn_too_long_to_integrate_is_refused() {
+fn a_month_long_burn_is_flown() {
     let system = system();
     let log = log_of([
         deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
@@ -249,9 +250,17 @@ fn a_burn_too_long_to_integrate_is_refused() {
             duration: TimeDelta::from_days(30.0),
         }),
     ]);
+    let started = std::time::Instant::now();
     let compiled = compile(&system, &log, &Options::default());
-    assert_eq!(compiled.issues[0].reason, Reason::BurnTooLong);
-    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy]);
+    eprintln!("a month's burn compiled in {:?}", started.elapsed());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(kinds(track), [KeyframeKind::Deploy, KeyframeKind::BurnStart, KeyframeKind::BurnEnd]);
+    // 0.1 N on a tonne for 30 days is 259 m/s, which lifts a circle at 6771 km by 480 km.
+    let Motion::Coast { arc, .. } = &track.legs.last().unwrap().motion else { panic!("a coast") };
+    let (low, high) = (arc.periapsis(), arc.apoapsis().unwrap());
+    assert!((0.5 * (low + high) - (LEO_RADIUS + 480.0e3)).abs() < 10.0e3, "{low} to {high} m");
+    assert!(high - low < 10.0e3, "{low} to {high} m");
 }
 
 #[test]
@@ -1325,4 +1334,53 @@ fn a_separated_stage_comes_out_of_the_dry_mass() {
     let flown = compile(&system, &log, &options);
     assert_eq!(flown.issues.len(), 1, "{:?}", flown.issues);
     assert!(!flown.tracks.contains_key(&PROBE));
+}
+
+/// A xenon engine spirals a craft from one circle to another: the Spiral goal's change of
+/// velocity, flown as a finite burn from the impulse's time, ends near the circle asked for.
+#[test]
+fn a_spiral_flown_as_a_finite_burn_reaches_the_circle_asked_for() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{Goal, Motion};
+
+    let system = system();
+    let options = Options::default();
+    let earth = system.by_name("Earth").unwrap();
+    let mut log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1000.0,
+        propulsion: Some(em_mission::Propulsion { dry_mass_kg: 800.0, exhaust_velocity_m_s: 30_000.0, thrust_n: 0.5 }),
+        primary: "Earth".into(),
+        orbit: OrbitElements::circular(LEO_RADIUS, 0.0),
+    })]);
+    let parked = compile(&system, &log, &options);
+    let altitude_m = LEO_RADIUS - system.radius(earth) + 300.0e3;
+    let goal = Goal::Spiral { altitude_m };
+    let base = Base { track: &parked.tracks[&SHIP], from: seconds(600.0), at_time: seconds(600.0) };
+    let planned = replan::impulse(&system, &base, &goal, None).unwrap();
+    assert!(planned.time == seconds(600.0) && planned.delta_v.x > 150.0 && planned.delta_v.x < 170.0);
+    log.insert(event(2, SHIP, planned.time, EventKind::Impulse {
+        delta_v: planned.delta_v,
+        frame: planned.frame,
+        exhaust_velocity_m_s: None,
+        finite: true,
+        goal: Some(goal),
+        name: None,
+    }));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+    let flown = compile(&system, &log, &options);
+    assert!(flown.issues.is_empty(), "{:?}", flown.issues);
+    let track = &flown.tracks[&SHIP];
+    let burn = track.legs.iter().find(|leg| matches!(leg.motion, Motion::Burn(_))).expect("a burn leg");
+    // It starts at the impulse's time and runs for dozens of revolutions.
+    assert_eq!(burn.start, seconds(600.0));
+    let days = (burn.end.unwrap() - burn.start).to_seconds() / 86_400.0;
+    assert!((3.0..4.5).contains(&days), "{days} days");
+    let Motion::Coast { arc, .. } = &track.legs.last().unwrap().motion else { panic!("a coast") };
+    let wanted = LEO_RADIUS + 300.0e3;
+    let (low, high) = (arc.periapsis(), arc.apoapsis().unwrap());
+    assert!((low - wanted).abs() < 3.0e3 && (high - wanted).abs() < 3.0e3, "{} to {} km off", (low - wanted) / 1e3, (high - wanted) / 1e3);
+    // Midway through, the craft is on the burn and between the two circles.
+    let (position, _) = burn.local_state_at(burn.start + (burn.end.unwrap() - burn.start) * 0.5).unwrap();
+    assert!(position.length() > LEO_RADIUS + 100.0e3 && position.length() < wanted - 100.0e3);
 }

@@ -584,7 +584,7 @@ mod tests {
             .map(|row| missions.tracks()[&row.craft].name.as_str())
             .collect();
         let tug = names.iter().position(|name| *name == "Tug").unwrap();
-        assert_eq!(names.len(), 3);
+        assert_eq!(names.len(), 4);
         assert_eq!(names[tug + 1], "Probe");
     }
 

@@ -102,6 +102,8 @@ impl Propulsion {
 /// An impulse that would burn for less than this is applied in an instant: a burn of no
 /// length has no table.
 const SHORTEST_BURN_SECONDS: f64 = 1e-3;
+/// A finite impulse that burns for more than this share of a revolution starts at its time.
+const SPIRAL_REVOLUTIONS: f64 = 0.5;
 
 pub struct Flight {
     path: Path,
@@ -211,9 +213,12 @@ impl Flight {
     }
 
     /// [`impulse`](Self::impulse) flown as a burn at the engine's thrust, for as long as the
-    /// rocket equation gives. The burn is centered on `time` where the coast it is on
-    /// started early enough, and its direction is `delta_v`'s in `frame` throughout: an
+    /// rocket equation gives. Its direction is `delta_v`'s in `frame` throughout: an
     /// orbital direction turns with the orbit.
+    ///
+    /// A burn of up to half a revolution stands in for an impulse, and is centered on
+    /// `time` where the coast it is on started early enough. A longer one is a spiral, with
+    /// no instant it is about, and starts at `time`.
     ///
     /// A craft with no engine, and a burn too short to tabulate, get the impulse.
     pub fn finite_impulse(
@@ -232,9 +237,13 @@ impl Flight {
         };
         // Lays down any crossing before `time`, so the last leg is the one burned on.
         self.coast_at(system, options, time)?;
-        let leg_start = self.path.legs.last().map_or(time, |leg| leg.start);
+        let leg = self.path.legs.last().ok_or(Refusal::Ended)?;
+        let spiral = leg.period().is_some_and(|period| seconds > SPIRAL_REVOLUTIONS * period.to_seconds());
         // Half before `time` and half after loses least to the burn's length.
-        let start = (time - TimeDelta::from_seconds(0.5 * seconds)).max(leg_start);
+        let start = match spiral {
+            true => time,
+            false => (time - TimeDelta::from_seconds(0.5 * seconds)).max(leg.start),
+        };
         let burn = Burn {
             direction: delta_v,
             frame,

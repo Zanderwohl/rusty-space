@@ -68,6 +68,22 @@ pub fn circularize(path: &Path, at: Instant) -> Option<DVec3> {
     orbital(position, velocity, along_track(position, velocity)? * speed)
 }
 
+/// The change of velocity a continuous burn along the craft's motion needs to take it from
+/// the orbit it is on at `at` to a circle of `radius_m`: the difference of the two circular
+/// speeds, with the semi-major axis standing for the radius of the orbit left. Negative x,
+/// against the motion, for a lower circle.
+///
+/// This is the cost of a slow spiral, and is right when the thrust is small beside
+/// gravity. As an impulse it does not give that circle. `None` on an orbit with no period.
+pub fn spiral(path: &Path, at: Instant, radius_m: f64) -> Option<DVec3> {
+    let (position, velocity, mu) = coast_state(path, at)?;
+    let semi_major_axis = 1.0 / (2.0 / position.length() - velocity.length_squared() / mu);
+    if !(semi_major_axis > 0.0 && semi_major_axis.is_finite() && radius_m > 0.0 && radius_m.is_finite()) {
+        return None;
+    }
+    Some(DVec3::X * ((mu / semi_major_axis).sqrt() - (mu / radius_m).sqrt()))
+}
+
 /// The impulse at `at` that makes this point an apsis and puts the opposite one at
 /// `radius_m` from the primary's center.
 pub fn set_opposite_apsis(path: &Path, at: Instant, radius_m: f64) -> Option<DVec3> {

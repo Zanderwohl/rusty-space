@@ -148,6 +148,10 @@ pub enum Goal {
     /// Leave the primary with `excess_m_s` at infinity, burning where the craft's motion at
     /// the edge of the primary's sphere is most nearly along `way`.
     Escape { way: EscapeWay, excess_m_s: f64 },
+    /// Burn along the craft's motion, from the impulse's time, by the change of velocity a
+    /// slow spiral to a circle at this altitude takes. It means that circle only on an
+    /// impulse flown as a finite burn by an engine weak beside gravity.
+    Spiral { altitude_m: f64 },
     /// Leave the primary, a moon, for an orbit about its parent with an apsis `altitude_m`
     /// above the parent: the periapsis when that is below the moon, the apoapsis when above.
     Return { altitude_m: f64 },

@@ -35,6 +35,7 @@ pub(super) enum Operation {
     ChangeApoapsis,
     ChangePeriapsis,
     ChangePlane,
+    Spiral,
     Escape,
     Return,
     Transfer,
@@ -44,12 +45,13 @@ pub(super) enum Operation {
 }
 
 impl Operation {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Custom,
         Self::Circularize,
         Self::ChangeApoapsis,
         Self::ChangePeriapsis,
         Self::ChangePlane,
+        Self::Spiral,
         Self::Escape,
         Self::Return,
         Self::Transfer,
@@ -73,6 +75,7 @@ impl Operation {
             Self::ChangePlane => "Change plane",
             Self::Escape => "Escape",
             Self::Return => "Return",
+            Self::Spiral => "Spiral",
             Self::Capture => "Capture",
             Self::MatchPlane => "Match plane with",
         }
@@ -89,6 +92,7 @@ impl Operation {
             Self::ChangePlane => "Change Plane".into(),
             Self::Escape => "Escape".into(),
             Self::Return => "Return".into(),
+            Self::Spiral => "Spiral".into(),
             Self::Capture => "Capture".into(),
             Self::Transfer => "Transfer".into(),
             Self::MatchVelocity => "Match Velocity".into(),
@@ -109,6 +113,7 @@ pub(super) fn shown_name(event: &Event, number: usize) -> String {
             Some(Goal::Plane { .. }) => Operation::ChangePlane,
             Some(Goal::Escape { .. }) => Operation::Escape,
             Some(Goal::Return { .. }) => Operation::Return,
+            Some(Goal::Spiral { .. }) => Operation::Spiral,
             Some(Goal::Capture { .. }) => Operation::Capture,
             Some(Goal::Transfer { .. }) => Operation::Transfer,
             Some(Goal::MatchVelocity { .. }) => Operation::MatchVelocity,
@@ -166,6 +171,7 @@ impl ManeuverPanel {
             },
             Operation::Escape => Goal::Escape { way: self.escape_way, excess_m_s: self.escape_excess_m_s },
             Operation::Return => Goal::Return { altitude_m: self.return_altitude_km * 1_000.0 },
+            Operation::Spiral => Goal::Spiral { altitude_m: self.spiral_altitude_km * 1_000.0 },
             Operation::Capture => Goal::Capture {
                 apoapsis_altitude_m: self.capture_apoapsis_km.0.then_some(self.capture_apoapsis_km.1 * 1_000.0),
             },
@@ -246,6 +252,10 @@ impl ManeuverPanel {
             Some(Goal::Escape { way, excess_m_s }) => {
                 (self.escape_way, self.escape_excess_m_s) = (*way, *excess_m_s);
                 Operation::Escape
+            }
+            Some(Goal::Spiral { altitude_m }) => {
+                self.spiral_altitude_km = altitude_m / 1_000.0;
+                Operation::Spiral
             }
             Some(Goal::Return { altitude_m }) => {
                 self.return_altitude_km = altitude_m / 1_000.0;
@@ -520,7 +530,7 @@ fn values(
                     row(ui, "Target", speed_text(flyby.target_velocity.length()));
                 }
             }
-            Operation::Circularize | Operation::Capture => {}
+            Operation::Circularize | Operation::Capture | Operation::Spiral => {}
         }
         // What the burn costs the craft as it is when the burn starts.
         if let (Some(propulsion), Some(leg)) = (propulsion, track.leg_at(planned.time)) {
@@ -640,6 +650,14 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
                         .range(0.0..=f64::MAX)
                         .suffix(" m/s"),
                 );
+            });
+        }
+        Operation::Spiral => {
+            time_fields(ui, panel, base, view);
+            ui.horizontal(|ui| {
+                ui.label("Altitude");
+                let altitude = egui::DragValue::new(&mut panel.spiral_altitude_km).speed(10.0).suffix(" km");
+                ui.add(altitude.range(0.0..=f64::MAX));
             });
         }
         Operation::Return => {
@@ -811,7 +829,13 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     }
     settings(ui, panel, &base, view);
     let propulsion = craft_propulsion(view.missions, view.track.craft);
-    if propulsion.is_some() {
+    // A spiral is a burn. As an instant change its ΔV gives another orbit.
+    if panel.operation == Operation::Spiral {
+        if view.node.is_some() && !panel.finite {
+            actions.push(Action::Finite(true));
+        }
+        panel.finite = true;
+    } else if propulsion.is_some() {
         let finite = panel.finite;
         ui.checkbox(&mut panel.finite, "Finite burn");
         if view.node.is_some() && panel.finite != finite {
@@ -858,6 +882,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         _ if panel.operation == Operation::Escape => {
             escape.map(|found| Planned { time: found.burn.time, delta_v: found.burn.delta_v, frame: BurnFrame::Orbital })
         }
+        _ if panel.operation == Operation::Spiral && propulsion.is_none() => None,
         _ if panel.operation == Operation::Return => {
             returning.map(|found| Planned { time: found.time, delta_v: found.delta_v, frame: BurnFrame::Orbital })
         }

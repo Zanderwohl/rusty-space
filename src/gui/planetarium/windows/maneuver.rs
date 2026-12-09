@@ -79,6 +79,8 @@ pub struct ManeuverPanel {
     escape_excess_m_s: f64,
     /// Return's altitude above the primary's parent.
     return_altitude_km: f64,
+    /// The circle Spiral climbs or descends to, above the primary.
+    spiral_altitude_km: f64,
     /// The last Return solved, what it was solved for and the clock's time then. A solve
     /// takes tens of milliseconds, and its burn stays the answer until the clock passes it.
     returning: Option<(planner::ReturnFor, Instant, Option<em_mission::replan::ReturnPlan>)>,
@@ -138,6 +140,7 @@ impl Default for ManeuverPanel {
             escape_way: EscapeWay::Fastest,
             escape_excess_m_s: 0.0,
             return_altitude_km: 200.0,
+            spiral_altitude_km: 1_000.0,
             returning: None,
             flyby: None,
             capture_apoapsis_km: (false, 500.0),

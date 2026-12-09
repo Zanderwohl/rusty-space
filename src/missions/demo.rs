@@ -1,10 +1,10 @@
 //! Hard-coded missions, shown in a file that has no mission log of its own.
 
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::plan;
+use em_mission::replan::{self, Base};
 use em_mission::{
-    AuthorId, BurnFrame, CraftId, Event, EventId, EventKind, MissionLog, Motion, Options,
-    OrbitElements, compile,
+    AuthorId, BurnFrame, CraftId, Event, EventId, EventKind, Goal, MissionLog, Motion, Options,
+    OrbitElements, Propulsion, compile, plan,
 };
 use em_sim::crossing::{BodyPath, Traveler};
 use em_sim::id::BodyIndex;
@@ -14,6 +14,10 @@ use bevy::math::DVec3;
 /// Meters from Luna's center the transfer is aimed. Luna's pull brings the closest
 /// approach in to about 3400 km.
 const LUNA_MISS_DISTANCE: f64 = 8.0e6;
+
+/// The xenon craft climbs from 500 km to this altitude: 715 m/s, which at 1 N on 1200 kg
+/// is about ten days and 140 revolutions.
+const SPIRAL_ALTITUDE_M: f64 = 2.0e6;
 
 /// A moon's path pushed outward from its primary, so a transfer aimed at it misses the
 /// surface. The craft closes along the moon's track, so outward is across the approach.
@@ -68,14 +72,42 @@ pub fn log(system: &System, start: Instant) -> Option<MissionLog> {
         name: "Selene".into(),
         mass_kg: 20_000.0,
         propulsion: None,
-        primary: earth_name,
+        primary: earth_name.clone(),
         orbit: OrbitElements::circular(6.671e6, 0.0),
     }));
+
+    let xenon = CraftId::new();
+    log.insert(event(xenon, start, EventKind::Deploy {
+        name: "Xenon".into(),
+        mass_kg: 1_200.0,
+        propulsion: Some(Propulsion { dry_mass_kg: 1_000.0, exhaust_velocity_m_s: 30_000.0, thrust_n: 1.0 }),
+        primary: earth_name,
+        orbit: OrbitElements::circular(system.radius(earth) + 5.0e5, 28.5),
+    }));
+    if let Some(kind) = spiral(system, &log, xenon, start + TimeDelta::from_seconds(1_800.0)) {
+        log.insert(event(xenon, start + TimeDelta::from_seconds(1_800.0), kind));
+    }
     for (time, kind) in lunar_orbit_insertion(system, &log, orbiter, earth, luna, start) {
         log.insert(event(orbiter, time, kind));
     }
 
     Some(log)
+}
+
+/// A finite impulse at `time` that spirals `craft` to [`SPIRAL_ALTITUDE_M`].
+fn spiral(system: &System, log: &MissionLog, craft: CraftId, time: Instant) -> Option<EventKind> {
+    let parked = compile(system, log, &Options::default());
+    let goal = Goal::Spiral { altitude_m: SPIRAL_ALTITUDE_M };
+    let base = Base { track: parked.tracks.get(&craft)?, from: time, at_time: time };
+    let planned = replan::impulse(system, &base, &goal, None)?;
+    Some(EventKind::Impulse {
+        delta_v: planned.delta_v,
+        frame: planned.frame,
+        exhaust_velocity_m_s: None,
+        finite: true,
+        goal: Some(goal),
+        name: Some("Spiral".into()),
+    })
 }
 
 /// The departure impulse, then a capture if the flight has a closest approach above the
@@ -138,7 +170,7 @@ fn lunar_orbit_insertion(
             exhaust_velocity_m_s: None,
             finite: false,
             goal: None,
-        name: None,
+            name: None,
         }));
     }
     impulses
@@ -158,7 +190,13 @@ mod tests {
         let log = log(&system, Instant::J2000).expect("Earth and Luna are present");
         let compiled = compile(&system, &log, &Options::default());
         assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
-        assert_eq!(compiled.tracks.len(), 3);
+        assert_eq!(compiled.tracks.len(), 4);
+
+        let xenon = compiled.tracks.values().find(|t| t.name == "Xenon").unwrap();
+        let Motion::Coast { arc, .. } = &xenon.legs.last().unwrap().motion else { panic!("a coast") };
+        let wanted = system.radius(system.by_name("Earth").unwrap()) + SPIRAL_ALTITUDE_M;
+        let (low, high) = (arc.periapsis(), arc.apoapsis().unwrap());
+        assert!((low - wanted).abs() < 5.0e3 && (high - wanted).abs() < 5.0e3, "{low} to {high} m");
 
         let luna = system.id(system.by_name("Luna").unwrap());
         let orbiter = compiled.tracks.values().find(|t| t.name == "Selene").unwrap();

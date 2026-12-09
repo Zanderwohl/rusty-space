@@ -270,6 +270,11 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
             let found = escape(system, base, *way, *excess_m_s)?;
             Some(orbital(found.burn.time, found.burn.delta_v))
         }
+        Goal::Spiral { altitude_m } => {
+            let time = base.at_time;
+            let radius = surface_radius(system, track, time)? + altitude_m;
+            Some(orbital(time, maneuver::spiral(track, time, radius)?))
+        }
         Goal::Return { altitude_m } => {
             let found = return_from(system, base, *altitude_m)?;
             Some(orbital(found.time, found.delta_v))

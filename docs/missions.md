@@ -355,6 +355,18 @@ adding one of each per frame.
   prograde burn of 425 s in low Earth orbit reaches an apoapsis a little under the
   instantaneous one. The window shows "Propellant", used and held, and "Burn time" for any
   impulse of a craft with an engine.
+- **Spiral.** "Spiral" takes a time and an altitude and gives the prograde ΔV a slow climb
+  to a circle there costs: the difference of the two circular speeds (`maneuver::spiral`,
+  `Goal::Spiral`). It is always a finite burn, and needs a craft with an engine. A finite
+  impulse that burns for more than half a revolution starts at its time in place of being
+  centered on it. The estimate holds when thrust is small beside gravity: 0.5 N on a tonne
+  from 400 km ends within 3 km of a circle 300 km higher after about 3.7 days. A stronger
+  engine leaves an ellipse. The template's "Xenon" craft climbs from 500 km to 2000 km in
+  about ten days.
+- **Long burns.** A burn longer than 20,000 seconds steps at 1/300 of a revolution of the
+  orbit it is on and keeps 64 samples a revolution (`em_sim::burn`). A month at 0.1 N in
+  low Earth orbit, 480 revolutions, compiles in about 30 ms. The limit is 4,000,000 steps,
+  about 12,000 revolutions.
 - **Staging.** A separated craft comes out of its parent's dry mass, and the parent keeps
   its propellant: a stage carries the stages above it as dry mass. `Separate` takes the
   child's own `propulsion`. A child heavier than the parent's dry mass does not apply. A
@@ -533,7 +545,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
-| Long low-thrust burns | A burn is refused when 20,000 steps cannot cover it at a usable step: about two days in low Earth orbit. |
+| Low-thrust planning | Spiral gives only a circle-to-circle ΔV. No plane change, no eccentricity control, no coast arcs in shadow, and no transfer or capture planned with thrust on. A spiral that leaves its primary's sphere ends the burn there. |
 | Collisions between craft | See below. |
 
 ## Collisions between craft (design only)
