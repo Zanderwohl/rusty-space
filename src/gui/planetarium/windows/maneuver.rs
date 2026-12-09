@@ -79,9 +79,11 @@ pub struct ManeuverPanel {
     escape_excess_m_s: f64,
     /// Return's altitude above the primary's parent.
     return_altitude_km: f64,
-    /// The last Return solved and what it was solved for. A solve takes tens of
-    /// milliseconds, and its burn stays the answer until the clock passes it.
-    returning: Option<(planner::ReturnFor, Option<em_mission::replan::ReturnPlan>)>,
+    /// The last Return solved, what it was solved for and the clock's time then. A solve
+    /// takes tens of milliseconds, and its burn stays the answer until the clock passes it.
+    returning: Option<(planner::ReturnFor, Instant, Option<em_mission::replan::ReturnPlan>)>,
+    /// The last flyby solved for the rows under a Transfer, and what it was solved for.
+    flyby: Option<(planner::FlybyFor, Option<em_mission::planetary::Flyby>)>,
     /// Capture's apoapsis. Off leaves a circle.
     capture_apoapsis_km: (bool, f64),
     target: Option<String>,
@@ -135,6 +137,7 @@ impl Default for ManeuverPanel {
             escape_excess_m_s: 0.0,
             return_altitude_km: 200.0,
             returning: None,
+            flyby: None,
             capture_apoapsis_km: (false, 500.0),
             target: None,
             arrive_within: (false, 3.0),

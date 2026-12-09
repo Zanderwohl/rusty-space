@@ -295,14 +295,17 @@ adding one of each per frame.
   the target's center at the arrival time (`em_mission::planetary::transfer`). The solver
   follows the hyperbola to the edge of the sphere and corrects the velocity at infinity until
   the craft's velocity there is the one the second conic needs, to within 1e-8 m/s, so the
-  compiled track enters the target's sphere. The burn includes the plane change the hyperbola
+  compiled track enters the target's sphere. A solve that runs out of passes more than
+  1e-6 m/s short has no solution. The burn includes the plane change the hyperbola
   needs, and is placed in the revolution after the departure asked for where it is least
   (`em_sim::flight::maneuver::depart`). The plot is the search for these targets. It covers
   one synodic period of departures, at most four revolutions of the slower body, and flights
   from half to one and a half times the half-ellipse between the two orbits. Its cells cost
   the burn plus the speed relative to the target on arrival, with the primary's sphere taken
   as a point. When the plot is complete, up to six of its cells that are cheaper than every
-  neighbor become the candidates. A cell on the plot's edge is not one. Each is first moved
+  neighbor become the candidates. A cell on the plot's edge, or beside a cell with no
+  transfer, does not become a candidate, because the cost may keep falling past it. This is
+  worked out once for a plot; the side and the limits do not change it. Each is first moved
   off its cell to where the same cost is lowest (`em_mission::planetary::refine`): ten
   steps, each fitting the cost's slope and curvature in departure and flight time together
   from six samples around the point, and moving to the fit's lowest point when the cost
@@ -328,7 +331,9 @@ adding one of each per frame.
   target's own as "Target". Changing the side or the altitude solves the chosen transfer
   again with the same arrival time, for the Draft and for a selected impulse that kept its
   flight time. The plot's costs do not change with the side. An arrival straight along the
-  target's motion has no before or after, and has no solution with a side.
+  target's motion has no before or after, and has no solution with a side. In the candidate
+  table a transfer with a side lists the periapsis distance from the target's center under
+  "Miss" and the speed there under "Rel V".
 - **Return.** "Return" leaves a moon for an orbit about its parent with an apsis at
   "Altitude" above the parent (`Goal::Return`, `em_mission::replan::return_from`). An
   altitude below the moon is the periapsis, and the craft leaves against the moon's motion.
@@ -341,7 +346,9 @@ adding one of each per frame.
   well below Luna, so nothing between is reached. Along Luna's motion that burn already
   leaves Earth, so no apoapsis above Luna is reached; from Ganymede one is. The plane is the
   parking orbit's. A solve takes about 25 ms, so the window keeps the Draft's answer until
-  the track, the altitude or the clock passing the burn makes it stale. The window shows
+  the track, the altitude or the clock passing the burn makes it stale, and tries an altitude
+  with no solution again when the clock has moved 1/32 of the craft's period. Dragging the
+  altitude still solves each frame. The window shows
   "Escape time", "Velocity after", "Primary", and the speed at the apsis.
 - **Moon to moon.** A Transfer between two moons of one planet is the planetary transfer
   with the moon as the primary. Their spheres are large for the distance flown, so placing
@@ -351,8 +358,10 @@ adding one of each per frame.
   into a circle there, or with "Apoapsis" into an orbit that rises to that altitude
   (`Goal::Capture`, `em_sim::flight::maneuver::next_arrival_periapsis`). The Draft finds
   that periapsis from the clock on, through any legs before it, so it can be planned from
-  the parking orbit right after a Transfer with "Before" or "After". An orbit the craft is
-  leaving on is past its periapsis and is not one. An arrival that hits the body has no
+  the parking orbit right after a Transfer with "Before" or "After". An arrival is an
+  open leg about another body than the leg before it. An open leg that a burn starts is a
+  departure, and Capture passes over it even when its periapsis is still ahead, as it is
+  after a burn on the way down an eccentric orbit. An arrival that hits the body has no
   periapsis to burn at.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a

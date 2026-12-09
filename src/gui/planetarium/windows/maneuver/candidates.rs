@@ -94,7 +94,6 @@ impl ManeuverPanel {
             // The plot's field is the search, and gives the candidates when it is whole.
             if self.candidates_for.as_ref().is_none_or(|(searched, ..)| *searched != wanted) {
                 self.candidates.clear();
-                self.retake_plot_candidates();
                 self.candidates_for = Some((wanted, now, real));
             }
             return;
@@ -230,6 +229,7 @@ mod tests {
             delta_v: DVec3::X * delta_v,
             approach,
             relative_speed,
+            timed: false,
         }
     }
 

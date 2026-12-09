@@ -287,6 +287,9 @@ pub struct Candidate {
     pub approach: f64,
     /// Meters a second between the two at `arrive`.
     pub relative_speed: f64,
+    /// Solved for this arrival time, so the same transfer can be solved again from its
+    /// flight time. A half-ellipse is not: it arrives when it arrives.
+    pub timed: bool,
 }
 
 impl Candidate {
@@ -371,6 +374,7 @@ pub fn candidates(
             delta_v: horizontal * speed(radius) - velocity,
             approach: (target_position + position / radius * there).length(),
             relative_speed: (target_velocity + horizontal * speed(there)).length(),
+            timed: false,
         })
     };
     let within = |candidate: &Candidate| {
@@ -462,6 +466,7 @@ pub fn candidates(
             delta_v: transfer.departure_delta_v,
             approach: 0.0,
             relative_speed: transfer.arrival_velocity.length(),
+            timed: true,
         })
         .filter(within)
         .min_by(|a, b| {

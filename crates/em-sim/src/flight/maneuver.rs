@@ -27,23 +27,20 @@ pub fn next_apsis(path: &Path, from: Instant, apsis: Apsis) -> Option<Instant> {
         .find_map(|leg| apsis_on(leg, from.max(leg.start), apsis))
 }
 
-/// A burn that starts an open orbit is at its periapsis, to rounding. An arrival's periapsis
-/// is hours or days into its leg.
-const ARRIVAL_MARGIN_SECONDS: f64 = 1.0;
-
-/// The periapsis of the first open orbit after `from` that the craft reaches the periapsis
-/// of: the closest point of an arrival in a body's sphere. An orbit the craft is leaving on
-/// is past its periapsis and is passed over.
+/// The periapsis of the first open orbit after `from` that the craft arrives on and reaches
+/// the periapsis of: the closest point of an arrival in a body's sphere.
+///
+/// An arrival is an open leg about another body than the leg before it. An open leg a burn
+/// starts is a departure, and its periapsis can still be ahead of the burn when the burn
+/// was on the way down an eccentric orbit.
 pub fn next_arrival_periapsis(path: &Path, from: Instant) -> Option<Instant> {
     path.leg_at(from)?;
-    path.legs
-        .iter()
-        .filter(|leg| leg.end.is_none_or(|end| end > from))
-        .filter(|leg| matches!(&leg.motion, Motion::Coast { arc, .. } if arc.is_open()))
-        .find_map(|leg| {
-            let earliest = from.max(leg.start + TimeDelta::from_seconds(ARRIVAL_MARGIN_SECONDS));
-            apsis_on(leg, earliest, Apsis::Periapsis)
-        })
+    path.legs.iter().enumerate().find_map(|(index, leg)| {
+        let arrives = index.checked_sub(1).is_none_or(|before| path.legs[before].primary != leg.primary);
+        let open = matches!(&leg.motion, Motion::Coast { arc, .. } if arc.is_open());
+        (arrives && open && leg.end.is_none_or(|end| end > from))
+            .then(|| apsis_on(leg, from.max(leg.start), Apsis::Periapsis))?
+    })
 }
 
 /// The passage after `from` on this leg, if the leg lasts that long.
@@ -443,7 +440,8 @@ pub fn depart(path: &Path, from: Instant, excess: DVec3) -> Option<Departure> {
     // The slope of the burn's size, which crosses zero where the size is least.
     let reach = step / 8.0;
     let slope = |seconds: f64| {
-        let (before, after) = (burn(seconds - reach)?, burn(seconds + reach)?);
+        // Nothing before the start of the search is read. The slope there is one-sided.
+        let (before, after) = (burn((seconds - reach).max(0.0))?, burn(seconds + reach)?);
         Some(after.delta_v.length_squared() - before.delta_v.length_squared())
     };
     burn(crossing_near(best, step, period, slope))

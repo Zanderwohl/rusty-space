@@ -197,8 +197,11 @@ pub(super) struct Porkchop {
     dragging: bool,
     /// egui's time when the field was made.
     made_at: f64,
-    /// The candidates were worked out from this field's cheapest cells.
-    candidates_taken: bool,
+    /// A planetary field's cheapest cells, each moved to the departure and arrival between
+    /// cells where the cost is lowest. `None` until the field is whole.
+    refined: Option<Vec<(Instant, Instant)>>,
+    /// Those transfers solved for a pass.
+    solved: Option<(Option<Pass>, Vec<plan::Candidate>)>,
 }
 
 /// The cheapest cells of a planetary field that become candidates, at most.
@@ -266,6 +269,7 @@ fn exact(
         delta_v: transfer.departure_delta_v,
         approach: 0.0,
         relative_speed: transfer.arrival_velocity.length(),
+        timed: true,
     })
 }
 
@@ -309,37 +313,46 @@ impl ManeuverPanel {
             };
             self.porkchop = field.map(|mut field| {
                 field.start(system, track);
-                Porkchop { field, texture: None, dragging: false, made_at: real, candidates_taken: false }
+                Porkchop { field, texture: None, dragging: false, made_at: real, refined: None, solved: None }
             });
         }
         let (limits, pass) = (self.limits(), self.pass());
         let Some(porkchop) = &mut self.porkchop else { return };
         porkchop.field.collect();
         let field = &porkchop.field;
-        if let (true, Some(body)) = (beyond && field.arrived() == COLUMNS && !porkchop.candidates_taken, body) {
-            porkchop.candidates_taken = true;
-            // Each floor of the field, moved off its cell to where the cost is lowest, then
-            // solved with the edge of the primary's sphere in it.
-            let spacing = (field.cell(1, 0).0 - field.cell(0, 0).0, field.cell(0, 1).1 - field.cell(0, 0).1);
-            let spacing = (spacing.0, TimeDelta::from_seconds(spacing.1));
-            self.candidates = planetary::minima(&field.costs, ROWS, PLOT_CANDIDATES)
-                .into_iter()
-                .filter_map(|(column, row)| {
-                    let (depart, flight) = field.cell(column, row);
-                    let arrive = depart + TimeDelta::from_seconds(flight);
-                    let (depart, arrive) = planetary::refine(system, track, body, depart.max(from), arrive, spacing);
-                    planetary::transfer(system, track, body, depart, arrive, pass)
-                })
+        if let (true, Some(body)) = (beyond && field.arrived() == COLUMNS, body) {
+            // Each floor of the field, moved off its cell to where the cost is lowest. The
+            // pass and the limits do not move it, so it is worked out once for the field.
+            let refined = porkchop.refined.get_or_insert_with(|| {
+                let spacing = (field.cell(1, 0).0 - field.cell(0, 0).0, field.cell(0, 1).1 - field.cell(0, 0).1);
+                let spacing = (spacing.0, TimeDelta::from_seconds(spacing.1));
+                planetary::minima(&field.costs, ROWS, PLOT_CANDIDATES)
+                    .into_iter()
+                    .map(|(column, row)| {
+                        let (depart, flight) = field.cell(column, row);
+                        let arrive = depart + TimeDelta::from_seconds(flight);
+                        planetary::refine(system, track, body, depart.max(from), arrive, spacing, from)
+                    })
+                    .collect()
+            });
+            // Then solved with the edge of the primary's sphere in it, again for each pass.
+            if porkchop.solved.as_ref().is_none_or(|(solved_for, _)| *solved_for != pass) {
+                let solved = refined
+                    .iter()
+                    .filter_map(|(depart, arrive)| planetary::transfer(system, track, body, *depart, *arrive, pass))
+                    .collect();
+                porkchop.solved = Some((pass, solved));
+            }
+            let mut candidates: Vec<plan::Candidate> = porkchop
+                .solved
+                .iter()
+                .flat_map(|(_, solved)| solved.iter().copied())
                 .filter(|found| limits.arrive_within.is_none_or(|limit| found.arrive <= from + limit))
                 .collect();
-            self.candidates.sort_by(|a, b| a.depart.cmp(&b.depart));
-        }
-    }
-
-    /// Have the plot give its candidates again, after what they are limited by changed.
-    pub(super) fn retake_plot_candidates(&mut self) {
-        if let Some(porkchop) = &mut self.porkchop {
-            porkchop.candidates_taken = false;
+            candidates.sort_by(|a, b| a.depart.cmp(&b.depart));
+            if self.candidates != candidates {
+                self.candidates = candidates;
+            }
         }
     }
 }
@@ -552,7 +565,7 @@ mod tests {
             target: Some("Mars".into()),
             ..Default::default()
         };
-        while !panel.porkchop.as_ref().is_some_and(|porkchop| porkchop.candidates_taken) {
+        while !panel.porkchop.as_ref().is_some_and(|porkchop| porkchop.solved.is_some()) {
             panel.advance_porkchop(&missions, &system, track, Instant::J2000, 0.0);
             std::thread::yield_now();
         }
@@ -561,7 +574,7 @@ mod tests {
         assert!((700.0..860.0).contains(&days), "Earth and Mars line up again every 780 days, not {days}");
         assert!(!panel.candidates.is_empty());
         for candidate in &panel.candidates {
-            assert!(field.holds(candidate) && candidate.approach == 0.0, "{candidate:?}");
+            assert!(field.holds(candidate) && candidate.timed, "{candidate:?}");
             assert!((3_000.0..8_000.0).contains(&candidate.delta_v.length()), "{candidate:?}");
         }
         // Dragged anywhere on the plot, the transfer is solved the same way.

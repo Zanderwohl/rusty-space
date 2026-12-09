@@ -1135,3 +1135,28 @@ fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
     // Along Luna's motion the least escape already leaves Earth, so no apoapsis is above.
     assert!(replan::return_from(&system, &base, 800_000.0e3).is_none());
 }
+
+/// A burn on the way down an eccentric orbit starts a hyperbola whose periapsis is still
+/// ahead. That is a departure, and Capture does not burn there.
+#[test]
+fn a_capture_passes_over_the_hyperbola_a_burn_starts() {
+    use em_mission::Goal;
+    use em_mission::replan::{self, Base};
+
+    let system = system();
+    // The first burn raises the apoapsis; the second, 0.8 of that orbit's 12,850 s later,
+    // is before its periapsis and leaves Earth.
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS),
+        prograde(2, SHIP, seconds(0.0), 1_500.0),
+        prograde(3, SHIP, seconds(10_300.0), 3_000.0),
+    ]);
+    let flown = compile(&system, &log, &Options::default());
+    let track = &flown.tracks[&SHIP];
+    let leaving = track.leg_at(seconds(10_301.0)).unwrap();
+    assert!(leaving.period().is_none(), "the second burn leaves Earth");
+    let (position, velocity) = leaving.local_state_at(seconds(10_301.0)).unwrap();
+    assert!(position.dot(velocity) < 0.0, "and the craft is still on the way down");
+    let base = Base { track, from: seconds(0.0), at_time: seconds(0.0) };
+    assert!(replan::impulse(&system, &base, &Goal::Capture { apoapsis_altitude_m: None }, None).is_none());
+}

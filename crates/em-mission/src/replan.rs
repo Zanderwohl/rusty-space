@@ -225,6 +225,7 @@ pub fn return_from(system: &System, base: &Base, altitude_m: f64) -> Option<Retu
     // False position. An end that stays put twice running has its miss halved, so both
     // ends keep closing in (Illinois).
     let mut moved_low = None;
+    let mut settled = false;
     for _ in 0..RETURN_STEPS_MOST {
         let middle = (low * miss_high - high * miss_low) / (miss_high - miss_low);
         let (plan, miss) = leaving(middle)?;
@@ -242,10 +243,12 @@ pub fn return_from(system: &System, base: &Base, altitude_m: f64) -> Option<Retu
         }
         moved_low = Some(is_low);
         if high - low < RETURN_SETTLED_M_S || miss == 0.0 {
+            settled = true;
             break;
         }
     }
-    Some(found)
+    // An answer the search stopped short of would not be found again from another start.
+    settled.then_some(found)
 }
 
 /// The impulse `goal` asks for. `None` when it has no solution, and for a transfer with no

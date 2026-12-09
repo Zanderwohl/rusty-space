@@ -172,7 +172,7 @@ impl ManeuverPanel {
                 target: target()?,
                 // Only a transfer that meets the target can be worked out again.
                 flight_seconds: match self.chosen {
-                    Some(chosen) => (chosen.approach == 0.0).then(|| (chosen.arrive - chosen.depart).to_seconds()),
+                    Some(chosen) => chosen.timed.then(|| (chosen.arrive - chosen.depart).to_seconds()),
                     None => self.flight_seconds,
                 },
                 pass: self.pass(),
@@ -192,14 +192,24 @@ impl ManeuverPanel {
         let craft = view.track.craft;
         let wanted: ReturnFor =
             (craft, view.missions.track_print(craft), self.return_altitude_km.to_bits(), view.node.map(|node| node.id));
-        let kept = self.returning.as_ref().filter(|(solved_for, found)| {
-            *solved_for == wanted && (view.node.is_some() || found.is_none_or(|found| found.time >= view.now))
+        let retry = view.track.leg_at(view.now).and_then(|leg| leg.period()).map_or(RETURN_RETRY_OPEN_SECONDS, |period| {
+            RETURN_RETRY_PERIODS * period.to_seconds()
         });
-        if let Some((_, found)) = kept {
+        let kept = self.returning.as_ref().filter(|(solved_for, solved_at, found)| {
+            // A selected impulse is planned against the track before it, whatever the clock.
+            let current = view.node.is_some()
+                || match found {
+                    // The first burn after the clock, unless the clock went back.
+                    Some(found) => found.time >= view.now && view.now >= *solved_at,
+                    None => (view.now - *solved_at).to_seconds().abs() < retry,
+                };
+            *solved_for == wanted && current
+        });
+        if let Some((_, _, found)) = kept {
             return *found;
         }
         let found = replan::return_from(view.system, &base.goal_base(self), self.return_altitude_km * 1_000.0);
-        self.returning = Some((wanted, found));
+        self.returning = Some((wanted, view.now, found));
         found
     }
 
@@ -330,6 +340,17 @@ pub(super) fn plan(
 /// What a Return was solved for: the craft, a hash of its track, the altitude's bits, and
 /// the selected impulse.
 pub(super) type ReturnFor = (em_mission::CraftId, Option<u64>, u64, Option<em_mission::EventId>);
+
+/// What a flyby was solved for: the craft, a hash of its track, the selected impulse, the
+/// burn's time, the flight time's bits, the pass and the target.
+pub(super) type FlybyFor =
+    (em_mission::CraftId, Option<u64>, Option<em_mission::EventId>, Instant, u64, Pass, String);
+
+/// A Return with no solution is tried again when the clock has moved this share of the
+/// craft's period, or this long on an orbit with none. The moon moves, and with it what
+/// can be reached.
+const RETURN_RETRY_PERIODS: f64 = 1.0 / 32.0;
+const RETURN_RETRY_OPEN_SECONDS: f64 = 3_600.0;
 
 /// What the planner reads and does not change.
 pub(super) struct View<'a> {
@@ -656,7 +677,6 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
                     }
                 });
                 if view.node.is_none() && panel.pass() != pass {
-                    panel.retake_plot_candidates();
                     // The transfer chosen keeps its arrival and passes the new way.
                     panel.chosen = panel.chosen.and_then(|chosen| {
                         let from = revolution_around(track, chosen.depart).max(view.now);
@@ -688,12 +708,23 @@ fn revolution_around(track: &Track, burn: Instant) -> Instant {
     track.leg_at(burn).and_then(|leg| Some((burn - leg.period()? * 0.5).max(leg.start))).unwrap_or(burn)
 }
 
-/// The flyby a transfer burning at `burn` ends in, when it passes beside a planetary target.
-fn flyby(panel: &ManeuverPanel, system: &System, track: &Track, burn: Instant) -> Option<planetary::Flyby> {
+/// The flyby a transfer burning at `burn` ends in, when it passes beside a planetary
+/// target. Solved again only when what it was solved for changes: between moons a solve
+/// takes milliseconds.
+fn flyby(panel: &mut ManeuverPanel, view: &View, track: &Track, burn: Instant) -> Option<planetary::Flyby> {
     let Goal::Transfer { target, flight_seconds: Some(flight), pass: Some(pass) } = panel.goal()? else { return None };
-    let body = system.by_name(&target)?;
-    let arrive = burn + TimeDelta::from_seconds(flight);
-    planetary::fly(system, track, body, revolution_around(track, burn), arrive, Some(pass))?.1
+    let craft = view.track.craft;
+    let print = view.missions.track_print(craft);
+    let wanted: FlybyFor = (craft, print, view.node.map(|node| node.id), burn, flight.to_bits(), pass, target);
+    if let Some((_, found)) = panel.flyby.as_ref().filter(|(solved_for, _)| *solved_for == wanted) {
+        return *found;
+    }
+    let found = view.system.by_name(&wanted.6).and_then(|body| {
+        let arrive = burn + TimeDelta::from_seconds(flight);
+        planetary::fly(view.system, track, body, revolution_around(track, burn), arrive, Some(pass))?.1
+    });
+    panel.flyby = Some((wanted, found));
+    found
 }
 
 pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View, actions: &mut Vec<Action>) {
@@ -776,6 +807,9 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
             if changed && (panel.operation != Operation::Transfer || panel.flight_seconds.is_some()) {
                 let rewritten = match panel.operation {
                     Operation::Custom => Some(Planned { time: base.at_time(panel), ..current }),
+                    Operation::Return => {
+                        returning.map(|found| Planned { time: found.time, delta_v: found.delta_v, frame: BurnFrame::Orbital })
+                    }
                     _ => {
                         let approach = panel
                             .goal()
@@ -816,7 +850,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     if no_solution {
         ui.colored_label(REFUSED_COLOR, "No solution");
     }
-    let flyby = planned.as_ref().and_then(|planned| flyby(panel, view.system, base.track, planned.time));
+    let flyby = planned.as_ref().and_then(|planned| flyby(panel, view, base.track, planned.time));
     if let Some(planned) = &planned
         && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning)
     {

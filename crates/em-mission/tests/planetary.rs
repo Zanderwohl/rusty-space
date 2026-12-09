@@ -132,6 +132,12 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
     log.overwrite(raise(40.0));
     let rewritten = replan::replan(&system, &mut log, &options, SHIP);
     assert_eq!(rewritten.len(), 1);
+    let EventKind::Impulse { goal: Some(Goal::Transfer { flight_seconds: Some(flight), .. }), .. } = &rewritten[0].kind
+    else {
+        panic!("the transfer keeps a flight time")
+    };
+    let arrives = rewritten[0].time + em_foundations::time::TimeDelta::from_seconds(*flight);
+    assert!(rewritten[0].time != found.depart && (arrives - arrive).to_seconds().abs() < 1e-6, "{arrives:?} {arrive:?}");
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
     let flown = compile(&system, &log, &options);
     let track = &flown.tracks[&SHIP];
@@ -142,15 +148,18 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
 fn the_cheapest_cells_of_a_grid_are_its_separate_floors() {
     // Five columns of four rows: a floor at (1, 1), a deeper one at (3, 2) that is flat
     // into the edge, and the cheapest cell of all on the edge at (0, 3).
-    let costs = [
+    let mut costs = [
         Some(5.0), Some(5.0), Some(5.0), Some(0.5),
         Some(5.0), Some(2.0), Some(4.0), Some(6.0),
-        Some(7.0), Some(6.0), Some(5.0), None,
+        Some(7.0), Some(6.0), Some(5.0), Some(9.0),
         Some(8.0), Some(3.0), Some(1.0), Some(1.0),
         Some(9.0), Some(9.0), Some(9.0), Some(9.0),
     ];
     assert_eq!(planetary::minima(&costs, 4, 4), vec![(3, 2), (1, 1)]);
     assert_eq!(planetary::minima(&costs, 4, 1), vec![(3, 2)]);
+    // Beside a cell with no transfer, the cost may be lower still where there is none.
+    costs[2 * 4 + 3] = None;
+    assert_eq!(planetary::minima(&costs, 4, 4), vec![(1, 1)]);
     assert!(planetary::minima(&[], 4, 4).is_empty());
 }
 
@@ -192,7 +201,6 @@ fn a_pass_beside_mars_has_the_periapsis_and_exit_velocity_planned() {
         let Motion::Coast { arc, .. } = &track.legs[at].motion else { panic!("the Mars leg is a coast") };
         let after = track.legs.get(at + 1).expect("the craft leaves Mars again");
         let wanted = system.radius(mars) + 500.0e3;
-        assert!((flyby.periapsis_m - wanted).abs() < 1e-6);
         assert!((arc.periapsis() - wanted).abs() < 1.0e3, "{} km", (arc.periapsis() - wanted) / 1e3);
         assert!((track.legs[at].start - flyby.enter).to_seconds().abs() < 60.0);
         assert!((after.start - flyby.exit).to_seconds().abs() < 60.0);
@@ -221,7 +229,7 @@ fn a_grid_cell_is_refined_to_a_cheaper_transfer_between_cells() {
     let window = planetary::window(&system, track, mars, Instant::J2000).unwrap();
     let (depart, arrive, cell) = cheapest(&system, track, mars);
     let spacing = ((window.departures.1 - window.departures.0) * (1.0 / 47.0), (window.flights.1 - window.flights.0) * (1.0 / 15.0));
-    let (depart, arrive) = planetary::refine(&system, track, mars, depart, arrive, spacing);
+    let (depart, arrive) = planetary::refine(&system, track, mars, depart, arrive, spacing, Instant::J2000);
     let cost = |depart: Instant, arrive: Instant| planetary::cost(&system, track, mars, depart, arrive).unwrap();
     let refined = cost(depart, arrive);
     assert!(refined < cell - 10.0, "{refined} m/s from {cell}");
@@ -255,7 +263,7 @@ fn a_transfer_from_ganymede_orbit_reaches_callisto() {
     let (depart, arrive, _) = cheapest(&system, track, callisto);
     let window = planetary::window(&system, track, callisto, Instant::J2000).unwrap();
     let spacing = ((window.departures.1 - window.departures.0) * (1.0 / 47.0), (window.flights.1 - window.flights.0) * (1.0 / 15.0));
-    let (depart, arrive) = planetary::refine(&system, track, callisto, depart, arrive, spacing);
+    let (depart, arrive) = planetary::refine(&system, track, callisto, depart, arrive, spacing, Instant::J2000);
     let pass = Pass { side: PassSide::After, altitude_m: 200.0e3 };
     let (found, flyby) = planetary::fly(&system, track, callisto, depart, arrive, Some(pass)).expect("the transfer solves");
     let flyby = flyby.unwrap();

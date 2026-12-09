@@ -113,8 +113,10 @@ pub fn cost(system: &System, track: &Track, target: BodyIndex, depart: Instant, 
 const PASSES_MOST: usize = 24;
 /// The gap, in meters a second, below which the passes stop.
 const CLOSED_M_S: f64 = 1e-8;
-/// A transfer whose gap is still above this after every pass is not returned.
-const USABLE_M_S: f64 = 1e-2;
+/// A transfer whose gap is still above this after every pass is not returned. It is well
+/// under the change of impulse that planning again rewrites, so a transfer that is
+/// returned is found again as it is from another first guess.
+const USABLE_M_S: f64 = 1e-6;
 
 /// A flyby of the target, from [`fly`]. Velocities are about the target's parent.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,10 +182,13 @@ pub fn fly(
     let periapsis = system.radius(target) + pass.altitude_m;
     let edge = |time: Instant, toward: DVec3| Some(influence::soi_at(system, target, time)?.radius_toward(toward));
 
-    let (mut found, mut approach) = (centered, approach);
+    let mut radius = influence::soi_at(system, target, arrive)?.bounding_radius();
+    // The centered arrival ignores the target's pull, so its speed is the speed far out.
+    // At the edge of the sphere the craft is faster by what it has fallen.
+    let fallen = (approach.length_squared() + 2.0 * mu / radius).sqrt();
+    let (mut found, mut approach) = (centered, approach.try_normalize()? * fallen);
     let mut enter = arrive;
     let mut entry = DVec3::ZERO;
-    let mut radius = influence::soi_at(system, target, arrive)?.bounding_radius();
     let mut settled = false;
     for _ in 0..ENTRY_ROUNDS {
         let ends = Hyperbola::through(mu, periapsis, approach, target_velocity, pass.side, radius)?.ends(radius)?;
@@ -221,7 +226,8 @@ pub fn fly(
         exit_velocity: target_velocity + leaving.exit.1,
         target_velocity,
     };
-    Some((Candidate { arrive, ..found }, Some(flyby)))
+    let beside = Candidate { arrive, approach: periapsis, relative_speed: hyperbola.periapsis_speed, ..found };
+    Some((beside, Some(flyby)))
 }
 
 /// A flyby's path about its target, by where it is closest.
@@ -363,6 +369,7 @@ fn aimed(
         delta_v: burn.velocity - before,
         approach: 0.0,
         relative_speed: approach.length(),
+        timed: true,
     };
     (gap < USABLE_M_S).then_some((candidate, approach, excess))
 }
@@ -373,7 +380,7 @@ const REFINE_STEPS: usize = 10;
 
 /// A departure and arrival near the ones given whose [`cost`] is lower, for a cell of a
 /// grid that is cheaper than its neighbors. `reach` is the grid's spacing in departure
-/// time and in flight time.
+/// time and in flight time. No departure before `earliest` is tried.
 ///
 /// Each step samples the cost at the point and `reach` around it, fits the slope and the
 /// curvature in both times together, and moves to the fit's lowest point when the cost
@@ -386,8 +393,9 @@ pub fn refine(
     depart: Instant,
     arrive: Instant,
     reach: (TimeDelta, TimeDelta),
+    earliest: Instant,
 ) -> (Instant, Instant) {
-    let earliest = track.start().unwrap_or(depart).min(depart);
+    let earliest = earliest.min(depart);
     let cost_at = |at: DVec2| {
         let depart = earliest + TimeDelta::from_seconds(at.x);
         (at.x >= 0.0 && at.y > 0.0).then(|| cost(system, track, target, depart, depart + TimeDelta::from_seconds(at.y)))?
@@ -442,8 +450,9 @@ pub fn refine(
 /// first, `most` at most. `costs` is column by column, each of `rows` cells; `None` has no
 /// transfer. Returns each as (column, row).
 ///
-/// A cell on the grid's edge is left out: the cost may keep falling past the edge, so it
-/// is cheaper than its neighbors without being the bottom of anything.
+/// A cell on the grid's edge is left out, and so is one beside a cell with no transfer:
+/// the cost may keep falling past either, so the cell is cheaper than the neighbors it has
+/// without being the bottom of anything.
 pub fn minima(costs: &[Option<f64>], rows: usize, most: usize) -> Vec<(usize, usize)> {
     if rows == 0 {
         return Vec::new();
@@ -460,7 +469,7 @@ pub fn minima(costs: &[Option<f64>], rows: usize, most: usize) -> Vec<(usize, us
             let least = (-1..=1)
                 .flat_map(|across| (-1..=1).map(move |up| (across, up)))
                 .filter(|step| *step != (0, 0))
-                .all(|(across, up)| at(column + across, row + up).is_none_or(|other| cost <= other));
+                .all(|(across, up)| at(column + across, row + up).is_some_and(|other| cost <= other));
             if least {
                 found.push((cost, column as usize, row as usize));
             }
