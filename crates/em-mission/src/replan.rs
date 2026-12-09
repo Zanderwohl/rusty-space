@@ -128,6 +128,126 @@ pub fn escape(system: &System, base: &Base, way: EscapeWay, excess_m_s: f64) -> 
     Some(EscapePlan { burn, velocity_after: primary_velocity + burn.exit_velocity, primary_velocity })
 }
 
+/// A [`Goal::Return`] burn and the orbit about the parent it leaves the craft on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReturnPlan {
+    pub time: Instant,
+    /// Orbital frame, meters a second.
+    pub delta_v: DVec3,
+    /// When the craft leaves the moon's sphere.
+    pub exit: Instant,
+    /// Velocity about the parent then, and the moon's own.
+    pub velocity_after: DVec3,
+    pub primary_velocity: DVec3,
+    /// Which apsis about the parent is at the altitude asked for, and the speed there.
+    pub apsis: Apsis,
+    pub apsis_speed: f64,
+}
+
+/// A change of the velocity at infinity below this, meters a second, ends the search of
+/// [`return_from`]. From the Moon it moves an apsis at the Earth by under a millimeter.
+const RETURN_SETTLED_M_S: f64 = 1e-11;
+const RETURN_STEPS_MOST: usize = 60;
+
+/// The burn a [`Goal::Return`] asks for: an [`escape`] against the moon's motion for an
+/// apsis below the moon, along it for one above, with the velocity at infinity that puts
+/// the apsis `altitude_m` above the parent.
+///
+/// The orbit about the parent is read where the craft leaves the moon's sphere, as the
+/// compiler does. `None` for an altitude the least escape already passes: one between the
+/// periapsis and the apoapsis of a craft that leaves with nothing to spare.
+pub fn return_from(system: &System, base: &Base, altitude_m: f64) -> Option<ReturnPlan> {
+    let track = base.track;
+    let primary = system.index_of(track.leg_at(base.from)?.primary)?;
+    let parent = influence::primary_at(system, primary, base.from)?;
+    let mu = |body| system.gravitational_constant() * system.mass(body);
+    let (primary_mu, parent_mu) = (mu(primary), mu(parent));
+    let wanted = system.radius(parent) + altitude_m;
+    let (moon_position, moon_velocity) = propagate::local_state_at(system, primary, base.from)?;
+    let (distance, moon_speed) = (moon_position.length(), moon_velocity.length());
+    let (apsis, way) = match wanted < distance {
+        true => (Apsis::Periapsis, EscapeWay::Slowest),
+        false => (Apsis::Apoapsis, EscapeWay::Fastest),
+    };
+    // The plan for a velocity at infinity, and how far its apsis is from the one wanted, as
+    // a difference of reciprocals: that of an apoapsis passes through zero when the craft
+    // escapes the parent too, where the apoapsis itself jumps from infinity.
+    let leaving = |excess: f64| {
+        let found = escape(system, base, way, excess)?.burn;
+        let (position, velocity) = track.local_state_at(found.time)?;
+        let velocity = velocity + em_sim::burn::orbital_basis(position, velocity)? * found.delta_v;
+        let mut edge = influence::soi_at(system, primary, found.time)?.bounding_radius();
+        let mut exit = maneuver::exit_state(primary_mu, position, velocity, edge)?;
+        for _ in 0..2 {
+            let at = found.time + TimeDelta::from_seconds(exit.0);
+            edge = influence::soi_at(system, primary, at)?.radius_toward(exit.1);
+            exit = maneuver::exit_state(primary_mu, position, velocity, edge)?;
+        }
+        let at = found.time + TimeDelta::from_seconds(exit.0);
+        let (moon_position, primary_velocity) = propagate::local_state_at(system, primary, at)?;
+        let (position, velocity) = (moon_position + exit.1, primary_velocity + exit.2);
+        let parameter = position.cross(velocity).length_squared() / parent_mu;
+        let energy = 0.5 * velocity.length_squared() - parent_mu / position.length();
+        let eccentricity = (1.0 + 2.0 * energy * parameter / parent_mu).max(0.0).sqrt();
+        let reciprocal = match apsis {
+            Apsis::Periapsis => (1.0 + eccentricity) / parameter,
+            Apsis::Apoapsis => (1.0 - eccentricity) / parameter,
+        };
+        let plan = ReturnPlan {
+            time: found.time,
+            delta_v: found.delta_v,
+            exit: at,
+            velocity_after: velocity,
+            primary_velocity,
+            apsis,
+            apsis_speed: (2.0 * (energy + parent_mu / wanted)).max(0.0).sqrt(),
+        };
+        let miss = match apsis {
+            Apsis::Periapsis => 1.0 / wanted - reciprocal,
+            Apsis::Apoapsis => reciprocal - 1.0 / wanted,
+        };
+        miss.is_finite().then_some((plan, miss))
+    };
+    // The speed at the edge of the sphere that stops the craft about the parent, for a
+    // periapsis, or frees it from the parent, for an apoapsis. No apsis needs more.
+    let edge = influence::soi_at(system, primary, base.from)?.bounding_radius();
+    let most_at_edge = match apsis {
+        Apsis::Periapsis => moon_speed,
+        Apsis::Apoapsis => (2.0 * parent_mu / distance).sqrt() - moon_speed,
+    };
+    let mut high = (most_at_edge * most_at_edge - 2.0 * primary_mu / edge).max(0.0).sqrt();
+    let mut low = 0.0;
+    let (mut found, mut miss_low) = leaving(low)?;
+    let (_, mut miss_high) = leaving(high)?;
+    if !(miss_low > 0.0 && miss_high < 0.0) {
+        return (miss_low == 0.0).then_some(found);
+    }
+    // False position. An end that stays put twice running has its miss halved, so both
+    // ends keep closing in (Illinois).
+    let mut moved_low = None;
+    for _ in 0..RETURN_STEPS_MOST {
+        let middle = (low * miss_high - high * miss_low) / (miss_high - miss_low);
+        let (plan, miss) = leaving(middle)?;
+        found = plan;
+        let is_low = miss > 0.0;
+        if is_low {
+            (low, miss_low) = (middle, miss);
+        } else {
+            (high, miss_high) = (middle, miss);
+        }
+        match (is_low, moved_low == Some(is_low)) {
+            (true, true) => miss_high *= 0.5,
+            (false, true) => miss_low *= 0.5,
+            _ => {}
+        }
+        moved_low = Some(is_low);
+        if high - low < RETURN_SETTLED_M_S || miss == 0.0 {
+            break;
+        }
+    }
+    Some(found)
+}
+
 /// The impulse `goal` asks for. `None` when it has no solution, and for a transfer with no
 /// flight time, whose impulse is a chosen candidate. `approach` is what Match velocity burns at.
 pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Approach>) -> Option<Planned> {
@@ -142,6 +262,21 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
         Goal::Escape { way, excess_m_s } => {
             let found = escape(system, base, *way, *excess_m_s)?;
             Some(orbital(found.burn.time, found.burn.delta_v))
+        }
+        Goal::Return { altitude_m } => {
+            let found = return_from(system, base, *altitude_m)?;
+            Some(orbital(found.time, found.delta_v))
+        }
+        Goal::Capture { apoapsis_altitude_m } => {
+            let time = maneuver::next_arrival_periapsis(track, base.from)?;
+            let delta_v = match apoapsis_altitude_m {
+                Some(altitude_m) => {
+                    let radius = surface_radius(system, track, time)? + altitude_m;
+                    maneuver::set_opposite_apsis(track, time, radius)?
+                }
+                None => maneuver::circularize(track, time)?,
+            };
+            Some(orbital(time, delta_v))
         }
         Goal::Transfer { target, flight_seconds, pass } => {
             let body = system.by_name(target)?;

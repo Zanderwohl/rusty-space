@@ -35,20 +35,24 @@ pub(super) enum Operation {
     ChangePeriapsis,
     ChangePlane,
     Escape,
+    Return,
     Transfer,
+    Capture,
     MatchVelocity,
     MatchPlane,
 }
 
 impl Operation {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Custom,
         Self::Circularize,
         Self::ChangeApoapsis,
         Self::ChangePeriapsis,
         Self::ChangePlane,
         Self::Escape,
+        Self::Return,
         Self::Transfer,
+        Self::Capture,
         Self::MatchVelocity,
         Self::MatchPlane,
     ];
@@ -67,6 +71,8 @@ impl Operation {
             Self::MatchVelocity => "Match velocity with",
             Self::ChangePlane => "Change plane",
             Self::Escape => "Escape",
+            Self::Return => "Return",
+            Self::Capture => "Capture",
             Self::MatchPlane => "Match plane with",
         }
     }
@@ -81,6 +87,8 @@ impl Operation {
             Self::ChangePeriapsis => "Change Periapsis".into(),
             Self::ChangePlane => "Change Plane".into(),
             Self::Escape => "Escape".into(),
+            Self::Return => "Return".into(),
+            Self::Capture => "Capture".into(),
             Self::Transfer => "Transfer".into(),
             Self::MatchVelocity => "Match Velocity".into(),
             Self::MatchPlane => "Match Plane".into(),
@@ -99,6 +107,8 @@ pub(super) fn shown_name(event: &Event, number: usize) -> String {
             Some(Goal::Periapsis { .. }) => Operation::ChangePeriapsis,
             Some(Goal::Plane { .. }) => Operation::ChangePlane,
             Some(Goal::Escape { .. }) => Operation::Escape,
+            Some(Goal::Return { .. }) => Operation::Return,
+            Some(Goal::Capture { .. }) => Operation::Capture,
             Some(Goal::Transfer { .. }) => Operation::Transfer,
             Some(Goal::MatchVelocity { .. }) => Operation::MatchVelocity,
             Some(Goal::MatchPlane { .. }) => Operation::MatchPlane,
@@ -154,6 +164,10 @@ impl ManeuverPanel {
                 opposite_altitude_m: self.opposite_altitude_km.0.then_some(self.opposite_altitude_km.1 * 1_000.0),
             },
             Operation::Escape => Goal::Escape { way: self.escape_way, excess_m_s: self.escape_excess_m_s },
+            Operation::Return => Goal::Return { altitude_m: self.return_altitude_km * 1_000.0 },
+            Operation::Capture => Goal::Capture {
+                apoapsis_altitude_m: self.capture_apoapsis_km.0.then_some(self.capture_apoapsis_km.1 * 1_000.0),
+            },
             Operation::Transfer => Goal::Transfer {
                 target: target()?,
                 // Only a transfer that meets the target can be worked out again.
@@ -170,6 +184,23 @@ impl ManeuverPanel {
 
     pub(super) fn pass(&self) -> Option<Pass> {
         self.pass_side.map(|side| Pass { side, altitude_m: self.pass_altitude_km * 1_000.0 })
+    }
+
+    /// The Return burn for the panel's altitude, solved again only when what it was solved
+    /// for changes or the clock passes the burn.
+    fn return_plan(&mut self, view: &View, base: &Base) -> Option<replan::ReturnPlan> {
+        let craft = view.track.craft;
+        let wanted: ReturnFor =
+            (craft, view.missions.track_print(craft), self.return_altitude_km.to_bits(), view.node.map(|node| node.id));
+        let kept = self.returning.as_ref().filter(|(solved_for, found)| {
+            *solved_for == wanted && (view.node.is_some() || found.is_none_or(|found| found.time >= view.now))
+        });
+        if let Some((_, found)) = kept {
+            return *found;
+        }
+        let found = replan::return_from(view.system, &base.goal_base(self), self.return_altitude_km * 1_000.0);
+        self.returning = Some((wanted, found));
+        found
     }
 
     /// Show the settings the impulse `event` was made from.
@@ -203,6 +234,17 @@ impl ManeuverPanel {
             Some(Goal::Escape { way, excess_m_s }) => {
                 (self.escape_way, self.escape_excess_m_s) = (*way, *excess_m_s);
                 Operation::Escape
+            }
+            Some(Goal::Return { altitude_m }) => {
+                self.return_altitude_km = altitude_m / 1_000.0;
+                Operation::Return
+            }
+            Some(Goal::Capture { apoapsis_altitude_m }) => {
+                self.capture_apoapsis_km.0 = apoapsis_altitude_m.is_some();
+                if let Some(altitude_m) = apoapsis_altitude_m {
+                    self.capture_apoapsis_km.1 = altitude_m / 1_000.0;
+                }
+                Operation::Capture
             }
             Some(Goal::Transfer { target, flight_seconds, pass }) => {
                 self.target = Some(target.clone());
@@ -285,6 +327,10 @@ pub(super) fn plan(
     replan::impulse(system, &base.goal_base(panel), &panel.goal()?, approach)
 }
 
+/// What a Return was solved for: the craft, a hash of its track, the altitude's bits, and
+/// the selected impulse.
+pub(super) type ReturnFor = (em_mission::CraftId, Option<u64>, u64, Option<em_mission::EventId>);
+
 /// What the planner reads and does not change.
 pub(super) struct View<'a> {
     pub missions: &'a Missions,
@@ -343,6 +389,7 @@ fn values(
     planned: &Planned,
     escape: Option<replan::EscapePlan>,
     flyby: Option<planetary::Flyby>,
+    returning: Option<replan::ReturnPlan>,
 ) -> Option<DVec3> {
     let (system, track) = (view.system, base.track);
     let basis = track
@@ -429,6 +476,18 @@ fn values(
                     row(ui, "Primary", speed_text(found.primary_velocity.length()));
                 }
             }
+            Operation::Return => {
+                if let Some(found) = returning {
+                    row(ui, "Escape time", duration_text((found.exit - found.time).to_seconds()));
+                    row(ui, "Velocity after", speed_text(found.velocity_after.length()));
+                    row(ui, "Primary", speed_text(found.primary_velocity.length()));
+                    let name = match found.apsis {
+                        maneuver::Apsis::Periapsis => "Periapsis speed",
+                        maneuver::Apsis::Apoapsis => "Apoapsis speed",
+                    };
+                    row(ui, name, speed_text(found.apsis_speed));
+                }
+            }
             Operation::Transfer => {
                 if let Some(flyby) = flyby {
                     row(ui, "Periapsis speed", speed_text(flyby.periapsis_speed));
@@ -437,7 +496,7 @@ fn values(
                     row(ui, "Target", speed_text(flyby.target_velocity.length()));
                 }
             }
-            Operation::Circularize => {}
+            Operation::Circularize | Operation::Capture => {}
         }
     });
     edited
@@ -549,6 +608,20 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
                         .range(0.0..=f64::MAX)
                         .suffix(" m/s"),
                 );
+            });
+        }
+        Operation::Return => {
+            ui.horizontal(|ui| {
+                ui.label("Altitude");
+                let altitude = egui::DragValue::new(&mut panel.return_altitude_km).speed(10.0).suffix(" km");
+                ui.add(altitude.range(0.0..=f64::MAX));
+            });
+        }
+        Operation::Capture => {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut panel.capture_apoapsis_km.0, "Apoapsis");
+                let altitude = egui::DragValue::new(&mut panel.capture_apoapsis_km.1).speed(10.0).suffix(" km");
+                ui.add_enabled(panel.capture_apoapsis_km.0, altitude.range(0.0..=f64::MAX));
             });
         }
         Operation::MatchPlane | Operation::MatchVelocity => {
@@ -694,6 +767,8 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         .then(|| replan::escape(view.system, &base.goal_base(panel), panel.escape_way, panel.escape_excess_m_s))
         .flatten();
 
+    let returning = (panel.operation == Operation::Return).then(|| panel.return_plan(view, &base)).flatten();
+
     let planned = match (view.node, node_values) {
         (Some(_), Some(current)) => {
             // A transfer's impulse came from a candidate, which only the Draft can choose.
@@ -722,6 +797,9 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         _ if panel.operation == Operation::Escape => {
             escape.map(|found| Planned { time: found.burn.time, delta_v: found.burn.delta_v, frame: BurnFrame::Orbital })
         }
+        _ if panel.operation == Operation::Return => {
+            returning.map(|found| Planned { time: found.time, delta_v: found.delta_v, frame: BurnFrame::Orbital })
+        }
         _ => draft_planned(panel),
     };
 
@@ -740,7 +818,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     }
     let flyby = planned.as_ref().and_then(|planned| flyby(panel, view.system, base.track, planned.time));
     if let Some(planned) = &planned
-        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby)
+        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning)
     {
         match view.node {
             Some(_) => actions.push(Action::DeltaV(edited)),
@@ -802,6 +880,42 @@ mod tests {
     use super::*;
     use crate::gui::planetarium::windows::maneuver::new_impulse;
     use crate::missions::recompile;
+
+    /// Return and Capture give goals with the panel's numbers, and an impulse made from
+    /// one shows them again.
+    #[test]
+    fn return_and_capture_keep_their_settings() {
+        let made = [
+            ManeuverPanel { operation: Operation::Return, return_altitude_km: 120.0, ..Default::default() },
+            ManeuverPanel { operation: Operation::Capture, capture_apoapsis_km: (true, 9_000.0), ..Default::default() },
+            ManeuverPanel { operation: Operation::Capture, ..Default::default() },
+        ];
+        let goals = [
+            Goal::Return { altitude_m: 120.0e3 },
+            Goal::Capture { apoapsis_altitude_m: Some(9_000.0e3) },
+            Goal::Capture { apoapsis_altitude_m: None },
+        ];
+        for (panel, goal) in made.into_iter().zip(goals) {
+            assert!(panel.goal() == Some(goal.clone()));
+            let event = Event {
+                id: em_mission::EventId::new(),
+                author: em_mission::AuthorId::from_u128(1),
+                craft: CraftId::new(),
+                time: Instant::J2000,
+                kind: EventKind::Impulse {
+                    delta_v: DVec3::X,
+                    frame: BurnFrame::Orbital,
+                    exhaust_velocity_m_s: None,
+                    goal: Some(goal.clone()),
+                    name: None,
+                },
+            };
+            let mut loaded = ManeuverPanel { capture_apoapsis_km: (true, 1.0), ..Default::default() };
+            loaded.load(&event);
+            assert!(loaded.operation == panel.operation && loaded.goal() == Some(goal));
+            assert_eq!(shown_name(&event, 1), panel.operation.label());
+        }
+    }
 
     fn ship() -> (System, Missions, CraftId) {
         let mut system = System::from_contents(&soi_test()).expect("the test system builds");

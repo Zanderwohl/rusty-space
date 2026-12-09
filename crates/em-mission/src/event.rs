@@ -142,6 +142,15 @@ pub enum Goal {
     /// Leave the primary with `excess_m_s` at infinity, burning where the craft's motion at
     /// the edge of the primary's sphere is most nearly along `way`.
     Escape { way: EscapeWay, excess_m_s: f64 },
+    /// Leave the primary, a moon, for an orbit about its parent with an apsis `altitude_m`
+    /// above the parent: the periapsis when that is below the moon, the apoapsis when above.
+    Return { altitude_m: f64 },
+    /// Burn at the periapsis of the next open orbit the craft arrives on, into an orbit with
+    /// its apoapsis at this altitude, or a circle.
+    Capture {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        apoapsis_altitude_m: Option<f64>,
+    },
     /// The targets are body names. With `flight_seconds` the impulse is the [`plan::transfer`]
     /// that meets the target that long after it burns. Without, it is a candidate that was
     /// chosen once and is kept. `pass` is for a target [`planetary`] reaches; without it the

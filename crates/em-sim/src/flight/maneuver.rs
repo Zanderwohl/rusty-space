@@ -27,6 +27,25 @@ pub fn next_apsis(path: &Path, from: Instant, apsis: Apsis) -> Option<Instant> {
         .find_map(|leg| apsis_on(leg, from.max(leg.start), apsis))
 }
 
+/// A burn that starts an open orbit is at its periapsis, to rounding. An arrival's periapsis
+/// is hours or days into its leg.
+const ARRIVAL_MARGIN_SECONDS: f64 = 1.0;
+
+/// The periapsis of the first open orbit after `from` that the craft reaches the periapsis
+/// of: the closest point of an arrival in a body's sphere. An orbit the craft is leaving on
+/// is past its periapsis and is passed over.
+pub fn next_arrival_periapsis(path: &Path, from: Instant) -> Option<Instant> {
+    path.leg_at(from)?;
+    path.legs
+        .iter()
+        .filter(|leg| leg.end.is_none_or(|end| end > from))
+        .filter(|leg| matches!(&leg.motion, Motion::Coast { arc, .. } if arc.is_open()))
+        .find_map(|leg| {
+            let earliest = from.max(leg.start + TimeDelta::from_seconds(ARRIVAL_MARGIN_SECONDS));
+            apsis_on(leg, earliest, Apsis::Periapsis)
+        })
+}
+
 /// The passage after `from` on this leg, if the leg lasts that long.
 fn apsis_on(leg: &Leg, from: Instant, apsis: Apsis) -> Option<Instant> {
     let Motion::Coast { arc, mu } = &leg.motion else { return None };
@@ -438,7 +457,8 @@ pub fn exit_state(mu: f64, position: DVec3, velocity: DVec3, radius_m: f64) -> O
     let eccentricity_vector =
         ((velocity.length_squared() - mu / radius) * position - position.dot(velocity) * velocity) / mu;
     let eccentricity = eccentricity_vector.length();
-    if !(eccentricity >= 1.0 && radius_m >= radius) {
+    // A burn to exactly escape speed leaves an eccentricity a rounding below one.
+    if !(eccentricity >= 1.0 - PARABOLA_TOLERANCE && radius_m >= radius) {
         return None;
     }
     let toward_periapsis = eccentricity_vector.try_normalize()?;

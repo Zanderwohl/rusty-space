@@ -329,6 +329,31 @@ adding one of each per frame.
   again with the same arrival time, for the Draft and for a selected impulse that kept its
   flight time. The plot's costs do not change with the side. An arrival straight along the
   target's motion has no before or after, and has no solution with a side.
+- **Return.** "Return" leaves a moon for an orbit about its parent with an apsis at
+  "Altitude" above the parent (`Goal::Return`, `em_mission::replan::return_from`). An
+  altitude below the moon is the periapsis, and the craft leaves against the moon's motion.
+  An altitude above is the apoapsis, and the craft leaves along it. The burn is an Escape
+  burn, along the craft's motion, whose velocity at infinity is searched until the orbit
+  about the parent has that apsis. That orbit is read where the craft leaves the moon's
+  sphere, as the compiler reads it. From low orbit about Luna, the compiled track's
+  periapsis is within 1 km of an altitude of 80 km about Earth. Some altitudes have no
+  solution. The least burn that leaves Luna against its motion already puts the periapsis
+  well below Luna, so nothing between is reached. Along Luna's motion that burn already
+  leaves Earth, so no apoapsis above Luna is reached; from Ganymede one is. The plane is the
+  parking orbit's. A solve takes about 25 ms, so the window keeps the Draft's answer until
+  the track, the altitude or the clock passing the burn makes it stale. The window shows
+  "Escape time", "Velocity after", "Primary", and the speed at the apsis.
+- **Moon to moon.** A Transfer between two moons of one planet is the planetary transfer
+  with the moon as the primary. Their spheres are large for the distance flown, so placing
+  the flyby's entry takes about 19 rounds between Ganymede and Callisto where Earth to Mars
+  takes 3; the solver allows 40.
+- **Capture.** "Capture" burns at the periapsis of the next open orbit the craft arrives on,
+  into a circle there, or with "Apoapsis" into an orbit that rises to that altitude
+  (`Goal::Capture`, `em_sim::flight::maneuver::next_arrival_periapsis`). The Draft finds
+  that periapsis from the clock on, through any legs before it, so it can be planned from
+  the parking orbit right after a Transfer with "Before" or "After". An orbit the craft is
+  leaving on is past its periapsis and is not one. An arrival that hits the body has no
+  periapsis to burn at.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to

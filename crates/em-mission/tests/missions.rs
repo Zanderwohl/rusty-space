@@ -1074,3 +1074,64 @@ fn an_escape_from_an_eccentric_orbit_is_not_rewritten_when_planned_again() {
         assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty(), "planned from {from}");
     }
 }
+
+/// A craft about Luna returns to an orbit about Earth whose periapsis is at the altitude
+/// asked for, and the impulse is found again as it is.
+#[test]
+fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{Goal, Motion};
+    use em_sim::flight::maneuver::Apsis;
+
+    let system = system();
+    let options = Options::default();
+    let earth = system.by_name("Earth").unwrap();
+    for (altitude_m, apsis) in [(80.0e3, Apsis::Periapsis), (35_786.0e3, Apsis::Periapsis)] {
+        let mut log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+            name: "Ship".into(),
+            mass_kg: 1000.0,
+            primary: "Luna".into(),
+            orbit: OrbitElements::circular(1.837e6, 0.0),
+        })]);
+        let goal = Goal::Return { altitude_m };
+        let parked = compile(&system, &log, &options);
+        let base = Base { track: &parked.tracks[&SHIP], from: seconds(0.0), at_time: seconds(0.0) };
+        let found = replan::return_from(&system, &base, altitude_m).expect("a craft about Luna can return");
+        assert!(found.apsis == apsis);
+        log.insert(event(2, SHIP, found.time, EventKind::Impulse {
+            delta_v: found.delta_v,
+            frame: BurnFrame::Orbital,
+            exhaust_velocity_m_s: None,
+            goal: Some(goal),
+            name: None,
+        }));
+        assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+
+        let flown = compile(&system, &log, &options);
+        let track = &flown.tracks[&SHIP];
+        let out = track.legs.iter().find(|leg| system.index_of(leg.primary) == Some(earth)).expect("the craft leaves Luna");
+        assert!((out.start - found.exit).to_seconds().abs() < 1.0, "{:?} {:?}", out.start, found.exit);
+        let (_, velocity) = out.local_state_at(out.start).unwrap();
+        assert!((velocity - found.velocity_after).length() < 1e-2, "{velocity:?} {:?}", found.velocity_after);
+        let Motion::Coast { arc, .. } = &out.motion else { panic!("the Earth leg is a coast") };
+        let wanted = system.radius(earth) + altitude_m;
+        let reached = match apsis {
+            Apsis::Periapsis => arc.periapsis(),
+            Apsis::Apoapsis => arc.apoapsis().expect("a closed orbit"),
+        };
+        assert!((reached - wanted).abs() < 1.0e3, "{} km off", (reached - wanted) / 1e3);
+    }
+    // The least escape already drops the periapsis well below Luna, so an altitude just
+    // under Luna's has no burn that reaches it.
+    let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1000.0,
+        primary: "Luna".into(),
+        orbit: OrbitElements::circular(1.837e6, 0.0),
+    })]);
+    let parked = compile(&system, &log, &options);
+    let base = Base { track: &parked.tracks[&SHIP], from: seconds(0.0), at_time: seconds(0.0) };
+    assert!(replan::return_from(&system, &base, 370_000.0e3).is_none());
+    // Along Luna's motion the least escape already leaves Earth, so no apoapsis is above.
+    assert!(replan::return_from(&system, &base, 800_000.0e3).is_none());
+}

@@ -77,6 +77,13 @@ pub struct ManeuverPanel {
     /// primary, and its speed at infinity.
     escape_way: EscapeWay,
     escape_excess_m_s: f64,
+    /// Return's altitude above the primary's parent.
+    return_altitude_km: f64,
+    /// The last Return solved and what it was solved for. A solve takes tens of
+    /// milliseconds, and its burn stays the answer until the clock passes it.
+    returning: Option<(planner::ReturnFor, Option<em_mission::replan::ReturnPlan>)>,
+    /// Capture's apoapsis. Off leaves a circle.
+    capture_apoapsis_km: (bool, f64),
     target: Option<String>,
     /// Limits on the transfer candidates, each with whether it is on.
     arrive_within: (bool, f64),
@@ -126,6 +133,9 @@ impl Default for ManeuverPanel {
             opposite_altitude_km: (false, 500.0),
             escape_way: EscapeWay::Fastest,
             escape_excess_m_s: 0.0,
+            return_altitude_km: 200.0,
+            returning: None,
+            capture_apoapsis_km: (false, 500.0),
             target: None,
             arrive_within: (false, 3.0),
             approach_within: (false, 100.0),

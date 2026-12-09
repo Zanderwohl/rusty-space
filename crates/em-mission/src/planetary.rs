@@ -157,9 +157,9 @@ pub fn transfer(
 }
 
 /// The place the craft enters the target's sphere moves with the velocity it arrives at,
-/// which moves with that place. Each round shrinks the change by about the ratio of the
-/// sphere to the distance flown.
-const ENTRY_ROUNDS: usize = 8;
+/// which moves with that place. Between Ganymede and Callisto, whose spheres are large for
+/// the distance flown, each round leaves 0.4 of the change, and 19 bring it under a meter.
+const ENTRY_ROUNDS: usize = 40;
 /// A change of that place below this, in meters, ends the rounds.
 const ENTRY_SETTLED_M: f64 = 1.0;
 
@@ -174,13 +174,13 @@ pub fn fly(
 ) -> Option<(Candidate, Option<Flyby>)> {
     let about = About::at(system, track, from)?;
     let (center, target_velocity) = about.state(system, target, arrive)?;
-    let centered = aimed(system, track, &about, from, center, arrive, target_velocity)?;
+    let (centered, approach, mut excess) = aimed(system, track, &about, from, center, arrive, target_velocity, None)?;
     let mu = system.gravitational_constant() * system.mass(target);
-    let Some(pass) = pass.filter(|_| mu > 0.0) else { return Some((centered.0, None)) };
+    let Some(pass) = pass.filter(|_| mu > 0.0) else { return Some((centered, None)) };
     let periapsis = system.radius(target) + pass.altitude_m;
     let edge = |time: Instant, toward: DVec3| Some(influence::soi_at(system, target, time)?.radius_toward(toward));
 
-    let (mut found, mut approach) = centered;
+    let (mut found, mut approach) = (centered, approach);
     let mut enter = arrive;
     let mut entry = DVec3::ZERO;
     let mut radius = influence::soi_at(system, target, arrive)?.bounding_radius();
@@ -195,7 +195,9 @@ pub fn fly(
         }
         entry = ends.entry.0;
         let (target_position, target_velocity) = about.state(system, target, enter)?;
-        (found, approach) = aimed(system, track, &about, from, target_position + entry, enter, target_velocity)?;
+        // Each round starts from the last one's answer, which is a few passes from its own.
+        (found, approach, excess) =
+            aimed(system, track, &about, from, target_position + entry, enter, target_velocity, Some(excess))?;
     }
     if !settled {
         return None;
@@ -290,8 +292,9 @@ impl Hyperbola {
     }
 }
 
-/// [`transfer`] to the point `there` about the parent at `arrive`, and the velocity the
-/// craft arrives with relative to `target_velocity`.
+/// [`transfer`] to the point `there` about the parent at `arrive`, the velocity the craft
+/// arrives with relative to `target_velocity`, and the velocity at infinity it leaves the
+/// primary with. `start` is a first guess at the last.
 fn aimed(
     system: &System,
     track: &Track,
@@ -300,12 +303,13 @@ fn aimed(
     there: DVec3,
     arrive: Instant,
     target_velocity: DVec3,
-) -> Option<(Candidate, DVec3)> {
+    start: Option<DVec3>,
+) -> Option<(Candidate, DVec3, DVec3)> {
     let (here, primary_velocity) = about.state(system, about.primary, from)?;
     let (leave, _) = conic(about.parent_mu, here, there, (arrive - from).to_seconds(), primary_velocity)?;
     // The first pass treats the sphere as a point, where the velocity at its edge is the
     // velocity at infinity.
-    let mut excess = leave - primary_velocity;
+    let mut excess = start.unwrap_or(leave - primary_velocity);
     let mut found = None;
     // Broyden's method on the gap as a function of `excess`. Adding the gap to `excess`
     // alone overshoots a plane change and closes it by less than half a pass, in turns.
@@ -334,7 +338,7 @@ fn aimed(
             primary_velocity + velocity,
         )?;
         let short = leave - primary_velocity - velocity;
-        found = Some((burn, meet, short.length()));
+        found = Some((burn, meet, short.length(), excess));
         if short.length() < CLOSED_M_S {
             break;
         }
@@ -350,7 +354,7 @@ fn aimed(
         last = Some((excess, short));
         excess -= inverse * short;
     }
-    let (burn, meet, gap) = found?;
+    let (burn, meet, gap, excess) = found?;
     let before = track.local_state_at(burn.time)?.1;
     let approach = meet - target_velocity;
     let candidate = Candidate {
@@ -360,7 +364,7 @@ fn aimed(
         approach: 0.0,
         relative_speed: approach.length(),
     };
-    (gap < USABLE_M_S).then_some((candidate, approach))
+    (gap < USABLE_M_S).then_some((candidate, approach, excess))
 }
 
 /// The steps [`refine`] takes. One that stays inside the distance it looked halves that

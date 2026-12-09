@@ -231,3 +231,141 @@ fn a_grid_cell_is_refined_to_a_cheaper_transfer_between_cells() {
         assert!(refined <= beside + 1e-3, "{refined} m/s, {beside} beside it");
     }
 }
+
+/// One moon of Jupiter to another: the same solver, with the moon as the primary and
+/// Jupiter as the parent.
+#[test]
+fn a_transfer_from_ganymede_orbit_reaches_callisto() {
+    use em_mission::{Motion, Pass, PassSide};
+
+    let system = system();
+    let options = Options::default();
+    let mut log = MissionLog::new();
+    log.insert(event(1, Instant::J2000, EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1000.0,
+        primary: "Ganymede".into(),
+        orbit: OrbitElements::circular(3.0e6, 0.0),
+    }));
+    let callisto = system.by_name("Callisto").unwrap();
+    let parked = compile(&system, &log, &options);
+    assert!(parked.issues.is_empty(), "{:?}", parked.issues);
+    let track = &parked.tracks[&SHIP];
+    assert!(planetary::reaches(&system, track, callisto, Instant::J2000));
+    let (depart, arrive, _) = cheapest(&system, track, callisto);
+    let window = planetary::window(&system, track, callisto, Instant::J2000).unwrap();
+    let spacing = ((window.departures.1 - window.departures.0) * (1.0 / 47.0), (window.flights.1 - window.flights.0) * (1.0 / 15.0));
+    let (depart, arrive) = planetary::refine(&system, track, callisto, depart, arrive, spacing);
+    let pass = Pass { side: PassSide::After, altitude_m: 200.0e3 };
+    let (found, flyby) = planetary::fly(&system, track, callisto, depart, arrive, Some(pass)).expect("the transfer solves");
+    let flyby = flyby.unwrap();
+    log.insert(event(2, found.depart, EventKind::Impulse {
+        delta_v: found.delta_v,
+        frame: BurnFrame::Inertial,
+        exhaust_velocity_m_s: None,
+        goal: None,
+        name: None,
+    }));
+    let flown = compile(&system, &log, &options);
+    let track = &flown.tracks[&SHIP];
+    let primaries: Vec<&str> =
+        track.legs.iter().filter_map(|leg| Some(system.name(system.index_of(leg.primary)?))).collect();
+    let at = track.legs.iter().find(|leg| system.index_of(leg.primary) == Some(callisto));
+    let at = at.unwrap_or_else(|| panic!("the craft never enters Callisto's sphere: {primaries:?}"));
+    let Motion::Coast { arc, .. } = &at.motion else { panic!("the Callisto leg is a coast") };
+    let wanted = system.radius(callisto) + 200.0e3;
+    assert!((arc.periapsis() - wanted).abs() < 1.0e3, "{} km", (arc.periapsis() - wanted) / 1e3);
+    assert!((at.start - flyby.enter).to_seconds().abs() < 60.0);
+}
+
+/// A craft about Ganymede leaves for an orbit about Jupiter that rises to Callisto's
+/// distance: a return whose altitude is above the moon.
+#[test]
+fn a_return_from_ganymede_rises_to_the_apoapsis_asked_for() {
+    use em_mission::Motion;
+    use em_mission::replan::{self, Base};
+    use em_sim::flight::maneuver::Apsis;
+
+    let system = system();
+    let options = Options::default();
+    let jupiter = system.by_name("Jupiter").unwrap();
+    let mut log = MissionLog::new();
+    log.insert(event(1, Instant::J2000, EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1000.0,
+        primary: "Ganymede".into(),
+        orbit: OrbitElements::circular(3.0e6, 0.0),
+    }));
+    let parked = compile(&system, &log, &options);
+    let base = Base { track: &parked.tracks[&SHIP], from: Instant::J2000, at_time: Instant::J2000 };
+    let altitude_m = 1.8e9;
+    let found = replan::return_from(&system, &base, altitude_m).expect("a craft about Ganymede can leave upward");
+    assert!(found.apsis == Apsis::Apoapsis);
+    log.insert(event(2, found.time, EventKind::Impulse {
+        delta_v: found.delta_v,
+        frame: BurnFrame::Orbital,
+        exhaust_velocity_m_s: None,
+        goal: Some(em_mission::Goal::Return { altitude_m }),
+        name: None,
+    }));
+    assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+    let flown = compile(&system, &log, &options);
+    let track = &flown.tracks[&SHIP];
+    let out = track.legs.iter().find(|leg| system.index_of(leg.primary) == Some(jupiter)).expect("the craft leaves");
+    let Motion::Coast { arc, .. } = &out.motion else { panic!("the Jupiter leg is a coast") };
+    let wanted = system.radius(jupiter) + altitude_m;
+    let reached = arc.apoapsis().expect("a closed orbit");
+    assert!((reached - wanted).abs() < 1.0e3, "{} km off", (reached - wanted) / 1e3);
+}
+
+/// A craft that arrives at Mars on a hyperbola is captured by a burn at its periapsis,
+/// into a circle or into an orbit with the apoapsis asked for.
+#[test]
+fn a_capture_at_the_arrival_periapsis_leaves_the_craft_in_orbit() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{Goal, Motion, Pass, PassSide};
+
+    let system = system();
+    let options = Options::default();
+    let mars = system.by_name("Mars").unwrap();
+    let mut log = parked();
+    let parked = compile(&system, &log, &options);
+    let (depart, arrive, _) = cheapest(&system, &parked.tracks[&SHIP], mars);
+    let pass = Pass { side: PassSide::Before, altitude_m: 400.0e3 };
+    let found = planetary::transfer(&system, &parked.tracks[&SHIP], mars, depart, arrive, Some(pass)).unwrap();
+    log.insert(event(2, found.depart, EventKind::Impulse {
+        delta_v: found.delta_v,
+        frame: BurnFrame::Inertial,
+        exhaust_velocity_m_s: None,
+        goal: None,
+        name: None,
+    }));
+    let periapsis = system.radius(mars) + 400.0e3;
+    for apoapsis_altitude_m in [None, Some(20_000.0e3)] {
+        let mut log = log.clone();
+        let goal = Goal::Capture { apoapsis_altitude_m };
+        let flyby = compile(&system, &log, &options);
+        // As the Draft plans it: from the parking orbit, months before the arrival.
+        let base = Base { track: &flyby.tracks[&SHIP], from: Instant::J2000, at_time: Instant::J2000 };
+        let planned = replan::impulse(&system, &base, &goal, None).expect("the arrival has a periapsis");
+        assert!((planned.time - arrive).to_seconds().abs() < 60.0, "{:?} {arrive:?}", planned.time);
+        log.insert(event(3, planned.time, EventKind::Impulse {
+            delta_v: planned.delta_v,
+            frame: planned.frame,
+            exhaust_velocity_m_s: None,
+            goal: Some(goal),
+            name: None,
+        }));
+        assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+        let captured = compile(&system, &log, &options);
+        let last = captured.tracks[&SHIP].legs.last().unwrap();
+        assert_eq!(system.index_of(last.primary), Some(mars));
+        let Motion::Coast { arc, .. } = &last.motion else { panic!("the last leg is a coast") };
+        let wanted = apoapsis_altitude_m.map_or(periapsis, |altitude| system.radius(mars) + altitude);
+        assert!((arc.periapsis() - periapsis).abs() < 2.0e3, "{} km off", (arc.periapsis() - periapsis) / 1e3);
+        assert!((arc.apoapsis().expect("a closed orbit") - wanted).abs() < 2.0e3);
+    }
+    // A craft that arrives nowhere has no capture.
+    let base = Base { track: &parked.tracks[&SHIP], from: Instant::J2000, at_time: Instant::J2000 };
+    assert!(replan::impulse(&system, &base, &Goal::Capture { apoapsis_altitude_m: None }, None).is_none());
+}
