@@ -11,7 +11,7 @@ use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{
     BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Flown, Goal, Motion, PassSide, Path,
-    PlanePlace, Track, install, plan, replan,
+    Plane, PlanePlace, Track, install, plan, replan,
 };
 use em_sim::system::System;
 use em_sim::{burn, influence};
@@ -70,6 +70,8 @@ pub struct ManeuverPanel {
     /// Degrees the plane turns about the craft's position. Positive tilts the direction of
     /// motion toward the orbit normal, which raises the inclination at an ascending node.
     plane_angle_deg: f64,
+    /// The plane `plane_angle_deg` is an inclination to. `None` when it is a turn.
+    inclination_to: Option<Plane>,
     /// Altitude of the far side of the orbit after a plane change, and whether it is set.
     /// Unset, the orbit keeps its shape.
     opposite_altitude_km: (bool, f64),
@@ -136,6 +138,7 @@ impl Default for ManeuverPanel {
             altitude_km: 500.0,
             plane_place: PlanePlace::AscendingNode,
             plane_angle_deg: 0.0,
+            inclination_to: None,
             opposite_altitude_km: (false, 500.0),
             escape_way: EscapeWay::Fastest,
             escape_excess_m_s: 0.0,

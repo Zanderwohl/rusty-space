@@ -1729,3 +1729,44 @@ fn an_impulse_sharing_its_instant_is_planned_again_as_it_is() {
     log.insert(prograde(3, SHIP, found.time, 50.0));
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
 }
+
+/// A plane goal with a plane to measure from sets the inclination to it, at a node of that
+/// plane and away from one, by the smaller of the two turns that do.
+#[test]
+fn a_plane_goal_sets_the_inclination_to_a_plane() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{Goal, Plane, PlanePlace};
+    use em_sim::flight::maneuver;
+
+    let system = system();
+    let options = Options::default();
+    let orbit = OrbitElements::circular(LEO_RADIUS, 40.0);
+    let log = log_of([event(1, SHIP, seconds(0.0), EventKind::Deploy {
+        name: "Ship".into(),
+        mass_kg: 1_000.0,
+        propulsion: None,
+        primary: "Earth".into(),
+        orbit,
+    })]);
+    let track = &compile(&system, &log, &options).tracks[&SHIP];
+    let after = |plane: Plane, at: PlanePlace, angle_deg: f64| {
+        let base = Base { track, from: seconds(700.0), at_time: seconds(700.0) };
+        let goal = Goal::Plane { at, angle_deg, inclination_to: Some(plane), opposite_altitude_m: None };
+        let found = replan::impulse(&system, &base, &goal, None).unwrap();
+        let shape = maneuver::shape_after(track, found.time, found.delta_v, found.frame).unwrap();
+        let pole = replan::pole_of(&system, track, found.time, plane).unwrap();
+        let before = maneuver::shape_after(track, found.time, DVec3::ZERO, BurnFrame::Orbital).unwrap();
+        (shape.normal.angle_between(pole).to_degrees(), before.normal.angle_between(shape.normal).to_degrees())
+    };
+    for plane in [Plane::Ecliptic, Plane::Equator] {
+        for wanted in [0.0, 10.0, 40.0, 97.0, 180.0] {
+            let (got, _) = after(plane, PlanePlace::AscendingNode, wanted);
+            assert!((got - wanted).abs() < 1e-6, "{plane:?}: {got} for {wanted}");
+        }
+        // Away from a node the latitude is the least inclination there is.
+        let (got, turn) = after(plane, PlanePlace::Time, 60.0);
+        assert!((got - 60.0).abs() < 1e-6 && turn < 45.0, "{got} after a turn of {turn}");
+        let (least, _) = after(plane, PlanePlace::Time, 0.0);
+        assert!(least > 1.0 && least < 40.0, "{least}");
+    }
+}

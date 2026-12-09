@@ -179,6 +179,31 @@ pub fn change_plane(path: &Path, at: Instant, angle: f64, opposite_radius_m: Opt
     orbital(position, velocity, turned(position, velocity, mu, heading, opposite_radius_m)?)
 }
 
+/// The impulse that gives the orbit `inclination` radians to the plane with unit normal
+/// `pole`, turning about the craft's position to the nearer of the two headings that do.
+/// `opposite_radius_m` is as in [`change_plane`].
+///
+/// At latitude `l` above that plane only inclinations from `|l|` to `pi - |l|` exist. One
+/// outside that range becomes the nearest inside it.
+pub fn set_inclination(
+    path: &Path,
+    at: Instant,
+    pole: DVec3,
+    inclination: f64,
+    opposite_radius_m: Option<f64>,
+) -> Option<DVec3> {
+    let (position, velocity, mu) = coast_state(path, at)?;
+    let outward = position.try_normalize()?;
+    // No east over the pole, where every heading gives a right angle.
+    let east = pole.cross(outward).try_normalize()?;
+    let north = outward.cross(east);
+    // The orbit normal is north cos(az) - east sin(az), so cos(i) = cos(l) cos(az).
+    let azimuth = (inclination.cos() / north.dot(pole)).clamp(-1.0, 1.0).acos();
+    let northward = along_track(position, velocity)?.dot(north) >= 0.0;
+    let heading = east * azimuth.cos() + north * if northward { azimuth.sin() } else { -azimuth.sin() };
+    orbital(position, velocity, turned(position, velocity, mu, heading, opposite_radius_m)?)
+}
+
 /// The impulse that puts the orbit in the plane with unit `normal`, keeping its shape. The
 /// craft has to be in that plane at `at`: see [`next_plane_crossing`].
 pub fn match_plane(path: &Path, at: Instant, normal: DVec3) -> Option<DVec3> {

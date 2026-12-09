@@ -101,10 +101,32 @@ pub(super) fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base
             if panel.plane_place == PlanePlace::Time {
                 time_fields(ui, panel, base, view);
             }
+            let label = |to: Option<Plane>| match to {
+                None => "Turn by",
+                Some(Plane::Ecliptic) => "Inclination to ecliptic",
+                Some(_) => "Inclination to equator",
+            };
+            let was = panel.inclination_to;
             ui.horizontal(|ui| {
-                ui.label("Angle");
-                ui.add(egui::DragValue::new(&mut panel.plane_angle_deg).speed(0.1).range(-180.0..=180.0).suffix("°"));
+                egui::ComboBox::from_id_salt("maneuver_plane_angle")
+                    .selected_text(label(panel.inclination_to))
+                    .show_ui(ui, |ui| {
+                        for to in [None, Some(Plane::Equator), Some(Plane::Ecliptic)] {
+                            ui.selectable_value(&mut panel.inclination_to, to, label(to));
+                        }
+                    });
+                let range = if panel.inclination_to.is_some() { 0.0..=180.0 } else { -180.0..=180.0 };
+                ui.add(egui::DragValue::new(&mut panel.plane_angle_deg).speed(0.1).range(range).suffix("°"));
             });
+            // The new kind of angle starts at the one that leaves the orbit as it is.
+            if panel.inclination_to != was {
+                let current = panel.inclination_to.and_then(|plane| {
+                    let time = base.plane_change_time(panel, system)?;
+                    let orbit = maneuver::shape_after(track, time, DVec3::ZERO, BurnFrame::Orbital)?;
+                    Some(orbit.normal.angle_between(replan::pole_of(system, track, time, plane)?).to_degrees())
+                });
+                panel.plane_angle_deg = current.unwrap_or(0.0);
+            }
             // Unset, the field shows the far side's altitude as it is at the burn.
             let current_km = base.plane_change_time(panel, system).and_then(|time| {
                 let surface = surface_radius(system, track, time)?;

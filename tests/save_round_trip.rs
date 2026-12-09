@@ -302,6 +302,7 @@ fn the_mission_log_round_trips() {
             goal: Some(em_mission::Goal::Plane {
                 at: em_mission::PlanePlace::DescendingNode,
                 angle_deg: -7.5,
+                inclination_to: Some(em_mission::Plane::Ecliptic),
                 opposite_altitude_m: Some(awkward.x),
             }),
             name: Some("Lower the far side".into()),

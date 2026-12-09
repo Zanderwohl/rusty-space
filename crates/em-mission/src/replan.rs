@@ -56,13 +56,14 @@ impl<'a> Base<'a> {
         }
     }
 
-    pub fn plane_time(&self, system: &System, at: PlanePlace) -> Option<Instant> {
+    /// Nodes are on `plane` about the primary.
+    pub fn plane_time(&self, system: &System, at: PlanePlace, plane: Plane) -> Option<Instant> {
         let ascending = match at {
             PlanePlace::Time => return Some(self.at_time),
             PlanePlace::AscendingNode => true,
             PlanePlace::DescendingNode => false,
         };
-        let pole = pole(system, self.track, self.from)?;
+        let pole = pole_of(system, self.track, self.from, plane)?;
         maneuver::next_plane_crossing(self.track, self.from, pole, Some(ascending)).map(|(time, _)| time)
     }
 }
@@ -94,8 +95,13 @@ pub fn track_before(track: &Track, event: EventId, time: Instant) -> Track {
 
 /// The rotation pole of the primary `track` is about at `time`, in simulation axes.
 pub fn pole(system: &System, track: &Track, time: Instant) -> Option<DVec3> {
+    pole_of(system, track, time, Plane::Equator)
+}
+
+/// The unit normal of `plane` about the primary `track` is about at `time`.
+pub fn pole_of(system: &System, track: &Track, time: Instant, plane: Plane) -> Option<DVec3> {
     let primary = system.index_of(track.leg_at(time)?.primary)?;
-    Some(Plane::Equator.to_ecliptic(system, primary) * DVec3::Z)
+    Some(plane.to_ecliptic(system, primary) * DVec3::Z)
 }
 
 /// The radius of the primary `track` is about at `time`, meters.
@@ -317,13 +323,20 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
         }
         Goal::Apoapsis { at, altitude_m } => set_apsis(Apsis::Apoapsis, *at, *altitude_m),
         Goal::Periapsis { at, altitude_m } => set_apsis(Apsis::Periapsis, *at, *altitude_m),
-        Goal::Plane { at, angle_deg, opposite_altitude_m } => {
-            let time = base.plane_time(system, *at)?;
+        Goal::Plane { at, angle_deg, inclination_to, opposite_altitude_m } => {
+            let time = base.plane_time(system, *at, inclination_to.unwrap_or(Plane::Equator))?;
             let opposite = match opposite_altitude_m {
                 Some(altitude_m) => Some(surface_radius(system, track, time)? + altitude_m),
                 None => None,
             };
-            Some(orbital(time, maneuver::change_plane(track, time, angle_deg.to_radians(), opposite)?))
+            let angle = angle_deg.to_radians();
+            let delta_v = match inclination_to {
+                Some(plane) => {
+                    maneuver::set_inclination(track, time, pole_of(system, track, time, *plane)?, angle, opposite)?
+                }
+                None => maneuver::change_plane(track, time, angle, opposite)?,
+            };
+            Some(orbital(time, delta_v))
         }
         Goal::MatchPlane { target } => {
             let from = base.from;

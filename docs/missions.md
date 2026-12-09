@@ -464,10 +464,17 @@ adding one of each per frame.
   place. An apsis change away from an apsis burns along the direction of motion
   (`set_apsis`), which keeps the flight path angle `gamma`. So an apoapsis has to be at or
   above the craft, and a periapsis below `r cos(gamma)`; anything else has no solution.
-- **Plane changes.** "Change plane" turns the orbit's plane about the craft's position by
-  an angle, at the next ascending or descending node on the primary's equator, or at the
-  clock's time ("At time"). A positive angle tilts the direction of motion toward the orbit normal, which
-  raises the inclination at an ascending node. "Opposite altitude" is the altitude of the
+- **Plane changes.** "Change plane" turns the orbit's plane about the craft's position, at
+  the next ascending or descending node or at the clock's time ("At time"). The angle is
+  one of three kinds. "Turn by" is relative: a positive angle tilts the direction of motion
+  toward the orbit normal, which raises the inclination at an ascending node, and the nodes
+  are on the primary's equator. "Inclination to equator" and "Inclination to ecliptic" are
+  absolute: the orbit ends with that inclination to that plane (`set_inclination`), by the
+  smaller of the two turns that give it, and the nodes are on that plane. At a node every
+  inclination from 0° to 180° exists. Away from one the craft's latitude above the plane is
+  the least there is, and an angle outside the range gives the nearest inside it. Choosing
+  a kind sets the angle to the one that leaves the orbit as it is. The values show the
+  turn, the inclination to the ecliptic and the inclination to the equator after the burn. "Opposite altitude" is the altitude of the
   far side of the orbit after the burn. Unset, it shows that altitude as it is and the orbit
   keeps its shape; set, the burn point becomes an apsis. A plane change that keeps the shape works at any time,
   because it turns the velocity about the craft's position and leaves the speed and the

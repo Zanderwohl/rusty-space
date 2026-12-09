@@ -11,7 +11,7 @@ use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::replan::{self, pole, surface_radius, track_before};
 use em_mission::{
-    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, Flown, PlanePlace, Track, plan,
+    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Flown, Goal, Pass, PassSide, Plane, PlanePlace, Track, plan,
     planetary,
 };
 use em_sim::burn;
@@ -169,6 +169,7 @@ impl ManeuverPanel {
             Operation::ChangePlane => Goal::Plane {
                 at: self.plane_place,
                 angle_deg: self.plane_angle_deg,
+                inclination_to: self.inclination_to,
                 opposite_altitude_m: self.opposite_altitude_km.0.then_some(self.opposite_altitude_km.1 * 1_000.0),
             },
             Operation::Escape => Goal::Escape { way: self.escape_way, excess_m_s: self.escape_excess_m_s },
@@ -253,8 +254,8 @@ impl ManeuverPanel {
                 (self.place, self.altitude_km) = (*at, altitude_m / 1_000.0);
                 Operation::ChangePeriapsis
             }
-            Some(Goal::Plane { at, angle_deg, opposite_altitude_m }) => {
-                (self.plane_place, self.plane_angle_deg) = (*at, *angle_deg);
+            Some(Goal::Plane { at, angle_deg, inclination_to, opposite_altitude_m }) => {
+                (self.plane_place, self.plane_angle_deg, self.inclination_to) = (*at, *angle_deg, *inclination_to);
                 self.opposite_altitude_km.0 = opposite_altitude_m.is_some();
                 if let Some(altitude_m) = opposite_altitude_m {
                     self.opposite_altitude_km.1 = altitude_m / 1_000.0;
@@ -346,7 +347,7 @@ impl<'a> Base<'a> {
     }
 
     fn plane_change_time(&self, panel: &ManeuverPanel, system: &System) -> Option<Instant> {
-        self.goal_base(panel).plane_time(system, panel.plane_place)
+        self.goal_base(panel).plane_time(system, panel.plane_place, panel.inclination_to.unwrap_or(Plane::Equator))
     }
 }
 
@@ -390,6 +391,14 @@ pub(super) struct View<'a> {
     /// The closest approach of this craft to the panel's target, on the track as it is.
     pub approach: Option<plan::Approach>,
     pub clock: MissionClockMode,
+}
+
+/// Angles in degrees as text of one width, so in a fixed-width font the points line up.
+/// A row with no angle is left out.
+fn angle_cells<const N: usize>(angles: [(&'static str, Option<f64>); N]) -> Vec<(&'static str, String)> {
+    let texts: Vec<_> = angles.iter().filter_map(|(name, angle)| Some((*name, format!("{:.2}°", (*angle)?)))).collect();
+    let width = texts.iter().map(|(_, text)| text.chars().count()).max().unwrap_or(0);
+    texts.into_iter().map(|(name, text)| (name, format!("{text:>width$}"))).collect()
 }
 
 fn altitude_text(system: &System, track: &Track, time: Instant, radius_m: f64) -> String {
@@ -468,7 +477,21 @@ fn values(
             }
             Operation::ChangeApoapsis | Operation::ChangePeriapsis => apsides(ui),
             Operation::ChangePlane => {
-                inclination(ui);
+                let before = maneuver::shape_after(track, planned.time, DVec3::ZERO, BurnFrame::Orbital);
+                let to = |plane: Plane| {
+                    let pole = replan::pole_of(system, track, planned.time, plane)?;
+                    Some(shape.normal.angle_between(pole).to_degrees())
+                };
+                let angles = [
+                    ("Turn", before.map(|before| before.normal.angle_between(shape.normal).to_degrees())),
+                    ("To ecliptic", to(Plane::Ecliptic)),
+                    ("To equator", to(Plane::Equator)),
+                ];
+                for (name, text) in angle_cells(angles) {
+                    ui.label(name);
+                    ui.label(egui::RichText::new(text).monospace());
+                    ui.end_row();
+                }
                 if panel.opposite_altitude_km.0 {
                     apsides(ui);
                 }
@@ -758,6 +781,12 @@ mod tests {
     /// Return and Capture give goals with the panel's numbers, and an impulse made from
     /// one shows them again.
     #[test]
+    fn angles_share_a_width_and_a_missing_one_is_left_out() {
+        let cells = angle_cells([("Turn", Some(4.0)), ("To ecliptic", None), ("To equator", Some(123.456))]);
+        assert_eq!(cells, [("Turn", "  4.00°".to_string()), ("To equator", "123.46°".to_string())]);
+    }
+
+    #[test]
     fn return_and_capture_keep_their_settings() {
         let made = [
             ManeuverPanel { operation: Operation::Return, return_altitude_km: 120.0, ..Default::default() },
@@ -872,6 +901,7 @@ mod tests {
                 operation: Operation::ChangePlane,
                 plane_place: PlanePlace::DescendingNode,
                 plane_angle_deg: -7.5,
+                inclination_to: Some(Plane::Ecliptic),
                 opposite_altitude_km: (true, 900.0),
                 ..Default::default()
             },

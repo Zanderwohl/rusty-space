@@ -158,9 +158,17 @@ pub enum Goal {
     /// Altitudes are meters above the primary's surface.
     Apoapsis { at: BurnPlace, altitude_m: f64 },
     Periapsis { at: BurnPlace, altitude_m: f64 },
-    /// Turn the plane about the craft's position. With `opposite_altitude_m` the burn point
-    /// also becomes an apsis with the far side at that altitude.
-    Plane { at: PlanePlace, angle_deg: f64, opposite_altitude_m: Option<f64> },
+    /// Turn the plane about the craft's position: by `angle_deg`, or with `inclination_to`
+    /// until the orbit's inclination to that plane is `angle_deg`. The nodes of `at` are on
+    /// that plane, or on the primary's equator without one. With `opposite_altitude_m` the
+    /// burn point also becomes an apsis with the far side at that altitude.
+    Plane {
+        at: PlanePlace,
+        angle_deg: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inclination_to: Option<Plane>,
+        opposite_altitude_m: Option<f64>,
+    },
     /// Leave the primary with `excess_m_s` at infinity, burning where the craft's motion at
     /// the edge of the primary's sphere is most nearly along `way`.
     Escape { way: EscapeWay, excess_m_s: f64 },
