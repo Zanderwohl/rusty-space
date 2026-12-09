@@ -264,10 +264,24 @@ fn sample_offsets(closed: Option<(f64, f64, Instant)>, from: Instant, span: f64)
 
 const ESCAPE_SAMPLES: usize = 256;
 
+/// A burn that leaves the primary, from [`escape`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Escape {
+    pub time: Instant,
+    /// Orbital frame, meters a second.
+    pub delta_v: DVec3,
+    /// When the craft is the exit radius out. `None` with no exit radius.
+    pub exit: Option<Instant>,
+    /// Velocity relative to the primary at the exit, or at infinity with no exit radius.
+    pub exit_velocity: DVec3,
+}
+
 /// The burn along the direction of motion, within one revolution of `from`, that leaves the
 /// primary with `excess_speed_m_s` at infinity and is moving most nearly along `toward` when
-/// it is `exit_radius_m` out, or at infinity with no radius. Both are asked for at each
-/// burn time tried, `toward` for a unit direction. Returns the time and the impulse.
+/// it is `exit_radius_m` out, or at infinity with no radius.
+///
+/// Both are asked for at the time the craft is at the exit, `toward` for a unit direction.
+/// With no exit radius that time is the burn's.
 ///
 /// `None` on an orbit with no period, which is leaving already.
 pub fn escape(
@@ -276,7 +290,7 @@ pub fn escape(
     excess_speed_m_s: f64,
     exit_radius_m: impl Fn(Instant) -> Option<f64>,
     toward: impl Fn(Instant) -> Option<DVec3>,
-) -> Option<(Instant, DVec3)> {
+) -> Option<Escape> {
     let period = path.leg_at(from)?.period()?.to_seconds();
     if !(excess_speed_m_s >= 0.0 && excess_speed_m_s.is_finite()) {
         return None;
@@ -286,8 +300,7 @@ pub fn escape(
         along: f64,
         /// Positive when the motion at the exit has yet to turn to `toward`, in the plane.
         short: f64,
-        time: Instant,
-        delta_v: DVec3,
+        found: Escape,
     }
     let leaving = |seconds: f64| {
         let time = from + TimeDelta::from_seconds(seconds);
@@ -301,20 +314,40 @@ pub fn escape(
         let normal = position.cross(wanted).try_normalize()?;
         let across = normal.cross(toward_periapsis);
         let parameter = position.cross(wanted).length_squared() / mu;
+        let since_periapsis = |cos: f64, sin: f64| seconds_since_periapsis(mu, parameter, eccentricity, sin.atan2(cos));
+        let here = since_periapsis(position.dot(toward_periapsis) / radius, position.dot(across) / radius);
         // r = p / (1 + e cos(nu)) solved for the anomaly at the exit, on the way out.
-        let exit = exit_radius_m(time).unwrap_or(f64::INFINITY);
-        let cos = ((parameter / exit - 1.0) / eccentricity).clamp(-1.0, 1.0);
-        let sin = (1.0 - cos * cos).sqrt();
+        let anomaly_at = |exit: f64| {
+            let cos = ((parameter / exit - 1.0) / eccentricity).clamp(-1.0, 1.0);
+            (cos, (1.0 - cos * cos).sqrt())
+        };
+        // The exit radius is asked for at the exit, which it sets the time of. The second
+        // pass moves that time by the little the radius changes during the climb.
+        let mut exit = None;
+        let mut radius_there = exit_radius_m(time);
+        for _ in 0..2 {
+            let Some(there) = radius_there else { break };
+            let (cos, sin) = anomaly_at(there);
+            let at = time + TimeDelta::from_seconds(since_periapsis(cos, sin) - here);
+            exit = Some(at);
+            radius_there = exit_radius_m(at).or(radius_there);
+        }
+        let there = radius_there.unwrap_or(f64::INFINITY);
+        let (cos, sin) = anomaly_at(there);
         let heading = (across * (eccentricity + cos) - toward_periapsis * sin)
             .try_normalize()
             // A parabola at infinity, where the speed is zero and the way out is this.
             .unwrap_or(-toward_periapsis);
-        let toward = toward(time)?;
+        let toward = toward(exit.unwrap_or(time))?;
         Some(Leaving {
             along: heading.dot(toward),
             short: heading.cross(toward).dot(normal),
-            time,
-            delta_v: orbital(position, velocity, wanted)?,
+            found: Escape {
+                time,
+                delta_v: orbital(position, velocity, wanted)?,
+                exit,
+                exit_velocity: heading * (excess_speed_m_s.powi(2) + 2.0 * mu / there).sqrt(),
+            },
         })
     };
     let along = |seconds: f64| leaving(seconds).map_or(f64::NEG_INFINITY, |found| found.along);
@@ -325,8 +358,7 @@ pub fn escape(
     let (mut low, mut high) = (best - step, best + step);
     let short = |seconds: f64| leaving(seconds).map(|found| found.short);
     if !(short(low)? > 0.0 && short(high)? < 0.0) {
-        let found = leaving(best)?;
-        return Some((found.time, found.delta_v));
+        return Some(leaving(best)?.found);
     }
     for _ in 0..60 {
         let middle = 0.5 * (low + high);
@@ -336,8 +368,23 @@ pub fn escape(
             high = middle;
         }
     }
-    let found = leaving(0.5 * (low + high))?;
-    Some((found.time, found.delta_v))
+    Some(leaving(0.5 * (low + high))?.found)
+}
+
+/// Below this, `e - 1` is rounding and the orbit is taken as a parabola.
+const PARABOLA_TOLERANCE: f64 = 1e-9;
+
+/// Seconds from periapsis to true anomaly `anomaly` on an open orbit with semi-latus rectum
+/// `parameter` and `eccentricity` of 1 or more. Negative before periapsis.
+fn seconds_since_periapsis(mu: f64, parameter: f64, eccentricity: f64, anomaly: f64) -> f64 {
+    let half = (0.5 * anomaly).tan();
+    if eccentricity - 1.0 < PARABOLA_TOLERANCE {
+        // Barker's equation.
+        return 0.5 * (parameter.powi(3) / mu).sqrt() * (half + half.powi(3) / 3.0);
+    }
+    let semi_major_axis = parameter / (eccentricity * eccentricity - 1.0);
+    let hyperbolic = 2.0 * (((eccentricity - 1.0) / (eccentricity + 1.0)).sqrt() * half).atanh();
+    (eccentricity * hyperbolic.sinh() - hyperbolic) * (semi_major_axis.powi(3) / mu).sqrt()
 }
 
 /// Position and velocity relative to the primary at `at`, and the primary's mu.
@@ -404,17 +451,20 @@ mod tests {
         (arc.periapsis(), arc.apoapsis().unwrap())
     }
 
-    /// The craft's velocity once it is `radius` out, by stepping the two-body equations.
-    fn velocity_at_radius(mut position: DVec3, mut velocity: DVec3, radius: f64) -> DVec3 {
+    /// The craft's velocity once it is `radius` out, and the seconds it took, by stepping
+    /// the two-body equations.
+    fn state_at_radius(mut position: DVec3, mut velocity: DVec3, radius: f64) -> (DVec3, f64) {
         let acceleration = |position: DVec3| -position * MU / position.length().powi(3);
+        let mut seconds = 0.0;
         while position.length() < radius {
             // Leapfrog, with a step that is short near the primary.
-            let step = 1e-3 * position.length() / velocity.length();
+            let step = 1e-4 * position.length() / velocity.length();
             velocity += acceleration(position) * (0.5 * step);
             position += velocity * step;
             velocity += acceleration(position) * (0.5 * step);
+            seconds += step;
         }
-        velocity
+        (velocity, seconds)
     }
 
     #[test]
@@ -423,18 +473,43 @@ mod tests {
         let flight = ellipse(&system);
         let toward = DVec3::new(0.6, -0.8, 0.0);
         for (excess, exit) in [(0.0, Some(9.0e8)), (3_000.0, Some(9.0e8)), (3_000.0, None)] {
-            let (time, delta_v) = escape(flight.path(), Instant::J2000, excess, |_| exit, |_| Some(toward)).unwrap();
+            let found = escape(flight.path(), Instant::J2000, excess, |_| exit, |_| Some(toward)).unwrap();
+            let delta_v = found.delta_v;
             assert!(delta_v.x > 0.0 && delta_v.y.abs() < 1e-6 && delta_v.z.abs() < 1e-6, "{delta_v:?}");
-            let (position, velocity) = flight.path().local_state_at(time).unwrap();
+            let (position, velocity) = flight.path().local_state_at(found.time).unwrap();
             let after = velocity + burn::orbital_basis(position, velocity).unwrap() * delta_v;
             let energy = 0.5 * after.length_squared() - MU / position.length();
             assert!((energy - 0.5 * excess * excess).abs() < 1e-3 * MU / position.length());
             // With no exit radius the direction is the one at infinity, which 400 times
             // the starting radius is close to.
-            let out = velocity_at_radius(position, after, exit.unwrap_or(400.0 * 21.0e6));
+            let (out, seconds) = state_at_radius(position, after, exit.unwrap_or(400.0 * 21.0e6));
             let off = out.angle_between(toward).to_degrees();
             assert!(off < if exit.is_some() { 0.2 } else { 3.0 }, "{excess} {exit:?}: {off} degrees");
+            if let Some(at) = found.exit {
+                let planned = (at - found.time).to_seconds();
+                assert!((planned - seconds).abs() < 2e-3 * seconds, "{excess}: {planned} s, stepped {seconds} s");
+                assert!((found.exit_velocity - out).length() < 2e-3 * out.length(), "{:?} {out:?}", found.exit_velocity);
+            } else {
+                assert!((found.exit_velocity.length() - excess).abs() < 1e-9);
+            }
         }
+    }
+
+    /// The direction is asked for at the exit, so one that turns with time is met there.
+    #[test]
+    fn an_escape_meets_a_direction_that_turns_during_the_climb() {
+        let system = system();
+        let flight = ellipse(&system);
+        // A degree a day, as Earth's motion about the Sun turns.
+        let toward = |time: Instant| {
+            let angle = (time - Instant::J2000).to_seconds() / 86_400.0 * 1.0_f64.to_radians();
+            Some(DVec3::new(angle.cos(), angle.sin(), 0.0))
+        };
+        let found = escape(flight.path(), Instant::J2000, 0.0, |_| Some(9.0e8), toward).unwrap();
+        let exit = found.exit.unwrap();
+        assert!((exit - found.time).to_seconds() > 5.0 * 86_400.0);
+        let off = found.exit_velocity.angle_between(toward(exit).unwrap()).to_degrees();
+        assert!(off < 1e-6, "{off} degrees");
     }
 
     #[test]

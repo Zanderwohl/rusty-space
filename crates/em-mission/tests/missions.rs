@@ -1027,6 +1027,16 @@ fn an_escape_leaves_faster_or_slower_than_its_primary() {
         let (_, velocity) = out.local_state_at(out.start).unwrap();
         let (_, earth_velocity) = propagate::local_state_at(&system, earth, out.start).unwrap();
         gained.push(velocity.length() - earth_velocity.length());
+
+        // The plan says when the craft leaves and how fast it is going about the Sun then.
+        let found = replan::escape(&system, &base, way, excess).unwrap();
+        let exit = found.burn.exit.expect("Earth has a sphere");
+        assert!((exit - out.start).to_seconds().abs() < 0.02 * (out.start - planned.time).to_seconds(), "{exit:?} {:?}", out.start);
+        assert!((found.velocity_after - velocity).length() < 0.02 * excess, "{:?} {velocity:?}", found.velocity_after);
+        // The craft leaves along Earth's motion or against it, as that motion is then.
+        let apart = (found.velocity_after - found.primary_velocity).angle_between(found.primary_velocity).to_degrees();
+        let off = if way == EscapeWay::Fastest { apart } else { 180.0 - apart };
+        assert!(off < 0.5, "{off} degrees");
     }
     // At the sphere's edge the craft still has more than its speed at infinity.
     assert!(gained[0] > 0.98 * excess, "{gained:?}");

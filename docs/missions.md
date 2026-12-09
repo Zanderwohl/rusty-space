@@ -281,8 +281,10 @@ adding one of each per frame.
   time in the next revolution whose escape is moving along the primary's own motion about
   its parent when it reaches the edge of the primary's sphere, so the craft is faster about
   the parent than the primary is and its far side rises. "Min velocity" leaves the other
-  way and lowers it. The primary's velocity and sphere are read at the burn, and the days
-  of the climb out turn the primary's motion by a degree or so a day for Earth. An orbit
+  way and lowers it. The primary's velocity and the size of its sphere are read at the
+  time the craft reaches the edge, which the conic gives in closed form. The window shows
+  that time after the burn as "Escape time", the craft's speed about the parent then as
+  "Velocity after", and the primary's own as "Primary" (`em_mission::replan::escape`). An orbit
   out of the plane the primary moves in comes as near that direction as its plane allows.
   About a body with no parent, and on an orbit that is leaving already, there is no
   solution. The math is `em_sim::flight::maneuver::escape`.

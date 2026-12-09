@@ -392,7 +392,17 @@ fn values(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View
                     row(ui, "Miss", distance_text(approach.distance));
                 }
             }
-            Operation::Circularize | Operation::Escape | Operation::Transfer => {}
+            Operation::Escape => {
+                let found = replan::escape(system, &base.goal_base(panel), panel.escape_way, panel.escape_excess_m_s);
+                if let Some(found) = found {
+                    if let Some(exit) = found.burn.exit {
+                        row(ui, "Escape time", duration_text((exit - found.burn.time).to_seconds()));
+                    }
+                    row(ui, "Velocity after", speed_text(found.velocity_after.length()));
+                    row(ui, "Primary", speed_text(found.primary_velocity.length()));
+                }
+            }
+            Operation::Circularize | Operation::Transfer => {}
         }
     });
     edited

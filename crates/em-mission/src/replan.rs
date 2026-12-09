@@ -101,6 +101,32 @@ pub fn approach_for(system: &System, base: &Base, goal: &Goal) -> Option<Approac
     plan::closest_approach(system, base.track, &target, base.track.legs.last()?.start)
 }
 
+/// An escape burn and what the craft is doing once it is out of the primary's sphere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EscapePlan {
+    pub burn: maneuver::Escape,
+    /// Velocity about the primary's parent on leaving the sphere, meters a second.
+    pub velocity_after: DVec3,
+    /// The primary's own velocity about its parent then.
+    pub primary_velocity: DVec3,
+}
+
+/// The burn an [`Goal::Escape`] asks for. The primary's motion and the size of its sphere
+/// are read at the time the craft reaches the sphere's edge.
+pub fn escape(system: &System, base: &Base, way: EscapeWay, excess_m_s: f64) -> Option<EscapePlan> {
+    let sign = match way {
+        EscapeWay::Fastest => 1.0,
+        EscapeWay::Slowest => -1.0,
+    };
+    let primary = system.index_of(base.track.leg_at(base.from)?.primary)?;
+    let primary_velocity = |time: Instant| Some(propagate::local_state_at(system, primary, time)?.1);
+    let toward = |time: Instant| (primary_velocity(time)? * sign).try_normalize();
+    let exit = |time: Instant| Some(influence::soi_at(system, primary, time)?.bounding_radius());
+    let burn = maneuver::escape(base.track, base.from, excess_m_s, exit, toward)?;
+    let primary_velocity = primary_velocity(burn.exit.unwrap_or(burn.time))?;
+    Some(EscapePlan { burn, velocity_after: primary_velocity + burn.exit_velocity, primary_velocity })
+}
+
 /// The impulse `goal` asks for. `None` when it has no solution, and for a transfer with no
 /// flight time, whose impulse is a chosen candidate. `approach` is what Match velocity burns at.
 pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Approach>) -> Option<Planned> {
@@ -113,19 +139,8 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
     };
     match goal {
         Goal::Escape { way, excess_m_s } => {
-            let sign = match way {
-                EscapeWay::Fastest => 1.0,
-                EscapeWay::Slowest => -1.0,
-            };
-            let primary = |time: Instant| system.index_of(track.leg_at(time)?.primary);
-            // The primary's motion while the craft climbs out is read at the burn.
-            let toward = |time: Instant| {
-                (propagate::local_state_at(system, primary(time)?, time)?.1 * sign).try_normalize()
-            };
-            let exit =
-                |time: Instant| Some(influence::soi_at(system, primary(time)?, time)?.bounding_radius());
-            let (time, delta_v) = maneuver::escape(track, base.from, *excess_m_s, exit, toward)?;
-            Some(orbital(time, delta_v))
+            let found = escape(system, base, *way, *excess_m_s)?;
+            Some(orbital(found.burn.time, found.burn.delta_v))
         }
         Goal::Transfer { target, flight_seconds } => {
             let target = BodyPath::new(system, system.by_name(target)?);
