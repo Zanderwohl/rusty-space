@@ -318,12 +318,17 @@ impl ManeuverPanel {
         let field = &porkchop.field;
         if let (true, Some(body)) = (beyond && field.arrived() == COLUMNS && !porkchop.candidates_taken, body) {
             porkchop.candidates_taken = true;
-            // Each floor of the field, solved with the edge of the primary's sphere in it.
+            // Each floor of the field, moved off its cell to where the cost is lowest, then
+            // solved with the edge of the primary's sphere in it.
+            let spacing = (field.cell(1, 0).0 - field.cell(0, 0).0, field.cell(0, 1).1 - field.cell(0, 0).1);
+            let spacing = (spacing.0, TimeDelta::from_seconds(spacing.1));
             self.candidates = planetary::minima(&field.costs, ROWS, PLOT_CANDIDATES)
                 .into_iter()
                 .filter_map(|(column, row)| {
                     let (depart, flight) = field.cell(column, row);
-                    planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight), pass)
+                    let arrive = depart + TimeDelta::from_seconds(flight);
+                    let (depart, arrive) = planetary::refine(system, track, body, depart.max(from), arrive, spacing);
+                    planetary::transfer(system, track, body, depart, arrive, pass)
                 })
                 .filter(|found| limits.arrive_within.is_none_or(|limit| found.arrive <= from + limit))
                 .collect();

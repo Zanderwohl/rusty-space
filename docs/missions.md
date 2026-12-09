@@ -302,7 +302,11 @@ adding one of each per frame.
   from half to one and a half times the half-ellipse between the two orbits. Its cells cost
   the burn plus the speed relative to the target on arrival, with the primary's sphere taken
   as a point. When the plot is complete, up to six of its cells that are cheaper than every
-  neighbor become the candidates, each solved in full. A cell on the plot's edge is not one.
+  neighbor become the candidates. A cell on the plot's edge is not one. Each is first moved
+  off its cell to where the same cost is lowest (`em_mission::planetary::refine`): ten
+  steps, each fitting the cost's slope and curvature in departure and flight time together
+  from six samples around the point, and moving to the fit's lowest point when the cost
+  there is lower. The result is then solved in full.
   "Approach within" does not apply, and there is no burn at the target. A craft on an orbit
   with no period has no such transfer. An impulse planned this way keeps its arrival time
   when an earlier change moves the burn.

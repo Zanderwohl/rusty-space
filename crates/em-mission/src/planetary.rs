@@ -12,7 +12,7 @@ use em_sim::flight::maneuver;
 use em_sim::id::BodyIndex;
 use em_sim::system::System;
 use em_sim::{influence, propagate};
-use glam::{DMat3, DVec3};
+use glam::{DMat2, DMat3, DVec2, DVec3};
 
 use crate::event::{Pass, PassSide};
 use crate::plan::Candidate;
@@ -361,6 +361,77 @@ fn aimed(
         relative_speed: approach.length(),
     };
     (gap < USABLE_M_S).then_some((candidate, approach))
+}
+
+/// The steps [`refine`] takes. One that stays inside the distance it looked halves that
+/// distance, and near the lowest point each step squares the error, so ten are plenty.
+const REFINE_STEPS: usize = 10;
+
+/// A departure and arrival near the ones given whose [`cost`] is lower, for a cell of a
+/// grid that is cheaper than its neighbors. `reach` is the grid's spacing in departure
+/// time and in flight time.
+///
+/// Each step samples the cost at the point and `reach` around it, fits the slope and the
+/// curvature in both times together, and moves to the fit's lowest point when the cost
+/// there is lower. The two are fitted together because the cheap region runs at a slant
+/// across the grid, where a search along one time and then the other makes little way.
+pub fn refine(
+    system: &System,
+    track: &Track,
+    target: BodyIndex,
+    depart: Instant,
+    arrive: Instant,
+    reach: (TimeDelta, TimeDelta),
+) -> (Instant, Instant) {
+    let earliest = track.start().unwrap_or(depart).min(depart);
+    let cost_at = |at: DVec2| {
+        let depart = earliest + TimeDelta::from_seconds(at.x);
+        (at.x >= 0.0 && at.y > 0.0).then(|| cost(system, track, target, depart, depart + TimeDelta::from_seconds(at.y)))?
+    };
+    // Departure after `earliest` and flight time, both in seconds.
+    let mut at = DVec2::new((depart - earliest).to_seconds(), (arrive - depart).to_seconds());
+    let Some(mut lowest) = cost_at(at) else { return (depart, arrive) };
+    let mut reach = DVec2::new(reach.0.to_seconds(), reach.1.to_seconds());
+    for _ in 0..REFINE_STEPS {
+        // In units of `reach`, so the two times are of a size.
+        let sample = |x: f64, y: f64| cost_at(at + reach * DVec2::new(x, y));
+        let around = [sample(-1.0, 0.0), sample(1.0, 0.0), sample(0.0, -1.0), sample(0.0, 1.0), sample(1.0, 1.0)];
+        let fitted = match around {
+            [Some(west), Some(east), Some(south), Some(north), Some(corner)] => {
+                let slope = DVec2::new(east - west, north - south) * 0.5;
+                let (xx, yy) = (east - 2.0 * lowest + west, north - 2.0 * lowest + south);
+                let xy = corner - east - north + lowest;
+                let curve = DMat2::from_cols(DVec2::new(xx, xy), DVec2::new(xy, yy));
+                // A fit that does not curve upward every way has no lowest point.
+                (xx > 0.0 && curve.determinant() > 0.0).then(|| -(curve.inverse() * slope))
+            }
+            _ => None,
+        };
+        let inside = fitted.is_some_and(|step| step.abs().max_element() <= 1.0);
+        let tried = [
+            fitted.map(|step| step.clamp(DVec2::splat(-1.0), DVec2::splat(1.0))),
+            Some(DVec2::NEG_X),
+            Some(DVec2::X),
+            Some(DVec2::NEG_Y),
+            Some(DVec2::Y),
+            Some(DVec2::ONE),
+        ];
+        let best = tried
+            .into_iter()
+            .flatten()
+            .filter_map(|step| Some((step, sample(step.x, step.y)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|(_, cost)| *cost < lowest);
+        if let Some((step, cost)) = best {
+            (at, lowest) = (at + reach * step, cost);
+        }
+        // Still running down a slope keeps the distance it looks.
+        if inside || best.is_none() {
+            reach *= 0.5;
+        }
+    }
+    let depart = earliest + TimeDelta::from_seconds(at.x);
+    (depart, depart + TimeDelta::from_seconds(at.y))
 }
 
 /// The cells of a grid of costs that are cheaper than every cell next to them, cheapest

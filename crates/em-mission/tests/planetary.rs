@@ -207,3 +207,27 @@ fn a_pass_beside_mars_has_the_periapsis_and_exit_velocity_planned() {
     let (before, after) = (exits[0], exits[1]);
     assert!(before.1 < before.0 && after.1 > after.0, "{before:?} {after:?}");
 }
+
+/// From a cell of a coarse grid, the refined transfer is cheaper than the cell and than
+/// transfers an hour to either side of it in departure and in flight time.
+#[test]
+fn a_grid_cell_is_refined_to_a_cheaper_transfer_between_cells() {
+    use em_foundations::time::TimeDelta;
+
+    let system = system();
+    let parked = compile(&system, &parked(), &Options::default());
+    let track = &parked.tracks[&SHIP];
+    let mars = system.by_name("Mars").unwrap();
+    let window = planetary::window(&system, track, mars, Instant::J2000).unwrap();
+    let (depart, arrive, cell) = cheapest(&system, track, mars);
+    let spacing = ((window.departures.1 - window.departures.0) * (1.0 / 47.0), (window.flights.1 - window.flights.0) * (1.0 / 15.0));
+    let (depart, arrive) = planetary::refine(&system, track, mars, depart, arrive, spacing);
+    let cost = |depart: Instant, arrive: Instant| planetary::cost(&system, track, mars, depart, arrive).unwrap();
+    let refined = cost(depart, arrive);
+    assert!(refined < cell - 10.0, "{refined} m/s from {cell}");
+    let hour = TimeDelta::from_seconds(3_600.0);
+    for (earlier, longer) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+        let beside = cost(depart + hour * earlier, arrive + hour * (earlier + longer));
+        assert!(refined <= beside + 1e-3, "{refined} m/s, {beside} beside it");
+    }
+}
