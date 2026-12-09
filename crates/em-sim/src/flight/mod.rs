@@ -201,6 +201,48 @@ impl Flight {
         self.propulsion
     }
 
+    /// A flight that carries on from `path` as it stood before `from`, for applying again
+    /// only the requests at `from` and later. What a request before `from` caused stays,
+    /// whenever it happened: a burn runs to its end. The coast open at `from` is searched
+    /// again from its start, so crossings and impacts come out as they did.
+    ///
+    /// `None` when the craft did not exist before `from`.
+    pub fn resume(mut path: Path, from: Instant) -> Option<Self> {
+        let ended = |path: Path| {
+            let last = path.legs.last()?;
+            Some(Self { mass_kg: last.mass_kg, propulsion: last.propulsion, cursor: last.start, joins: 0, path })
+        };
+        if path.end.is_some_and(|end| end < from) {
+            return ended(path);
+        }
+        let mut kept = path.legs.iter().take_while(|leg| leg.start < from).count();
+        let burn_end = match &path.legs.get(kept.checked_sub(1)?)?.motion {
+            Motion::Burn(table) => Some(table.end()),
+            Motion::Coast { .. } => None,
+        };
+        if burn_end.is_some() {
+            // No coast after the burn: it ended the craft at the surface.
+            if path.legs.len() == kept {
+                return ended(path);
+            }
+            kept += 1;
+        }
+        path.legs.truncate(kept);
+        path.end = None;
+        path.keyframes.retain(|keyframe| {
+            keyframe.time < from || (keyframe.kind == KeyframeKind::BurnEnd && Some(keyframe.time) == burn_end)
+        });
+        let crossing = |keyframe: &&Keyframe| {
+            matches!(keyframe.kind, KeyframeKind::SoiEnter(_) | KeyframeKind::SoiExit(_))
+        };
+        let joins = path.keyframes.iter().rev().take_while(crossing).count();
+        let last = path.legs.last_mut()?;
+        last.end = None;
+        // A coast that began at a crossing is searched from just past it, as it first was.
+        let clearance = if joins > 0 { search::JOIN_CLEARANCE } else { TimeDelta::ZERO };
+        Some(Self { mass_kg: last.mass_kg, propulsion: last.propulsion, cursor: last.start + clearance, joins, path })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

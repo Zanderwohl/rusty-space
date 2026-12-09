@@ -11,7 +11,7 @@ use em_sim::{influence, propagate};
 use em_sim::system::System;
 use glam::DVec3;
 
-use crate::compile::{Options, compile_family};
+use crate::compile::{Compiled, Options, compile_after, compile_family};
 use crate::event::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Plane, PlanePlace};
 use crate::id::{CraftId, EventId};
 use crate::log::MissionLog;
@@ -374,25 +374,44 @@ const SAME_M_S: f64 = 1e-4;
 /// A transfer with no flight time keeps its impulse, and so does a goal that has no
 /// solution any more.
 pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: CraftId) -> Vec<Event> {
+    replan_after(system, log, options, craft, None)
+}
+
+/// [`replan`] for the impulses at `from` and later, with `previous` as
+/// [`compile_after`] takes it: tracks from a log that has the same events before `from`.
+/// Impulses before `from` are planned against tracks that have not changed, and are left.
+pub fn replan_after(
+    system: &System,
+    log: &mut MissionLog,
+    options: &Options,
+    craft: CraftId,
+    previous: Option<(&Compiled, Instant)>,
+) -> Vec<Event> {
     let family = log.family(craft);
     let mut rewritten = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut track: Option<Track> = None;
+    // The family's tracks, and the time from which a rewrite has left them out of date.
+    let mut compiled: Option<(Compiled, Option<Instant>)> = None;
     loop {
         let next = log
             .in_order()
             .into_iter()
             .filter(|event| event.craft == craft && !seen.contains(&event.id))
+            .filter(|event| previous.is_none_or(|(_, from)| event.time >= from))
             .find(|event| matches!(&event.kind, EventKind::Impulse { goal: Some(_), .. }))
             .cloned();
         let Some(mut event) = next else { break };
         seen.insert(event.id);
-        if track.is_none() {
-            track = compile_family(system, log, options, &family).tracks.remove(&craft);
-        }
-        let Some(compiled) = &track else { break };
+        let current = match (compiled.take(), previous) {
+            (Some((current, None)), _) => current,
+            (Some((stale, Some(from))), _) => compile_after(system, log, options, &family, &stale, from),
+            (None, Some((previous, from))) => compile_after(system, log, options, &family, previous, from),
+            (None, None) => compile_family(system, log, options, &family),
+        };
+        let (current, _) = compiled.insert((current, None));
+        let Some(compiled_track) = current.tracks.get(&craft) else { break };
         let EventKind::Impulse { delta_v, frame, goal: Some(goal), .. } = &mut event.kind else { continue };
-        let before = track_before(compiled, event.id, event.time);
+        let before = track_before(compiled_track, event.id, event.time);
         let base = Base::for_node(&before, event.time);
         let Some(planned) = impulse(system, &base, goal, approach_for(system, &base, goal)) else { continue };
         let same = (planned.time - event.time).to_seconds().abs() < SAME_SECONDS
@@ -406,10 +425,13 @@ pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: C
         if let Goal::Transfer { flight_seconds: Some(flight), .. } = goal {
             *flight -= (planned.time - event.time).to_seconds();
         }
+        let stale_from = event.time.min(planned.time);
         event.time = planned.time;
         log.overwrite(event.clone());
         rewritten.push(event);
-        track = None;
+        if let Some((_, stale)) = &mut compiled {
+            *stale = Some(stale_from);
+        }
     }
     rewritten
 }

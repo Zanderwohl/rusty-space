@@ -73,10 +73,18 @@ button for each direction. Dragging the readout scrubs, and double-clicking it t
 instant. With Newtonian bodies the clock only runs forward: the reverse button, the scrub and
 the typed instant are off.
 
-**Tracks.** `missions::Missions` holds the log and recompiles whenever the log or the arena's
-generation changes. An edit to the maneuver draft alone recompiles only the draft's family:
-its craft and every craft tied to it by a separation or a docking
-(`MissionLog::family`, `compile_family`). `Missions` keeps a hash of each track, and only a
+**Tracks.** `missions::Missions` holds the log and recompiles whenever the log, the draft, a
+move in progress or the arena's generation changes. It keeps the log its tracks were made
+from. A recompile compares that log with the new one and finds the earliest time at which
+an event differs, and the craft that event can reach: the family of each craft with a
+differing event, which is that craft and every craft tied to it by a separation or a
+docking (`MissionLog::family`), taken in both logs. Only those craft are compiled, and only
+from that time: each track is carried on from where it stood just before it, and the events
+at that time and later are applied again (`em_mission::compile_after`,
+`em_sim::flight::Flight::resume`). A burn that started earlier runs to its end. The coast
+open at that time is searched again from its start for crossings and impacts. A change of
+generation means the bodies may have changed, so every craft is compiled from its start.
+`Missions` keeps a hash of each track, and only a
 craft whose hash changed has its body rewritten and its tubes rebaked. The timeline strip
 still rebuilds every row when any track changes.
 
@@ -199,8 +207,8 @@ be selected. A cluster drawn as one mark is outlined when any event in it is sel
 selection follows an event through the id changes an edit makes.
 
 While selected events are dragged, copies of them at the dragged times compile in place of
-the logged events, under the same ids, and the whole log is compiled on each frame the
-pointer moves. The log changes once, on release: each event that ended somewhere else is
+the logged events, under the same ids, and the tracks are compiled from the earliest moved
+event on each frame the pointer moves. The log changes once, on release: each event that ended somewhere else is
 removed and added again under a new id. An edit open when the drag starts is finished
 first, and is opened again on release when one event is selected. A finished move is one undo
 step however many events it moved, and so is a delete of the selection. After an undo the
@@ -280,8 +288,10 @@ adding one of each per frame.
 - **Later impulses follow.** Whenever the log or the draft changes, each impulse with kept
   settings is worked out again, earliest first, against the track the ones before it leave
   (`em_mission::replan`, called from `Missions::replan` before the compile). So raising an
-  apoapsis moves a later "circularize at apoapsis" to the new apoapsis. While an impulse is
-  being edited only its craft is done, and the later ones change in the tracks and stay as they
+  apoapsis moves a later "circularize at apoapsis" to the new apoapsis. Only the
+  impulses at or after the first changed event are done, on the craft that event can reach
+  (`replan_after`). While an impulse is being edited or events are being moved, the later
+  ones change in the tracks and stay as they
   were in the log, which takes them when the edit is finished: a drag would otherwise replace
   them every frame. A transfer that meets its target exactly keeps its flight time and is solved
   again for the same departure and arrival; a half-ellipse candidate is kept as it was chosen.
@@ -577,7 +587,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 
 | Piece | Notes |
 |---|---|
-| Timeline editing | Copying or nudging a selection from the keyboard, and scrolling past eight rows. A move compiles every craft, not only the families of the moved events. A rectangle reaches only the rows shown. The add menu offers a maneuver and an end only, because the other events have no editor. |
+| Timeline editing | Copying or nudging a selection from the keyboard, and scrolling past eight rows. A rectangle reaches only the rows shown. The add menu offers a maneuver and an end only, because the other events have no editor. |
 | Maneuver editor, the rest | A `Burn` event of a set duration, separation and docking have no editor. No planner accounts for a burn's length. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |

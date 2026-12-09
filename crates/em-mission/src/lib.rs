@@ -40,7 +40,7 @@ pub mod replan;
 mod track;
 
 pub use em_sim::burn::BurnTable;
-pub use compile::{Compiled, Issue, Options, Reason, compile, compile_family};
+pub use compile::{Compiled, Issue, Options, Reason, compile, compile_after, compile_family};
 pub use event::{
     BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Flown, OrbitElements, Pass, PassSide, Plane, PlanePlace, Propulsion,
 };

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use em_foundations::kepler::state;
+use em_foundations::time::Instant;
 use em_sim::flight::{Burn, Flight, Refusal};
 use em_sim::system::System;
 use glam::DVec3;
@@ -80,9 +81,50 @@ pub fn compile_family(
     replay(system, options, events)
 }
 
+/// [`compile_family`] that applies only the events at `from` and later, onto the tracks of
+/// `previous` as they stood before `from`. `previous` must come from a log that has the
+/// same events before `from` for these craft, and the same `system`. `family` may be
+/// several whole families.
+///
+/// A crossing or an impact on the coast open at `from` is searched for again, so it can
+/// differ from a whole compile's by the search's tolerance.
+pub fn compile_after(
+    system: &System,
+    log: &MissionLog,
+    options: &Options,
+    family: &BTreeSet<CraftId>,
+    previous: &Compiled,
+    from: Instant,
+) -> Compiled {
+    let builders = family
+        .iter()
+        .filter_map(|craft| {
+            let track = previous.tracks.get(craft)?;
+            let flight = Flight::resume(track.path.clone(), from)?;
+            Some((*craft, Craft { name: track.name.clone(), flight }))
+        })
+        .collect();
+    let before = |id: EventId| log.get(id).is_some_and(|event| event.time < from && family.contains(&event.craft));
+    let issues = previous.issues.iter().filter(|issue| before(issue.event)).cloned().collect();
+    let events = log
+        .in_order()
+        .into_iter()
+        .filter(|event| event.time >= from && family.contains(&event.craft))
+        .collect();
+    replay_onto(system, options, events, builders, issues)
+}
+
 fn replay(system: &System, options: &Options, events: Vec<&Event>) -> Compiled {
-    let mut builders: BTreeMap<CraftId, Craft> = BTreeMap::new();
-    let mut issues = Vec::new();
+    replay_onto(system, options, events, BTreeMap::new(), Vec::new())
+}
+
+fn replay_onto(
+    system: &System,
+    options: &Options,
+    events: Vec<&Event>,
+    mut builders: BTreeMap<CraftId, Craft>,
+    mut issues: Vec<Issue>,
+) -> Compiled {
 
     for instant in events.chunk_by(|a, b| a.time == b.time) {
         let creates = |event: &&Event| {

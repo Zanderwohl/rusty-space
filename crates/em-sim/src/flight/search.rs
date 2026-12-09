@@ -12,7 +12,7 @@ use crate::system::System;
 use crate::{collision, influence, patch, propagate};
 
 /// A second of flight past a join, so the next search does not find the same crossing.
-const JOIN_CLEARANCE: TimeDelta = TimeDelta::from_seconds(1.0);
+pub(super) const JOIN_CLEARANCE: TimeDelta = TimeDelta::from_seconds(1.0);
 
 /// Closer to a parabola than this, in eccentricity, and the conic is not used as it stands.
 const PARABOLIC_BAND: f64 = 1e-6;

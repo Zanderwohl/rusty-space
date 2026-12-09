@@ -1549,3 +1549,76 @@ fn the_track_before_an_impulse_keeps_a_burn_that_ends_at_its_time() {
     assert_eq!(before.legs.len(), 3);
     assert!(matches!(before.legs[2].motion, Motion::Coast { .. }) && before.legs[2].end.is_none());
 }
+
+/// Tracks carried on from any instant, with the later events applied again, are the tracks
+/// a whole compile gives: through a burn, a separation, a docking, a refused event and a
+/// sphere crossing.
+#[test]
+fn a_compile_carried_on_from_any_instant_matches_a_whole_one() {
+    use em_mission::{compile_after, Compiled};
+
+    let system = system();
+    let options = Options::default();
+    let other = CraftId::from_u128(20);
+    let events = |escape: f64| {
+        log_of([
+            deploy(1, SHIP, seconds(0.0), 2_000.0, LEO_RADIUS),
+            event(2, SHIP, seconds(100.0), EventKind::Burn {
+                direction: DVec3::X,
+                frame: BurnFrame::Orbital,
+                thrust_n: 1_000.0,
+                exhaust_velocity_m_s: 3_000.0,
+                duration: TimeDelta::from_seconds(600.0),
+            }),
+            // Inside the burn, so it does not apply.
+            prograde(3, SHIP, seconds(400.0), 5.0),
+            separate(4, seconds(1_000.0), 1.0),
+            event(5, PROBE, seconds(1_060.0), EventKind::Dock { target: SHIP }),
+            prograde(6, SHIP, seconds(5_000.0), escape),
+            deploy(7, other, seconds(200.0), 500.0, 7.2e6),
+            prograde(8, other, seconds(900.0), 30.0),
+        ])
+    };
+    let same = |got: &Compiled, wanted: &Compiled, what: &str| {
+        assert_eq!(got.issues, wanted.issues, "{what}");
+        assert_eq!(got.tracks.keys().collect::<Vec<_>>(), wanted.tracks.keys().collect::<Vec<_>>(), "{what}");
+        for (craft, wanted) in &wanted.tracks {
+            let got = &got.tracks[craft];
+            assert_eq!(got.end, wanted.end, "{what}");
+            assert_eq!(got.legs.len(), wanted.legs.len(), "{what}");
+            for (a, b) in got.legs.iter().zip(&wanted.legs) {
+                assert!((a.start - b.start).to_seconds().abs() < 1e-3, "{what}: {:?} and {:?}", a.start, b.start);
+                assert_eq!((a.end.is_some(), a.primary, a.mass_kg, a.propulsion), (b.end.is_some(), b.primary, b.mass_kg, b.propulsion), "{what}");
+                let at = b.start + TimeDelta::from_seconds(10.0);
+                let (p, q) = (a.local_state_at(at).unwrap().0, b.local_state_at(at).unwrap().0);
+                assert!((p - q).length() < 1.0, "{what}: {} m apart", (p - q).length());
+            }
+            let marks = |track: &em_mission::Track| track.keyframes.iter().map(|k| (k.kind, k.event)).collect::<Vec<_>>();
+            assert_eq!(marks(got), marks(wanted), "{what}");
+        }
+    };
+
+    let log = events(3_500.0);
+    let whole = compile(&system, &log, &options);
+    assert_eq!(whole.issues.len(), 1);
+    let exit = whole.tracks[&SHIP].keyframes.iter().find(|k| matches!(k.kind, KeyframeKind::SoiExit(_))).expect("it leaves Earth");
+    let family: std::collections::BTreeSet<CraftId> = [SHIP, PROBE, other].into();
+    let after_exit = (exit.time - seconds(0.0)).to_seconds() + 1_000.0;
+    for from in [-10.0, 0.0, 50.0, 100.0, 400.0, 700.0, 1_000.0, 1_030.0, 1_060.0, 3_000.0, 5_000.0, 6_000.0, after_exit] {
+        let carried = compile_after(&system, &log, &options, &family, &whole, seconds(from));
+        same(&carried, &whole, &format!("from {from} s"));
+    }
+
+    // A later event changes: the tracks before it carry on into the new log's.
+    let changed = events(1_000.0);
+    let carried = compile_after(&system, &changed, &options, &log.family(SHIP), &whole, seconds(5_000.0));
+    let wanted = compile(&system, &changed, &options);
+    assert!(!wanted.tracks[&SHIP].keyframes.iter().any(|k| matches!(k.kind, KeyframeKind::SoiExit(_))));
+    for craft in [SHIP, PROBE] {
+        let part = |compiled: &Compiled| Compiled {
+            tracks: [(craft, compiled.tracks[&craft].clone())].into(),
+            issues: compiled.issues.clone(),
+        };
+        same(&part(&carried), &part(&wanted), "after a change");
+    }
+}

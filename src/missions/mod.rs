@@ -25,6 +25,8 @@ pub struct Missions {
     log: MissionLog,
     log_revision: u64,
     compiled: Compiled,
+    /// The log `compiled` was made from, the draft and a move in progress included.
+    compiled_log: MissionLog,
     /// Log revision and arena generation the tracks were compiled from.
     compiled_from: Option<(u64, u32)>,
     /// Bumped by an edit to the draft alone, which recompiles only the draft's family.
@@ -66,6 +68,7 @@ impl Default for Missions {
             log: MissionLog::new(),
             log_revision: 0,
             compiled: Compiled { tracks: BTreeMap::new(), issues: Vec::new() },
+            compiled_log: MissionLog::new(),
             compiled_from: None,
             draft_revision: 0,
             compiled_draft: 0,
@@ -371,21 +374,27 @@ impl Missions {
         std::borrow::Cow::Owned(log)
     }
 
-    /// Work out again every impulse that has a goal, so that one after a change follows
-    /// it. With a draft open only its craft is done, and the results stay out of the log
-    /// until the draft is finished: a drag would otherwise replace them every frame.
-    fn replan(&mut self, system: &em_sim::system::System, whole: bool) {
+    /// Work out again the impulses with goals that a change to the log comes before, on
+    /// the craft the change can reach. `fresh` does every impulse of every craft. With a
+    /// draft open or a move in progress the results stay out of the log until it is
+    /// finished: a drag would otherwise replace them every frame.
+    fn replan(&mut self, system: &em_sim::system::System, fresh: bool) {
         self.replanned.clear();
         let mut working = self.working_log().into_owned();
-        let crafts: Vec<CraftId> = match (&self.draft, whole) {
-            (Some(draft), false) => vec![draft.event.craft],
-            _ => working.created().into_iter().collect(),
-        };
         let options = Options::default();
-        let rewritten: Vec<Event> = crafts
-            .into_iter()
-            .flat_map(|craft| em_mission::replan::replan(system, &mut working, &options, craft))
-            .collect();
+        let mut rewritten: Vec<Event> = Vec::new();
+        if fresh {
+            for craft in working.created() {
+                rewritten.extend(em_mission::replan::replan(system, &mut working, &options, craft));
+            }
+        } else if let Some((_, affected)) = changed_since(&self.compiled_log, &working) {
+            for craft in affected {
+                // Measured again, because a rewrite can land earlier than the change did.
+                let Some((from, _)) = changed_since(&self.compiled_log, &working) else { break };
+                let previous = Some((&self.compiled, from));
+                rewritten.extend(em_mission::replan::replan_after(system, &mut working, &options, craft, previous));
+            }
+        }
         if rewritten.is_empty() {
             return;
         }
@@ -527,42 +536,63 @@ pub fn recompile_missions(mut system: ResMut<SimSystem>, mut missions: ResMut<Mi
     recompile(&mut system.0, &mut missions);
 }
 
+/// The earliest time at which `new` differs from `old`, and the craft whose tracks that
+/// can change: the families, in either log, of every craft with an event that differs.
+/// `None` when the logs hold the same events.
+fn changed_since(old: &MissionLog, new: &MissionLog) -> Option<(Instant, BTreeSet<CraftId>)> {
+    let differing = |from: &MissionLog, to: &MissionLog| {
+        from.events().filter(|event| to.get(event.id) != Some(*event)).map(|event| (event.time, event.craft)).collect()
+    };
+    let mut events: Vec<(Instant, CraftId)> = differing(old, new);
+    events.extend::<Vec<_>>(differing(new, old));
+    let from = events.iter().map(|(time, _)| *time).min()?;
+    let mut affected = BTreeSet::new();
+    for (_, craft) in &events {
+        affected.extend(old.family(*craft));
+    }
+    for craft in affected.clone() {
+        affected.extend(new.family(craft));
+    }
+    Some((from, affected))
+}
+
 pub fn recompile(system: &mut em_sim::system::System, missions: &mut Missions) {
     let whole = !missions.compiled_whole(system);
     if !whole && missions.compiled_draft == missions.draft_revision {
         return;
     }
-    missions.replan(system, whole);
+    // Tracks from other bodies, or none yet, are nothing to carry on from.
+    let fresh = missions.compiled_from.is_none_or(|(_, generation)| generation != system.generation());
+    missions.replan(system, fresh);
     let from = (missions.log_revision, system.generation());
     missions.compiled_from = Some(from);
     missions.compiled_draft = missions.draft_revision;
 
-    // An edit to the draft can only change its own craft and those tied to it, and a drag
-    // makes one every frame.
-    let family = match (&missions.draft, whole) {
-        (Some(draft), false) => Some(missions.log.family(draft.event.craft)),
-        _ => None,
-    };
     let working = missions.working_log().into_owned();
     let options = Options::default();
-    let recompiled: Vec<CraftId> = match &family {
-        Some(family) => {
-            let part = em_mission::compile_family(&*system, &working, &options, family);
-            let compiled = &mut missions.compiled;
-            compiled.tracks.retain(|craft, _| !family.contains(craft));
-            compiled.issues.retain(|issue| {
-                working.get(issue.event).is_some_and(|event| !family.contains(&event.craft))
-            });
-            compiled.tracks.extend(part.tracks);
-            compiled.issues.extend(part.issues);
-            family.iter().copied().collect()
-        }
-        None => {
+    let recompiled: Vec<CraftId> = match (fresh, changed_since(&missions.compiled_log, &working)) {
+        (true, _) => {
             missions.compiled = compile(&*system, &working, &options);
             missions.track_prints.retain(|craft, _| missions.compiled.tracks.contains_key(craft));
             missions.compiled.tracks.keys().copied().collect()
         }
+        // Only the craft a changed event can reach, and only from the first such event on.
+        (false, Some((from, affected))) => {
+            let part = em_mission::compile_after(&*system, &working, &options, &affected, &missions.compiled, from);
+            let before = &missions.compiled_log;
+            let compiled = &mut missions.compiled;
+            compiled.tracks.retain(|craft, _| !affected.contains(craft));
+            compiled.issues.retain(|issue| {
+                let event = working.get(issue.event).or(before.get(issue.event));
+                event.is_some_and(|event| !affected.contains(&event.craft))
+            });
+            compiled.tracks.extend(part.tracks);
+            compiled.issues.extend(part.issues);
+            affected.into_iter().collect()
+        }
+        (false, None) => Vec::new(),
     };
+    missions.compiled_log = working;
 
     let mut changed = std::collections::BTreeSet::new();
     for craft in recompiled {
