@@ -230,8 +230,9 @@ adding one of each per frame.
   `windows/maneuver/planner.rs`.
 - **Operations.** A dropdown sets how the impulse is chosen. "Custom", the first and the
   default, sets it by hand. The others work it out with `em_sim::flight::maneuver`: circularize,
-  set the apoapsis or periapsis altitude, change the plane, escape the primary, transfer to
-  another body about the same primary, match velocity with one, or match its plane. Under every
+  set the apoapsis or periapsis altitude, change the plane, escape the primary, return from a
+  moon, transfer to another body about the same primary or about the primary's parent, capture
+  at an arrival, match velocity with a body, or match its plane. Each has a paragraph below. Under every
   operation the window shows the impulse's prograde, normal and radial components, its total,
   its time and how long until then, and what the operation changes: both apsides after an apsis
   change (`shape_after`), the inclination to the primary's equator after a plane change, with
@@ -245,8 +246,10 @@ adding one of each per frame.
   Replay ignores the record. Changing a setting of a selected impulse works the impulse out
   again against the track as it would be without it, and "at periapsis", "at apoapsis" and the
   node places mean the passage nearest the impulse, wherever the clock is. Moving the node or
-  its handles in the view makes the impulse Custom and drops the record. A selected transfer
-  shows its target and keeps its impulse: candidates are searched for the Draft only.
+  its handles in the view makes the impulse Custom and drops the record. Candidates are
+  searched for the Draft only. A selected transfer shows its target and keeps its departure
+  and arrival; one that kept its flight time is solved again when its "Arrive" side or
+  altitude changes.
 - **Later impulses follow.** Whenever the log or the draft changes, each impulse with kept
   settings is worked out again, earliest first, against the track the ones before it leave
   (`em_mission::replan`, called from `Missions::replan` before the compile). So raising an
@@ -503,7 +506,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Piece | Notes |
 |---|---|
 | Timeline editing | Dragging a keyframe to retime its event, and scrolling past eight rows. The add menu offers a maneuver and an end only, because the other events have no editor. |
-| Maneuver editor, the rest | Finite burns, separation and docking have no editor. A planned transfer adds the departure impulse only; matching velocity is a second node. Nodes cannot be picked in the 3D view. |
+| Maneuver editor, the rest | Finite burns, separation and docking have no editor. A planned transfer adds the departure impulse only; Capture or Match velocity is a second node. A planetary transfer has no inclination or periapsis-direction target at arrival, and Return keeps the parking orbit's plane. Nodes cannot be picked in the 3D view. |
 | Exchange | Send and merge logs between players. |
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
