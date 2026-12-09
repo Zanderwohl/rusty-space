@@ -16,7 +16,7 @@ pub use crate::gui::planetarium::focused_body::FocusedBodyState;
 pub use crate::gui::planetarium::focused_body::{HoverState, HoveredTrajectoryMarkerKind, TrajectoryHitData};
 pub use crate::gui::planetarium::windows::mission_clock::{MissionClockMode, MissionClockSettings, format_sim_time_for_mode};
 use crate::presentation::{self, TrajectoryMaterialPlugin, BodyWireframeMaterialPlugin, OccluderMaterialPlugin, BodyPointMaterialPlugin, StarfieldMaterialPlugin, LocalStarfieldMaterialPlugin, SoiPointsMaterialPlugin, SoiRingMaterialPlugin, SoiMeshes, EncounterMarkerMaterialPlugin, EncounterMarkerMesh, EncounterMarker, FlightPlans, ChainLeg, TrackLeg, TrackMeshes, TrajectoryMesh, BodyPointMesh, SoiPointsMesh, SoiRingMesh, FocusedTrajectoryMarker, StarLightingFrameCache};
-use crate::missions::{self, MissionView, Missions, TrackHover};
+use crate::missions::{self, Missions, TrackHover};
 use crate::gui::menu::escape::{EscapeMenuPlugin, EscMenuContext, EscMenuState, UnsavedChanges};
 
 mod windows;
@@ -53,7 +53,6 @@ impl Plugin for PlanetariumUI {
             .init_resource::<EncounterMarkerMesh>()
             .init_resource::<FlightPlans>()
             .init_resource::<Missions>()
-            .init_resource::<MissionView>()
             .init_resource::<undo::Undo>()
             .init_resource::<presentation::ClosestApproach>()
             .init_resource::<TrackHover>()

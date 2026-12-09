@@ -14,7 +14,6 @@ pub fn control_window(
     ui_state: Res<UiState>,
     view_settings: ResMut<ViewSettings>,
     perf_metrics: Res<SimMetrics>,
-    mut mission_view: ResMut<crate::missions::MissionView>,
 ) {
     if !settings.windows.controls {
         return;
@@ -32,7 +31,7 @@ pub fn control_window(
     egui::Window::new("Controls")
         .vscroll(true)
         .show(ctx, |ui| {
-            planetarium_controls(ui, &ui_state, view_settings, &perf_metrics, &mut mission_view);
+            planetarium_controls(ui, &ui_state, view_settings, &perf_metrics);
     });
 }
 
@@ -41,7 +40,6 @@ pub fn planetarium_controls(
     ui_state: &UiState,
     mut view_settings: ResMut<ViewSettings>,
     perf_metrics: &SimMetrics,
-    mission_view: &mut crate::missions::MissionView,
 ) {
     ui.horizontal(|ui| {
         ui.label("File:");
@@ -102,8 +100,6 @@ pub fn planetarium_controls(
         ui.checkbox(&mut view_settings.show_spheres_of_influence, "");
         ui.checkbox(&mut view_settings.show_child_spheres_of_influence, "Children");
     });
-
-    ui.checkbox(&mut mission_view.show_would_be, "Would-be craft paths");
 
     for (tag_name, tag_state) in &mut view_settings.tags {
         ui.horizontal(|ui| {

@@ -240,4 +240,6 @@ fn frames_tab(settings: &mut Settings, ui: &mut Ui) {
         });
         ui.end_row();
     });
+    ui.checkbox(&mut settings.paths.show_past, "Show past trajectory");
+    ui.checkbox(&mut settings.paths.show_complete_orbit, "Show complete orbit");
 }

@@ -24,8 +24,8 @@ use em_sim::{influence, propagate};
 use crate::body::universe::save::ViewSettings;
 use crate::camera::{Freecam, PlanetariumCamera};
 use crate::gui::planetarium::FocusedBodyState;
-use crate::gui::settings::{PositionReference, Settings};
-use crate::missions::{MissionView, Missions, TrackHover};
+use crate::gui::settings::{PathSettings, PositionReference, Settings};
+use crate::missions::{Missions, TrackHover};
 use crate::sim::SimTime;
 use crate::sim::world::SimSystem;
 
@@ -95,6 +95,13 @@ impl TrackLeg {
     fn in_flight(&self, now: Instant) -> bool {
         let (start, end) = self.span;
         start <= now && end.is_none_or(|end| now < end)
+    }
+
+    /// Whether `paths` leaves this leg drawn at `now`. The rest of an orbit goes with the
+    /// leg it completes, so it is hidden with a finished leg too.
+    fn kept(&self, paths: PathSettings, now: Instant) -> bool {
+        let past = self.span.1.is_some_and(|end| end <= now);
+        (paths.show_past || !past) && (paths.show_complete_orbit || !self.would_be)
     }
 }
 
@@ -344,7 +351,7 @@ pub fn rebuild_track_legs(
 pub fn place_track_legs(
     system: Res<SimSystem>,
     sim_time: Res<SimTime>,
-    view: Res<MissionView>,
+    settings: Res<Settings>,
     view_settings: Res<ViewSettings>,
     missions: Res<Missions>,
     hover: Res<TrackHover>,
@@ -375,8 +382,7 @@ pub fn place_track_legs(
         if material.0 != *wanted {
             material.0 = wanted.clone();
         }
-        let shown = craft_shown(&view_settings, &focused, &leg.body)
-            && (!leg.would_be || view.show_would_be);
+        let shown = craft_shown(&view_settings, &focused, &leg.body) && leg.kept(settings.paths, now);
         let origin = shown
             .then(|| leg.origin.now(&system.0))
             .flatten();
@@ -663,8 +669,9 @@ fn flown_span(system: &System, leg: &Leg, frame: Frame, turn: i64) -> (Instant, 
     }
 }
 
-/// Where the craft would have gone past the end of leg `index`. `None` unless something
-/// changed its course: a sphere exit, an impact or the craft's end does not.
+/// Where the craft would have gone past the end of leg `index`, had it stayed on that
+/// orbit. `None` after an impact, a dock or the craft's end, and after leaving the
+/// primary's sphere on an orbit with no period, which has nothing more inside it.
 fn would_be_span(
     system: &System,
     track: &Track,
@@ -676,11 +683,11 @@ fn would_be_span(
     if !matches!(leg.motion, Motion::Coast { .. }) {
         return None;
     }
-    let broken = track.keyframes.iter().filter(|k| k.time == end).all(|k| {
-        !matches!(
-            k.kind,
-            KeyframeKind::SoiExit(_) | KeyframeKind::Impact(_) | KeyframeKind::End | KeyframeKind::Dock
-        )
+    let closed = leg.period().is_some();
+    let broken = track.keyframes.iter().filter(|k| k.time == end).all(|k| match k.kind {
+        KeyframeKind::Impact(_) | KeyframeKind::End | KeyframeKind::Dock => false,
+        KeyframeKind::SoiExit(_) => closed,
+        _ => true,
     });
     if !broken {
         return None;
@@ -1074,6 +1081,54 @@ mod tests {
         // Ended by reaching Luna's sphere: shown. Ended on Luna's surface: not.
         assert!(would_be_span(&system, &track, 1, Frame::Primary).is_some());
         assert!(would_be_span(&system, &track, 2, Frame::Primary).is_none());
+    }
+
+    /// An ellipse that reaches past Earth's sphere is cut where it leaves. The rest of it is
+    /// shown. A hyperbola that leaves has nothing more to show.
+    #[test]
+    fn an_orbit_cut_by_leaving_the_sphere_shows_the_rest_of_itself() {
+        let leaving = |apoapsis: Option<f64>| {
+            let (system, mut log, craft) = parked_flight();
+            let mu = system.gravitational_constant() * system.mass(system.by_name("Earth").unwrap());
+            let radius: f64 = 6.771e6;
+            let speed = match apoapsis {
+                Some(apoapsis) => (2.0 * mu * apoapsis / (radius * (radius + apoapsis))).sqrt(),
+                None => 1.2 * (2.0 * mu / radius).sqrt(),
+            };
+            log.insert(event(craft, seconds(100.0), EventKind::Impulse {
+                delta_v: DVec3::X * (speed - (mu / radius).sqrt()),
+                frame: em_mission::BurnFrame::Orbital,
+                exhaust_velocity_m_s: None,
+                goal: None,
+                name: None,
+            }));
+            let track = compile(&system, &log, &Options::default()).tracks.remove(&craft).unwrap();
+            assert!(track.legs.len() >= 3 && track.legs[2].primary != track.legs[1].primary, "the craft leaves Earth");
+            (system, track)
+        };
+        let (system, track) = leaving(Some(3.0e9));
+        let out = &track.legs[1];
+        let (from, to) = would_be_span(&system, &track, 1, Frame::Primary).expect("the ellipse goes on");
+        assert_eq!((from, to), (out.end.unwrap(), out.start + out.period().unwrap()));
+
+        let (system, track) = leaving(None);
+        assert!(would_be_span(&system, &track, 1, Frame::Primary).is_none());
+    }
+
+    #[test]
+    fn finished_legs_and_orbit_completions_are_drawn_by_setting() {
+        let (_, track) = lunar_flight();
+        let parked = drawn(&track.legs[0]);
+        let completion = TrackLeg { would_be: true, ..drawn(&track.legs[1]) };
+        let (during, after) = (track.legs[0].start, track.legs[0].end.unwrap());
+        let all = PathSettings::default();
+        assert!(parked.kept(all, after) && completion.kept(all, after));
+        let no_past = PathSettings { show_past: false, ..all };
+        assert!(parked.kept(no_past, during) && !parked.kept(no_past, after));
+        // The second leg is in flight right after the first ends.
+        assert!(completion.kept(no_past, after));
+        let no_completion = PathSettings { show_complete_orbit: false, ..all };
+        assert!(parked.kept(no_completion, after) && !completion.kept(no_completion, after));
     }
 
     #[test]

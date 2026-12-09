@@ -402,11 +402,6 @@ impl Missions {
     }
 }
 
-#[derive(Resource)]
-pub struct MissionView {
-    pub show_would_be: bool,
-}
-
 /// A keyframe the pointer is on in the timeline, for the 3D view to pick out.
 #[derive(Clone, Copy, PartialEq)]
 pub struct HoveredKeyframe {
@@ -448,11 +443,6 @@ impl TrackMenu {
 #[derive(Resource, Default)]
 pub struct TrackHover(pub Option<HoveredKeyframe>);
 
-impl Default for MissionView {
-    fn default() -> Self {
-        Self { show_would_be: true }
-    }
-}
 
 pub fn load_demo_missions(
     system: Res<SimSystem>,

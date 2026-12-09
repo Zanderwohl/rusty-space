@@ -85,7 +85,10 @@ the dev profile optimizes `em-foundations`, `em-sim` and `em-mission`.
 `presentation/mission_tracks.rs` bakes one tube per leg, and a second tube for where the
 craft would have gone when an impulse, a burn or a sphere entry cut the leg short. The leg
 the craft is on at the clock's instant is solid. Every other leg, flown or to come, is
-dashed. Would-be paths are dim and dotted, and have a toggle in the Controls window.
+dashed. Would-be paths are dim and dotted. Settings, Frames has two checkboxes for a
+craft's track (`Settings::paths`): "Show past trajectory" draws the legs the craft has
+finished, and "Show complete orbit" draws the would-be paths. A finished leg is hidden
+whole; the part of the leg in flight that is behind the craft stays.
 
 Each tube carries distance along its path in vertex color, and `trajectory.wgsl` cuts the
 pattern from it. The distance is split into whole steps of a power of two and a remainder,

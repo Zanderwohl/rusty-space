@@ -18,6 +18,23 @@ pub struct Settings {
     pub simulation: SimulationSettings,
     #[serde(default)]
     pub frames: FrameSettings,
+    #[serde(default)]
+    pub paths: PathSettings,
+}
+
+/// Which parts of a craft's track are drawn.
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
+pub struct PathSettings {
+    /// Legs the craft has finished.
+    pub show_past: bool,
+    /// The rest of an orbit past where a burn or a change of primary took the craft off it.
+    pub show_complete_orbit: bool,
+}
+
+impl Default for PathSettings {
+    fn default() -> Self {
+        Self { show_past: true, show_complete_orbit: true }
+    }
 }
 
 /// What a path is drawn relative to: a craft's track or a body's orbit line.
