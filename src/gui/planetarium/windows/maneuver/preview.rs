@@ -9,7 +9,7 @@ use crate::missions::{DraftPreview, DraftTrack, Missions, track_print};
 use crate::sim::world::SimSystem;
 
 /// What the preview was compiled from: the Draft, and the tracks' revision.
-type CompiledFrom = (Option<(CraftId, Planned, Option<Goal>, bool)>, u64);
+type CompiledFrom = (Option<(CraftId, Planned, Option<Goal>, em_mission::Flown)>, u64);
 
 /// Compile the log with the Draft's impulse added, and every later impulse of the craft
 /// worked out again from its goal. A Draft with no change of velocity changes no track and
@@ -25,7 +25,7 @@ pub fn compile_draft_preview(
     if last.as_ref() == Some(&from) {
         return;
     }
-    let compiled = panel.draft_node.as_ref().and_then(|(craft, planned, goal, finite)| {
+    let compiled = panel.draft_node.as_ref().and_then(|(craft, planned, goal, flown)| {
         let track = missions.tracks().get(craft)?;
         if planned.delta_v == bevy::math::DVec3::ZERO || !planned.delta_v.is_finite() || !can_add_node(track, planned.time) {
             return None;
@@ -40,7 +40,7 @@ pub fn compile_draft_preview(
                 delta_v: planned.delta_v,
                 frame: planned.frame,
                 exhaust_velocity_m_s: None,
-                finite: *finite,
+                flown: *flown,
                 goal: goal.clone(),
                 name: None,
             },
@@ -93,7 +93,7 @@ mod tests {
         world.insert_resource(missions);
         world.insert_resource(SimSystem(system));
         world.insert_resource(DraftPreview::default());
-        world.insert_resource(ManeuverPanel { draft_node: Some((craft, escape, None, false)), ..Default::default() });
+        world.insert_resource(ManeuverPanel { draft_node: Some((craft, escape, None, em_mission::Flown::Instant)), ..Default::default() });
         world.run_system_once(compile_draft_preview).unwrap();
 
         let preview = world.resource::<DraftPreview>().0.as_ref().expect("a preview");
@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(world.resource::<Missions>().tracks()[&craft].legs.len(), 1);
 
         let still = Planned { delta_v: DVec3::ZERO, ..escape };
-        world.resource_mut::<ManeuverPanel>().draft_node = Some((craft, still, None, false));
+        world.resource_mut::<ManeuverPanel>().draft_node = Some((craft, still, None, em_mission::Flown::Instant));
         world.run_system_once(compile_draft_preview).unwrap();
         assert!(world.resource::<DraftPreview>().0.is_none());
     }

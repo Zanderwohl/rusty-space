@@ -41,7 +41,7 @@ impl Transfer {
             delta_v: self.departure_delta_v,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: crate::Flown::Instant,
             goal: None,
         name: None,
         }
@@ -52,7 +52,7 @@ impl Transfer {
             delta_v: -self.arrival_velocity,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: crate::Flown::Instant,
             goal: None,
         name: None,
         }
@@ -296,7 +296,7 @@ pub struct Candidate {
 
 impl Candidate {
     pub fn departure_impulse(&self) -> EventKind {
-        EventKind::Impulse { delta_v: self.delta_v, frame: BurnFrame::Inertial, exhaust_velocity_m_s: None, finite: false, goal: None, name: None }
+        EventKind::Impulse { delta_v: self.delta_v, frame: BurnFrame::Inertial, exhaust_velocity_m_s: None, flown: crate::Flown::Instant, goal: None, name: None }
     }
 }
 

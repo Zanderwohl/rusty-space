@@ -20,7 +20,7 @@ use glam::DVec3;
 
 pub use em_sim::flight::Options;
 
-use crate::event::{Event, EventKind, OrbitElements};
+use crate::event::{Event, EventKind, Flown, OrbitElements};
 use crate::id::{CraftId, EventId};
 use crate::log::MissionLog;
 use crate::track::Track;
@@ -180,11 +180,14 @@ fn apply(
     match &event.kind {
         EventKind::Deploy { .. } => unreachable!("handled above"),
 
-        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, finite, .. } => {
-            if *finite {
-                flight.finite_impulse(system, options, time, *delta_v, *frame, id)?;
-            } else {
-                flight.impulse(system, options, time, *delta_v, *frame, *exhaust_velocity_m_s, id)?;
+        EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s, flown, .. } => {
+            let exhaust = *exhaust_velocity_m_s;
+            match flown {
+                Flown::Instant => flight.impulse(system, options, time, *delta_v, *frame, exhaust, id)?,
+                Flown::Centered | Flown::FromTime => {
+                    let centered = *flown == Flown::Centered;
+                    flight.finite_impulse(system, options, time, *delta_v, *frame, exhaust, centered, id)?;
+                }
             }
         }
 

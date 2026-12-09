@@ -606,7 +606,7 @@ mod tests {
                 delta_v: beside.delta_v,
                 frame: em_mission::BurnFrame::Inertial,
                 exhaust_velocity_m_s: None,
-                finite: false,
+                flown: em_mission::Flown::Instant,
                 goal: goal.clone(),
                 name: None,
             },

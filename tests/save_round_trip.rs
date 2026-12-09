@@ -293,12 +293,12 @@ fn the_mission_log_round_trips() {
             primary: "Earth".into(),
             orbit: OrbitElements { eccentricity: 0.1 + 0.2, ..OrbitElements::circular(6.771e6, 51.6) },
         },
-        EventKind::Impulse { delta_v: awkward, frame: BurnFrame::Orbital, exhaust_velocity_m_s: None, finite: true, goal: None, name: None },
+        EventKind::Impulse { delta_v: awkward, frame: BurnFrame::Orbital, exhaust_velocity_m_s: None, flown: em_mission::Flown::Centered, goal: None, name: None },
         EventKind::Impulse {
             delta_v: awkward,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: Some(3_140.7),
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(em_mission::Goal::Plane {
                 at: em_mission::PlanePlace::DescendingNode,
                 angle_deg: -7.5,
@@ -371,7 +371,7 @@ fn a_log_with_a_non_finite_number_is_refused_and_the_old_file_kept() {
             delta_v: bevy::math::DVec3::new(f64::INFINITY, 0.0, 0.0),
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: None,
         name: None,
         },

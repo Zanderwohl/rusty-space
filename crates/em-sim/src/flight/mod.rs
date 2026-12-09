@@ -87,6 +87,10 @@ pub struct Propulsion {
 }
 
 impl Propulsion {
+    pub fn is_finite(&self) -> bool {
+        self.dry_mass_kg.is_finite() && self.exhaust_velocity_m_s.is_finite() && self.thrust_n.is_finite()
+    }
+
     /// How long a burn at full thrust takes to change the velocity of a craft of `mass_kg` by
     /// `delta_v_m_s`, by the rocket equation.
     pub fn burn_seconds(&self, mass_kg: f64, delta_v_m_s: f64) -> f64 {
@@ -102,8 +106,8 @@ impl Propulsion {
 /// An impulse that would burn for less than this is applied in an instant: a burn of no
 /// length has no table.
 const SHORTEST_BURN_SECONDS: f64 = 1e-3;
-/// A finite impulse that burns for more than this share of a revolution starts at its time.
-const SPIRAL_REVOLUTIONS: f64 = 0.5;
+/// A burn sized to empty the tanks lands on the dry mass to rounding.
+pub(crate) const DRY_MASS_SLACK: f64 = 1e-12;
 
 pub struct Flight {
     path: Path,
@@ -186,6 +190,10 @@ impl Flight {
             return Err(Refusal::BurnNotPossible);
         }
         self.propulsion = Some(propulsion);
+        // A deployed craft is already on its first coast.
+        if let Some(leg) = self.path.legs.last_mut() {
+            leg.propulsion = self.propulsion;
+        }
         Ok(())
     }
 
@@ -216,9 +224,8 @@ impl Flight {
     /// rocket equation gives. Its direction is `delta_v`'s in `frame` throughout: an
     /// orbital direction turns with the orbit.
     ///
-    /// A burn of up to half a revolution stands in for an impulse, and is centered on
-    /// `time` where the coast it is on started early enough. A longer one is a spiral, with
-    /// no instant it is about, and starts at `time`.
+    /// `centered` puts half the burn before `time`, where the coast it is on started early
+    /// enough, which loses least to the burn's length. Otherwise it starts at `time`.
     ///
     /// A craft with no engine, and a burn too short to tabulate, get the impulse.
     pub fn finite_impulse(
@@ -228,21 +235,21 @@ impl Flight {
         time: Instant,
         delta_v: DVec3,
         frame: BurnFrame,
+        exhaust_velocity_m_s: Option<f64>,
+        centered: bool,
         event: Option<u128>,
     ) -> Result<(), Refusal> {
         let seconds = self.propulsion.map(|propulsion| propulsion.burn_seconds(self.mass_kg, delta_v.length()));
         let (Some(propulsion), Some(seconds)) = (self.propulsion, seconds.filter(|s| *s >= SHORTEST_BURN_SECONDS))
         else {
-            return self.impulse(system, options, time, delta_v, frame, None, event);
+            return self.impulse(system, options, time, delta_v, frame, exhaust_velocity_m_s, event);
         };
         // Lays down any crossing before `time`, so the last leg is the one burned on.
         self.coast_at(system, options, time)?;
-        let leg = self.path.legs.last().ok_or(Refusal::Ended)?;
-        let spiral = leg.period().is_some_and(|period| seconds > SPIRAL_REVOLUTIONS * period.to_seconds());
-        // Half before `time` and half after loses least to the burn's length.
-        let start = match spiral {
-            true => time,
-            false => (time - TimeDelta::from_seconds(0.5 * seconds)).max(leg.start),
+        let leg_start = self.path.legs.last().ok_or(Refusal::Ended)?.start;
+        let start = match centered {
+            true => (time - TimeDelta::from_seconds(0.5 * seconds)).max(leg_start),
+            false => time,
         };
         let burn = Burn {
             direction: delta_v,
@@ -268,6 +275,8 @@ impl Flight {
         event: Option<u128>,
     ) -> Result<(), Refusal> {
         let coast = self.coast_at(system, options, time)?;
+        // Before the mass changes: a direction with no meaning here refuses the impulse whole.
+        let inertial = coast.to_inertial(frame, delta_v)?;
         let mass_before = self.mass_kg;
         let exhaust = exhaust_velocity_m_s.or(self.propulsion.map(|propulsion| propulsion.exhaust_velocity_m_s));
         if let Some(exhaust) = exhaust {
@@ -275,14 +284,13 @@ impl Flight {
                 return Err(Refusal::BurnNotPossible);
             }
             let after = self.mass_kg * em_foundations::math::exp(-delta_v.length() / exhaust);
-            if self.propulsion.is_some_and(|propulsion| after < propulsion.dry_mass_kg) {
+            if self.propulsion.is_some_and(|propulsion| after < propulsion.dry_mass_kg * (1.0 - DRY_MASS_SLACK)) {
                 return Err(Refusal::BurnNotPossible);
             }
             self.mass_kg = after;
         }
-        let delta_v = coast.to_inertial(frame, delta_v)?;
         if let Err(refusal) =
-            self.push_coast(system, coast.primary, coast.position, coast.velocity + delta_v, time)
+            self.push_coast(system, coast.primary, coast.position, coast.velocity + inertial, time)
         {
             self.mass_kg = mass_before;
             return Err(refusal);
@@ -292,8 +300,10 @@ impl Flight {
         Ok(())
     }
 
-    /// A finite burn, integrated about the primary it starts in. The primary is checked
-    /// again only when the burn ends.
+    /// A finite burn, integrated about the primary it starts in. It is cut short at the
+    /// surface and at the edge of that primary's sphere of influence, taken at its widest.
+    /// The primary is checked again only when the burn ends, so a burn that passes through
+    /// a moon's sphere does not feel the moon.
     pub fn burn(
         &mut self,
         system: &System,
@@ -313,6 +323,9 @@ impl Flight {
             dry_mass_kg: self.propulsion.map_or(0.0, |propulsion| propulsion.dry_mass_kg),
             mu,
             surface_radius: system.radius(coast.primary),
+            sphere_radius: influence::soi_at(system, coast.primary, time)
+                .filter(|soi| !matches!(soi.model, influence::SoiModel::None))
+                .map_or(f64::INFINITY, |soi| soi.bounding_radius()),
             direction: burn.direction,
             frame: burn.frame,
             thrust_n: burn.thrust_n,
@@ -327,7 +340,7 @@ impl Flight {
         let (position, velocity) = table.state_at(burn_end);
         let mass_after = table.mass_at(burn_end);
 
-        // A long burn can carry the craft out of the sphere it started in.
+        // The sphere is narrower toward its primary than the radius the burn stops at.
         let after = Coast { primary: coast.primary, position, velocity };
         let after = after.rehome(system, burn_end).unwrap_or(after);
         // Checked before anything changes, so a burn that cannot be followed is skipped whole.
@@ -346,6 +359,7 @@ impl Flight {
             end: Some(burn_end),
             primary: system.id(coast.primary),
             mass_kg: self.mass_kg,
+            propulsion: self.propulsion,
             motion: Motion::Burn(table),
         });
         self.mass_kg = mass_after;
@@ -394,16 +408,16 @@ impl Flight {
         child.push_coast(system, coast.primary, coast.position, child_velocity, time)?;
         child.keyframe(time, KeyframeKind::Separated, event);
 
-        let mass_before = self.mass_kg;
+        let before = (self.mass_kg, self.propulsion);
         self.mass_kg = parent_mass;
+        if let Some(propulsion) = &mut self.propulsion {
+            propulsion.dry_mass_kg -= mass_kg;
+        }
         if let Err(refusal) =
             self.push_coast(system, coast.primary, coast.position, parent_velocity, time)
         {
-            self.mass_kg = mass_before;
+            (self.mass_kg, self.propulsion) = before;
             return Err(refusal);
-        }
-        if let Some(propulsion) = &mut self.propulsion {
-            propulsion.dry_mass_kg -= mass_kg;
         }
         self.joins = 0;
         self.keyframe(time, KeyframeKind::Separate, event);
@@ -435,16 +449,17 @@ impl Flight {
         let host_share = host.mass_kg / (host.mass_kg + arriving_mass);
         let joined_position = host_coast.position + (position - host_position) * (1.0 - host_share);
         let joined_velocity = host_coast.velocity + (velocity - host_velocity) * (1.0 - host_share);
+        let before = (host.mass_kg, host.propulsion);
         host.mass_kg += arriving_mass;
+        // All of it, propellant included, is the host's payload: the reverse of separating.
+        if let Some(propulsion) = &mut host.propulsion {
+            propulsion.dry_mass_kg += arriving_mass;
+        }
         if let Err(refusal) =
             host.push_coast(system, host_coast.primary, joined_position, joined_velocity, time)
         {
-            host.mass_kg -= arriving_mass;
+            (host.mass_kg, host.propulsion) = before;
             return Err(refusal);
-        }
-        // The arriving craft's propellant joins the host's, and the rest of it is dry mass.
-        if let Some(propulsion) = &mut host.propulsion {
-            propulsion.dry_mass_kg += self.propulsion.map_or(arriving_mass, |arriving| arriving.dry_mass_kg);
         }
         host.joins = 0;
         host.keyframe(time, KeyframeKind::Docked, event);
@@ -502,6 +517,7 @@ impl Flight {
             end: None,
             primary: system.id(primary),
             mass_kg: self.mass_kg,
+            propulsion: self.propulsion,
             motion: Motion::Coast { arc, mu },
         });
         self.cursor = time;

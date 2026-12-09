@@ -78,7 +78,7 @@ fn a_transfer_from_earth_orbit_reaches_mars() {
         delta_v: found.delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
         name: None,
     }));
@@ -113,7 +113,7 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
             delta_v: glam::DVec3::X * delta_v,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: None,
             name: None,
         })
@@ -127,7 +127,7 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
         delta_v: found.delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: Some(Goal::Transfer { target: "Mars".into(), flight_seconds: Some((arrive - found.depart).to_seconds()), pass: None }),
         name: None,
     }));
@@ -191,7 +191,7 @@ fn a_pass_beside_mars_has_the_periapsis_and_exit_velocity_planned() {
             delta_v: found.delta_v,
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(em_mission::Goal::Transfer {
                 target: "Mars".into(),
                 flight_seconds: Some((arrive - found.depart).to_seconds()),
@@ -277,7 +277,7 @@ fn a_transfer_from_ganymede_orbit_reaches_callisto() {
         delta_v: found.delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
         name: None,
     }));
@@ -321,7 +321,7 @@ fn a_return_from_ganymede_rises_to_the_apoapsis_asked_for() {
         delta_v: found.delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: Some(em_mission::Goal::Return { altitude_m }),
         name: None,
     }));
@@ -354,7 +354,7 @@ fn a_capture_at_the_arrival_periapsis_leaves_the_craft_in_orbit() {
         delta_v: found.delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
         name: None,
     }));
@@ -371,7 +371,7 @@ fn a_capture_at_the_arrival_periapsis_leaves_the_craft_in_orbit() {
             delta_v: planned.delta_v,
             frame: planned.frame,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(goal),
             name: None,
         }));

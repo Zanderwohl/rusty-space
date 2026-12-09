@@ -3,6 +3,7 @@
 use em_foundations::time::{Instant, TimeDelta};
 use glam::DVec3;
 
+use super::Propulsion;
 use crate::burn::BurnTable;
 use crate::crossing::Traveler;
 use crate::id::BodyId;
@@ -27,6 +28,8 @@ pub struct Leg {
     pub primary: BodyId,
     /// At `start`. Changes within the leg only during a burn.
     pub mass_kg: f64,
+    /// The craft's engine and dry mass through the leg.
+    pub propulsion: Option<Propulsion>,
     pub motion: Motion,
 }
 

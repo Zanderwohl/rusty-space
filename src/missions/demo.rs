@@ -104,7 +104,7 @@ fn spiral(system: &System, log: &MissionLog, craft: CraftId, time: Instant) -> O
         delta_v: planned.delta_v,
         frame: planned.frame,
         exhaust_velocity_m_s: None,
-        finite: true,
+        flown: em_mission::Flown::FromTime,
         goal: Some(goal),
         name: Some("Spiral".into()),
     })
@@ -168,7 +168,7 @@ fn lunar_orbit_insertion(
             delta_v: DVec3::X * prograde,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: None,
             name: None,
         }));

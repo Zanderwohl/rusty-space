@@ -86,11 +86,7 @@ impl Event {
         let numbers = match &self.kind {
             EventKind::Deploy { mass_kg, propulsion, orbit, .. } => {
                 mass_kg.is_finite()
-                    && propulsion.is_none_or(|propulsion| {
-                        propulsion.dry_mass_kg.is_finite()
-                            && propulsion.exhaust_velocity_m_s.is_finite()
-                            && propulsion.thrust_n.is_finite()
-                    })
+                    && propulsion.is_none_or(|p| p.is_finite())
                     && [
                         orbit.semi_major_axis,
                         orbit.eccentricity,
@@ -111,7 +107,9 @@ impl Event {
                     && exhaust_velocity_m_s.is_finite()
                     && duration.is_finite()
             }
-            EventKind::Separate { mass_kg, delta_v, .. } => mass_kg.is_finite() && delta_v.is_finite(),
+            EventKind::Separate { mass_kg, propulsion, delta_v, .. } => {
+                mass_kg.is_finite() && delta_v.is_finite() && propulsion.is_none_or(|p| p.is_finite())
+            }
             EventKind::Dock { .. } | EventKind::End => true,
         };
         self.time.is_finite() && numbers
@@ -134,6 +132,24 @@ impl EventKind {
     }
 }
 
+/// How an impulse's change of velocity is flown.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flown {
+    #[default]
+    Instant,
+    /// A burn at the craft's thrust with half of it before the event's time, where the
+    /// coast it is on started early enough. For a burn short beside the orbit.
+    Centered,
+    /// A burn at the craft's thrust that starts at the event's time. For a spiral.
+    FromTime,
+}
+
+impl Flown {
+    fn is_instant(&self) -> bool {
+        *self == Flown::Instant
+    }
+}
+
 /// The planner settings an impulse was made from, kept so an editor can show them again.
 /// They are a record: changing the events before the impulse does not work it out again.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -148,9 +164,9 @@ pub enum Goal {
     /// Leave the primary with `excess_m_s` at infinity, burning where the craft's motion at
     /// the edge of the primary's sphere is most nearly along `way`.
     Escape { way: EscapeWay, excess_m_s: f64 },
-    /// Burn along the craft's motion, from the impulse's time, by the change of velocity a
-    /// slow spiral to a circle at this altitude takes. It means that circle only on an
-    /// impulse flown as a finite burn by an engine weak beside gravity.
+    /// Burn along the craft's motion by the change of velocity a slow spiral to a circle at
+    /// this altitude takes. It gives that circle only when flown [`Flown::FromTime`] by an
+    /// engine weak beside gravity.
     Spiral { altitude_m: f64 },
     /// Leave the primary, a moon, for an orbit about its parent with an apsis `altitude_m`
     /// above the parent: the periapsis when that is below the moon, the apoapsis when above.
@@ -244,10 +260,9 @@ pub enum EventKind {
         /// With a value, mass falls by the rocket equation. Without one the craft's own
         /// engine gives it, and a craft with no engine keeps its mass.
         exhaust_velocity_m_s: Option<f64>,
-        /// Flown as a burn at the craft's thrust, centered on the event's time, in place of
-        /// an instant change. A planner works the impulse out as instantaneous either way.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        finite: bool,
+        /// A planner works the impulse out as instantaneous whichever this is.
+        #[serde(default, skip_serializing_if = "Flown::is_instant")]
+        flown: Flown,
         /// What a planner was asked for when it chose this impulse. Replay ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<Goal>,

@@ -6,7 +6,10 @@
 
 use em_foundations::time::{Instant, TimeDelta};
 use glam::{DMat3, DVec3};
-use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The axes a burn direction is given in.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +34,12 @@ const DENSE_STEPS: usize = 20_000;
 /// the step grows as a spiral climbs, and keeps this many samples a revolution. The cubic
 /// between kept samples is then within about 2 m in low Earth orbit.
 const KEPT_PER_REVOLUTION: f64 = 64.0;
+/// Seconds between kept samples, over `sqrt(r^3 / mu)`.
+const KEPT_REVOLUTION_SHARE: f64 = std::f64::consts::TAU / KEPT_PER_REVOLUTION;
+/// The largest step of a long burn, as a share of the time its mass would last.
+const MAX_STEP_OF_MASS: f64 = 0.01;
+/// Long burns kept, so compiling the same mission again does not integrate them again.
+const KEPT_LONG_BURNS: usize = 16;
 /// About 12,000 revolutions.
 const MAX_STEPS: usize = 4_000_000;
 
@@ -41,14 +50,32 @@ struct Sample {
     mass_kg: f64,
 }
 
-/// State through a burn, relative to its primary, as samples from `start`.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct BurnTable {
+/// State through a burn, relative to its primary, as samples from `start`. A clone shares
+/// the samples.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BurnTable(Arc<Table>);
+
+impl Serialize for BurnTable {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BurnTable {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Table::deserialize(deserializer).map(|table| Self(Arc::new(table)))
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Table {
     start: Instant,
     /// Seconds after `start` of each sample, rising.
     seconds: Vec<f64>,
     samples: Vec<Sample>,
     hit_surface: bool,
+    #[serde(default)]
+    left_sphere: bool,
 }
 
 #[derive(Debug)]
@@ -60,6 +87,7 @@ pub enum BurnError {
     TooLong,
 }
 
+#[derive(Clone, Copy)]
 pub struct BurnInput {
     pub start: Instant,
     pub duration: TimeDelta,
@@ -73,6 +101,9 @@ pub struct BurnInput {
     pub mu: f64,
     /// Of the primary, meters. The burn stops if it reaches it.
     pub surface_radius: f64,
+    /// Meters from the primary past which its gravity alone no longer describes the
+    /// motion. The burn stops there. Infinite for a primary with no sphere of influence.
+    pub sphere_radius: f64,
     pub direction: DVec3,
     pub frame: BurnFrame,
     pub thrust_n: f64,
@@ -99,9 +130,47 @@ pub fn to_inertial(
     }
 }
 
+impl BurnInput {
+    /// Every field, exactly, for telling one burn from another.
+    fn bits(&self) -> Vec<u64> {
+        let vectors = [self.position, self.velocity, self.direction].map(|v| v.to_array());
+        let numbers = [
+            self.start.to_j2000_seconds(),
+            self.duration.to_seconds(),
+            self.mass_kg,
+            self.dry_mass_kg,
+            self.mu,
+            self.surface_radius,
+            self.sphere_radius,
+            self.thrust_n,
+            self.exhaust_velocity_m_s,
+        ];
+        let frame = matches!(self.frame, BurnFrame::Orbital) as u64;
+        vectors.iter().flatten().chain(&numbers).map(|x| x.to_bits()).chain([frame]).collect()
+    }
+}
+
 impl BurnTable {
     pub fn integrate(input: &BurnInput) -> Result<Self, BurnError> {
-        Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible))
+        static LONG_BURNS: Mutex<VecDeque<(Vec<u64>, BurnTable)>> = Mutex::new(VecDeque::new());
+
+        let key = input.bits();
+        let kept = |burns: &VecDeque<(Vec<u64>, BurnTable)>| {
+            burns.iter().find(|(from, _)| *from == key).map(|(_, table)| table.clone())
+        };
+        if let Some(table) = LONG_BURNS.lock().ok().and_then(|burns| kept(&burns)) {
+            return Ok(table);
+        }
+        let table = Self::integrate_steps(input).unwrap_or(Err(BurnError::NotPossible))?;
+        if input.duration.to_seconds() > DENSE_STEPS as f64 * TARGET_STEP_SECONDS
+            && let Ok(mut burns) = LONG_BURNS.lock()
+        {
+            if burns.len() == KEPT_LONG_BURNS {
+                burns.pop_front();
+            }
+            burns.push_back((key, table.clone()));
+        }
+        Ok(table)
     }
 
     /// `None` where a state stops being a usable number.
@@ -113,8 +182,8 @@ impl BurnTable {
             && input.thrust_n > 0.0
             && input.exhaust_velocity_m_s > 0.0
             && input.mass_kg > mass_flow * duration
-            // A burn sized to empty the tanks lands on the dry mass to rounding.
-            && input.mass_kg - mass_flow * duration >= input.dry_mass_kg * (1.0 - 1e-12);
+            && input.mass_kg - mass_flow * duration
+                >= input.dry_mass_kg * (1.0 - crate::flight::DRY_MASS_SLACK);
         if !usable {
             return Some(Err(BurnError::NotPossible));
         }
@@ -137,20 +206,32 @@ impl BurnTable {
             mass_kg: s.mass_kg - mass_flow * dt,
         };
 
-        let mut state =
+        let state =
             Sample { position: input.position, velocity: input.velocity, mass_kg: input.mass_kg };
+        // A step short beside the orbit, the burn and the time the mass takes to change.
+        let step_most = |s: &Sample| {
+            let r = s.position.length();
+            (MAX_STEP_OF_TIMESCALE * (r * r * r / input.mu).sqrt())
+                .min(duration / MIN_STEPS as f64)
+                .min(MAX_STEP_OF_MASS * s.mass_kg / mass_flow)
+        };
+        // Judged from the first step, so a burn that cannot fit is refused before any work.
+        if !dense && duration / step_most(&state) > MAX_STEPS as f64 {
+            return Some(Err(BurnError::TooLong));
+        }
+
+        let mut state = state;
         let mut samples = vec![state];
         let mut seconds = vec![0.0];
-        let mut hit_surface = false;
+        let (mut hit_surface, mut left_sphere) = (false, false);
         let (mut elapsed, mut taken) = (0.0_f64, 0_usize);
         while elapsed < duration {
             let r = state.position.length();
-            let timescale = (r * r * r / input.mu).sqrt();
-            let limit = MAX_STEP_OF_TIMESCALE * timescale;
+            let limit = MAX_STEP_OF_TIMESCALE * (r * r * r / input.mu).sqrt();
             let h = match dense {
                 true if fixed > limit => return Some(Err(BurnError::TooLong)),
                 true => fixed,
-                false => limit.min(duration - elapsed),
+                false => step_most(&state).min(duration - elapsed),
             };
             if taken == MAX_STEPS {
                 return Some(Err(BurnError::TooLong));
@@ -176,30 +257,37 @@ impl BurnTable {
                 elapsed = duration;
             }
             hit_surface = state.position.length() <= input.surface_radius;
-            let apart = std::f64::consts::TAU * timescale / KEPT_PER_REVOLUTION;
-            if dense || last || hit_surface || elapsed - seconds[seconds.len() - 1] >= apart {
+            left_sphere = state.position.length() > input.sphere_radius;
+            let stopped = hit_surface || left_sphere;
+            let apart = (KEPT_REVOLUTION_SHARE * limit / MAX_STEP_OF_TIMESCALE).min(duration / MIN_STEPS as f64);
+            if dense || last || stopped || elapsed - seconds[seconds.len() - 1] >= apart * (1.0 - 1e-9) {
                 samples.push(state);
                 seconds.push(elapsed);
             }
-            if hit_surface {
+            if stopped {
                 break;
             }
         }
-        Some(Ok(Self { start: input.start, seconds, samples, hit_surface }))
+        Some(Ok(Self(Arc::new(Table { start: input.start, seconds, samples, hit_surface, left_sphere }))))
     }
 
     /// The burn was cut short at the primary's surface. [`end`](Self::end) is the contact,
     /// to within one step.
     pub fn hit_surface(&self) -> bool {
-        self.hit_surface
+        self.0.hit_surface
+    }
+
+    /// The burn was cut short at [`BurnInput::sphere_radius`].
+    pub fn left_sphere(&self) -> bool {
+        self.0.left_sphere
     }
 
     pub fn start(&self) -> Instant {
-        self.start
+        self.0.start
     }
 
     pub fn end(&self) -> Instant {
-        self.start + TimeDelta::from_seconds(self.seconds[self.seconds.len() - 1])
+        self.0.start + TimeDelta::from_seconds(self.0.seconds[self.0.seconds.len() - 1])
     }
 
     /// Position and velocity relative to the primary. Clamped to the burn's ends.
@@ -226,10 +314,98 @@ impl BurnTable {
     /// The samples either side of `time`, how far between them it is from 0 to 1, and the
     /// seconds between them.
     fn bracket(&self, time: Instant) -> (&Sample, &Sample, f64, f64) {
-        let last = self.samples.len() - 1;
-        let x = (time - self.start).to_seconds().clamp(0.0, self.seconds[last]);
-        let i = self.seconds.partition_point(|at| *at <= x).saturating_sub(1).min(last - 1);
-        let h = self.seconds[i + 1] - self.seconds[i];
-        (&self.samples[i], &self.samples[i + 1], (x - self.seconds[i]) / h, h)
+        let Table { start, seconds, samples, .. } = &*self.0;
+        let last = samples.len() - 1;
+        let x = (time - *start).to_seconds().clamp(0.0, seconds[last]);
+        let i = seconds.partition_point(|at| *at <= x).saturating_sub(1).min(last - 1);
+        let h = seconds[i + 1] - seconds[i];
+        (&samples[i], &samples[i + 1], (x - seconds[i]) / h, h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EARTH_MU: f64 = 3.986004418e14;
+    const SUN_MU: f64 = 1.32712440018e20;
+
+    fn input(radius: f64, mu: f64, thrust_n: f64, seconds: f64) -> BurnInput {
+        BurnInput {
+            start: Instant::from_seconds_since_j2000(50.0),
+            duration: TimeDelta::from_seconds(seconds),
+            position: DVec3::X * radius,
+            velocity: DVec3::Y * (mu / radius).sqrt(),
+            mass_kg: 1_000.0,
+            dry_mass_kg: 0.0,
+            mu,
+            surface_radius: 0.0,
+            sphere_radius: f64::INFINITY,
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n,
+            exhaust_velocity_m_s: 30_000.0,
+        }
+    }
+
+    /// A long burn's thinned table agrees with the same burn flown as two short ones that
+    /// keep every one-second step, at the join and at the end.
+    #[test]
+    fn a_long_burns_table_matches_one_second_steps() {
+        let long = input(6.771e6, EARTH_MU, 5.0, 30_000.0);
+        let table = BurnTable::integrate(&long).unwrap();
+        assert_eq!(table.end(), long.start + long.duration);
+        assert!(table.0.samples.len() < 1_000, "{} samples", table.0.samples.len());
+
+        let first = BurnTable::integrate(&BurnInput { duration: TimeDelta::from_seconds(15_000.0), ..long }).unwrap();
+        let middle = first.end();
+        let (position, velocity) = first.state_at(middle);
+        let second = BurnTable::integrate(&BurnInput {
+            start: middle,
+            duration: TimeDelta::from_seconds(15_000.0),
+            position,
+            velocity,
+            mass_kg: first.mass_at(middle),
+            ..long
+        })
+        .unwrap();
+        // Not a kept sample of the long table, so this is the cubic between two.
+        let apart = (table.state_at(middle).0 - position).length();
+        assert!(apart < 10.0, "{apart} m at the middle");
+        let end = second.end();
+        let apart = (table.state_at(end).0 - second.state_at(end).0).length();
+        assert!(apart < 10.0, "{apart} m at the end");
+        // The mass is a running sum over 30,000 steps on one side.
+        assert!((table.mass_at(end) - second.mass_at(end)).abs() < 1e-6);
+    }
+
+    /// Far from its primary the orbit allows one step for the whole burn. The burn still
+    /// gets its least number.
+    #[test]
+    fn a_long_burn_far_out_is_not_one_step() {
+        let table = BurnTable::integrate(&input(1.496e11, SUN_MU, 5.0, 30_000.0)).unwrap();
+        assert!(table.0.samples.len() > MIN_STEPS, "{} samples", table.0.samples.len());
+    }
+
+    #[test]
+    fn a_long_burn_stops_at_the_sphere_and_at_the_surface() {
+        let out = BurnInput { sphere_radius: 7.0e6, ..input(6.771e6, EARTH_MU, 5.0, 2.0e6) };
+        let table = BurnTable::integrate(&out).unwrap();
+        assert!(table.left_sphere() && !table.hit_surface());
+        assert!(table.end() < out.start + out.duration);
+        assert!(table.state_at(table.end()).0.length() > 7.0e6);
+
+        let down = BurnInput { direction: -DVec3::X, surface_radius: 6.471e6, ..input(6.771e6, EARTH_MU, 5.0, 2.0e6) };
+        let table = BurnTable::integrate(&down).unwrap();
+        assert!(table.hit_surface() && !table.left_sphere());
+        assert!(table.state_at(table.end()).0.length() <= 6.471e6);
+    }
+
+    /// The same burn asked for twice is integrated once.
+    #[test]
+    fn a_long_burn_is_kept() {
+        let burn = input(6.9e6, EARTH_MU, 3.0, 40_000.0);
+        let (first, again) = (BurnTable::integrate(&burn).unwrap(), BurnTable::integrate(&burn).unwrap());
+        assert!(Arc::ptr_eq(&first.0, &again.0));
     }
 }

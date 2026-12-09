@@ -637,7 +637,7 @@ mod tests {
                 delta_v: DVec3::X * speed,
                 frame: BurnFrame::Orbital,
                 exhaust_velocity_m_s: None,
-                finite: false,
+                flown: em_mission::Flown::Instant,
                 goal: None,
             name: None,
             },
@@ -810,7 +810,7 @@ mod tests {
             delta_v,
             frame: em_mission::BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal,
             name: None,
         };

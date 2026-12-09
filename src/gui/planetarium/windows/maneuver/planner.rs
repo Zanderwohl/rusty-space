@@ -11,7 +11,7 @@ use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::replan::{self, pole, surface_radius, track_before};
 use em_mission::{
-    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, PlanePlace, Propulsion, Track, plan,
+    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, Flown, PlanePlace, Track, plan,
     planetary,
 };
 use em_sim::burn;
@@ -26,6 +26,8 @@ use super::{AXIS_COLORS, AXIS_NAMES, Action, ManeuverPanel, REFUSED_COLOR, can_a
 use crate::gui::planetarium::{MissionClockMode, format_sim_time_for_mode};
 use crate::missions::Missions;
 use crate::presentation::{distance_text, speed_text};
+
+mod settings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Operation {
@@ -189,6 +191,16 @@ impl ManeuverPanel {
         })
     }
 
+    /// How the impulse is flown, on a craft that has an engine or has none.
+    pub(super) fn flown(&self, engine: bool) -> Flown {
+        match (engine, self.operation, self.finite) {
+            (false, ..) => Flown::Instant,
+            (true, Operation::Spiral, _) => Flown::FromTime,
+            (true, _, true) => Flown::Centered,
+            (true, _, false) => Flown::Instant,
+        }
+    }
+
     pub(super) fn pass(&self) -> Option<Pass> {
         self.pass_side.map(|side| Pass { side, altitude_m: self.pass_altitude_km * 1_000.0 })
     }
@@ -222,8 +234,8 @@ impl ManeuverPanel {
 
     /// Show the settings the impulse `event` was made from.
     pub(super) fn load(&mut self, event: &Event) {
-        let EventKind::Impulse { goal, name, finite, .. } = &event.kind else { return };
-        self.finite = *finite;
+        let EventKind::Impulse { goal, name, flown, .. } = &event.kind else { return };
+        self.finite = *flown == Flown::Centered;
         self.at_time = Some(event.time);
         self.name = name.clone();
         (self.chosen, self.flight_seconds, self.picking, self.no_solution) = (None, None, false, false);
@@ -291,6 +303,7 @@ impl ManeuverPanel {
     /// A fresh Draft. The other settings stay as they were left.
     pub(super) fn reset_draft(&mut self) {
         self.operation = Operation::Custom;
+        self.finite = false;
         self.custom_delta_v = DVec3::ZERO;
         self.at_time = None;
         self.name = None;
@@ -383,35 +396,6 @@ fn altitude_text(system: &System, track: &Track, time: Instant, radius_m: f64) -
     distance_text(radius_m - surface_radius(system, track, time).unwrap_or(0.0))
 }
 
-/// The "At time" time, as a Julian day and as seconds after the craft's start. "Now" is the
-/// clock: the Draft then follows it, and a selected impulse moves to it.
-fn time_fields(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View) {
-    let time = base.at_time(panel);
-    egui::Grid::new("maneuver_at_time").num_columns(3).show(ui, |ui| {
-        ui.label("Time");
-        let mut julian_day = time.to_julian_day();
-        // A step of about a minute.
-        let day = egui::DragValue::new(&mut julian_day).speed(0.0007).fixed_decimals(5).prefix("JD ");
-        if ui.add(day).changed() && julian_day.is_finite() {
-            panel.at_time = Some(Instant::from_julian_day(julian_day));
-        }
-        let follows = view.node.is_none() && panel.at_time.is_none();
-        if ui.add_enabled(!follows, egui::Button::new("Now")).clicked() {
-            panel.at_time = view.node.map(|_| view.now);
-        }
-        ui.end_row();
-        if let Some(start) = base.track.start() {
-            ui.label("After start");
-            let mut after_start = (time - start).to_seconds();
-            let seconds = egui::DragValue::new(&mut after_start).speed(1.0).range(0.0..=f64::MAX).suffix(" s");
-            if ui.add(seconds).changed() && after_start.is_finite() {
-                panel.at_time = Some(start + TimeDelta::from_seconds(after_start));
-            }
-            ui.end_row();
-        }
-    });
-}
-
 /// The impulse's components, editable, then its time and what the operation changes about
 /// the orbit. Returns the components when one was edited. A typed name goes to the panel.
 fn values(
@@ -423,7 +407,6 @@ fn values(
     escape: Option<replan::EscapePlan>,
     flyby: Option<planetary::Flyby>,
     returning: Option<replan::ReturnPlan>,
-    propulsion: Option<Propulsion>,
 ) -> Option<DVec3> {
     let (system, track) = (view.system, base.track);
     let basis = track
@@ -533,7 +516,9 @@ fn values(
             Operation::Circularize | Operation::Capture | Operation::Spiral => {}
         }
         // What the burn costs the craft as it is when the burn starts.
-        if let (Some(propulsion), Some(leg)) = (propulsion, track.leg_at(planned.time)) {
+        if let Some(leg) = track.leg_at(planned.time)
+            && let Some(propulsion) = leg.propulsion
+        {
             let mass = leg.mass_at(planned.time);
             let speed = planned.delta_v.length();
             let (spent, held) = (propulsion.propellant_kg(mass, speed), mass - propulsion.dry_mass_kg);
@@ -542,201 +527,6 @@ fn values(
         }
     });
     edited
-}
-
-/// The target of an operation that has one: its name, and a way to pick it by selecting
-/// it. There is no list, since a system may hold hundreds of craft.
-fn target_picker(ui: &mut egui::Ui, panel: &mut ManeuverPanel, system: &System, targets: &[String]) {
-    if panel.target.as_ref().is_some_and(|target| !targets.contains(target)) {
-        panel.target = None;
-    }
-    ui.horizontal(|ui| {
-        match panel.target.as_deref().map(|id| system.by_name(id).map_or(id, |body| system.info(body).display_name())) {
-            Some(name) => ui.strong(name),
-            None => ui.weak("No target"),
-        };
-        ui.toggle_value(&mut panel.picking, "Pick in view");
-    });
-}
-
-/// The operation's own settings.
-fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View) {
-    let (system, track) = (view.system, base.track);
-    let place = |ui: &mut egui::Ui, panel: &mut ManeuverPanel| {
-        egui::ComboBox::from_id_salt("maneuver_place").selected_text(place_label(panel.place)).show_ui(ui, |ui| {
-            for place in [BurnPlace::Periapsis, BurnPlace::Apoapsis, BurnPlace::Time] {
-                ui.selectable_value(&mut panel.place, place, place_label(place));
-            }
-        });
-    };
-    match panel.operation {
-        Operation::Custom => time_fields(ui, panel, base, view),
-        Operation::Circularize => {
-            ui.horizontal(|ui| {
-                place(ui, panel);
-                // The altitude there, which is the circle's.
-                let radius = base
-                    .place_time(panel)
-                    .and_then(|time| Some((time, track.local_state_at(time)?.0.length())));
-                if let Some((time, radius)) = radius {
-                    ui.label(altitude_text(system, track, time, radius));
-                }
-            });
-            if panel.place == BurnPlace::Time {
-                time_fields(ui, panel, base, view);
-            }
-        }
-        Operation::ChangeApoapsis | Operation::ChangePeriapsis => {
-            place(ui, panel);
-            if panel.place == BurnPlace::Time {
-                time_fields(ui, panel, base, view);
-            }
-            let radius_km = surface_radius(system, track, base.from).map_or(0.0, |radius| radius / 1_000.0);
-            ui.horizontal(|ui| {
-                ui.label("Altitude");
-                ui.add(
-                    egui::DragValue::new(&mut panel.altitude_km)
-                        .speed(10.0)
-                        // Down to just above the primary's center.
-                        .range(1.0 - radius_km..=f64::MAX)
-                        .suffix(" km"),
-                );
-            });
-        }
-        Operation::ChangePlane => {
-            egui::ComboBox::from_id_salt("maneuver_plane_place")
-                .selected_text(plane_place_label(panel.plane_place))
-                .show_ui(ui, |ui| {
-                    for place in [PlanePlace::AscendingNode, PlanePlace::DescendingNode, PlanePlace::Time] {
-                        ui.selectable_value(&mut panel.plane_place, place, plane_place_label(place));
-                    }
-                });
-            if panel.plane_place == PlanePlace::Time {
-                time_fields(ui, panel, base, view);
-            }
-            ui.horizontal(|ui| {
-                ui.label("Angle");
-                ui.add(egui::DragValue::new(&mut panel.plane_angle_deg).speed(0.1).range(-180.0..=180.0).suffix("°"));
-            });
-            // Unset, the field shows the far side's altitude as it is at the burn.
-            let current_km = base.plane_change_time(panel, system).and_then(|time| {
-                let surface = surface_radius(system, track, time)?;
-                Some((maneuver::opposite_radius(track, time)? - surface) / 1_000.0)
-            });
-            if let (false, Some(current_km)) = (panel.opposite_altitude_km.0, current_km) {
-                panel.opposite_altitude_km.1 = current_km;
-            }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut panel.opposite_altitude_km.0, "Opposite altitude");
-                ui.add_enabled(
-                    panel.opposite_altitude_km.0,
-                    egui::DragValue::new(&mut panel.opposite_altitude_km.1).speed(10.0).suffix(" km"),
-                );
-            });
-        }
-        Operation::Escape => {
-            egui::ComboBox::from_id_salt("maneuver_escape_way")
-                .selected_text(escape_way_label(panel.escape_way))
-                .show_ui(ui, |ui| {
-                    for way in [EscapeWay::Slowest, EscapeWay::Fastest] {
-                        ui.selectable_value(&mut panel.escape_way, way, escape_way_label(way));
-                    }
-                });
-            ui.horizontal(|ui| {
-                ui.label("Excess velocity");
-                ui.add(
-                    egui::DragValue::new(&mut panel.escape_excess_m_s)
-                        .speed(10.0)
-                        .range(0.0..=f64::MAX)
-                        .suffix(" m/s"),
-                );
-            });
-        }
-        Operation::Spiral => {
-            time_fields(ui, panel, base, view);
-            ui.horizontal(|ui| {
-                ui.label("Altitude");
-                let altitude = egui::DragValue::new(&mut panel.spiral_altitude_km).speed(10.0).suffix(" km");
-                ui.add(altitude.range(0.0..=f64::MAX));
-            });
-        }
-        Operation::Return => {
-            ui.horizontal(|ui| {
-                ui.label("Altitude");
-                let altitude = egui::DragValue::new(&mut panel.return_altitude_km).speed(10.0).suffix(" km");
-                ui.add(altitude.range(0.0..=f64::MAX));
-            });
-        }
-        Operation::Capture => {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut panel.capture_apoapsis_km.0, "Apoapsis");
-                let altitude = egui::DragValue::new(&mut panel.capture_apoapsis_km.1).speed(10.0).suffix(" km");
-                ui.add_enabled(panel.capture_apoapsis_km.0, altitude.range(0.0..=f64::MAX));
-            });
-        }
-        Operation::MatchPlane | Operation::MatchVelocity => {
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from, false));
-        }
-        Operation::Transfer => {
-            let before = panel.target.clone();
-            target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from, true));
-            if panel.target != before {
-                (panel.chosen, panel.flight_seconds) = (None, None);
-            }
-            let beyond = panel
-                .target
-                .as_ref()
-                .and_then(|target| system.by_name(target))
-                .filter(|body| planetary::reaches(system, track, *body, base.from) && system.mass(*body) > 0.0);
-            if let Some(body) = beyond {
-                let pass = panel.pass();
-                ui.horizontal(|ui| {
-                    ui.label("Arrive");
-                    egui::ComboBox::from_id_salt("maneuver_pass").selected_text(pass_label(panel.pass_side)).show_ui(
-                        ui,
-                        |ui| {
-                            for side in [Some(PassSide::Before), None, Some(PassSide::After)] {
-                                ui.selectable_value(&mut panel.pass_side, side, pass_label(side));
-                            }
-                        },
-                    );
-                    if panel.pass_side.is_some() {
-                        let altitude = egui::DragValue::new(&mut panel.pass_altitude_km).speed(10.0).suffix(" km");
-                        ui.add(altitude.range(0.0..=f64::MAX));
-                    }
-                });
-                if view.node.is_none() && panel.pass() != pass {
-                    // The transfer chosen keeps its arrival and passes the new way.
-                    panel.chosen = panel.chosen.and_then(|chosen| {
-                        let from = revolution_around(track, chosen.depart).max(view.now);
-                        planetary::transfer(system, track, body, from, chosen.arrive, panel.pass())
-                    });
-                }
-            } else {
-                panel.pass_side = None;
-            }
-            // Candidates are searched from the clock on the track as it is, which is the
-            // Draft's base. A selected impulse keeps the one it was made from.
-            if view.node.is_none() {
-                let real = ui.input(|input| input.time);
-                panel.find_candidates(view.missions, system, track, view.now, real);
-                if let Some(candidate) = candidates::candidate_list(ui, panel, view.now) {
-                    panel.chosen = Some(candidate);
-                }
-                if let Some(candidate) = porkchop::porkchop(ui, panel, view.missions, system, track, view.now) {
-                    panel.chosen = Some(candidate);
-                }
-            }
-        }
-    }
-}
-
-/// The engine and dry mass `craft` was deployed with.
-fn craft_propulsion(missions: &Missions, craft: em_mission::CraftId) -> Option<Propulsion> {
-    missions.log().for_craft(craft).find_map(|event| match &event.kind {
-        EventKind::Deploy { propulsion, .. } => *propulsion,
-        _ => None,
-    })
 }
 
 /// Half a revolution before `burn`, so a search of one revolution from there finds the
@@ -768,7 +558,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     let before_node;
     let base = match view.node {
         Some(node) => {
-            before_node = track_before(view.track, node.time);
+            before_node = track_before(view.track, node.id, node.time);
             // The gizmo moves the impulse too.
             panel.at_time = Some(node.time);
             Base::for_node(&before_node, node.time)
@@ -827,20 +617,18 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         }
         (panel.chosen, panel.flight_seconds) = (None, None);
     }
-    settings(ui, panel, &base, view);
-    let propulsion = craft_propulsion(view.missions, view.track.craft);
-    // A spiral is a burn. As an instant change its ΔV gives another orbit.
-    if panel.operation == Operation::Spiral {
-        if view.node.is_some() && !panel.finite {
-            actions.push(Action::Finite(true));
-        }
-        panel.finite = true;
-    } else if propulsion.is_some() {
-        let finite = panel.finite;
+    settings::settings(ui, panel, &base, view);
+    let at = base.at_time(panel);
+    let engine = base.track.leg_at(at).or(base.track.legs.last()).is_some_and(|leg| leg.propulsion.is_some());
+    // A spiral is always a burn, so it has no box to tick.
+    if engine && panel.operation != Operation::Spiral {
         ui.checkbox(&mut panel.finite, "Finite burn");
-        if view.node.is_some() && panel.finite != finite {
-            actions.push(Action::Finite(panel.finite));
-        }
+    }
+    let flown = panel.flown(engine);
+    if let Some(Event { kind: EventKind::Impulse { flown: saved, .. }, .. }) = view.node
+        && *saved != flown
+    {
+        actions.push(Action::Flown(flown));
     }
     let changed = before != (panel.operation, panel.goal(), panel.at_time);
     let name_before = panel.name.clone();
@@ -882,7 +670,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         _ if panel.operation == Operation::Escape => {
             escape.map(|found| Planned { time: found.burn.time, delta_v: found.burn.delta_v, frame: BurnFrame::Orbital })
         }
-        _ if panel.operation == Operation::Spiral && propulsion.is_none() => None,
+        _ if panel.operation == Operation::Spiral && !engine => None,
         _ if panel.operation == Operation::Return => {
             returning.map(|found| Planned { time: found.time, delta_v: found.delta_v, frame: BurnFrame::Orbital })
         }
@@ -890,7 +678,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     };
 
     if view.node.is_none() {
-        panel.draft_node = planned.map(|planned| (view.track.craft, planned, panel.goal(), panel.finite));
+        panel.draft_node = planned.map(|planned| (view.track.craft, planned, panel.goal(), flown));
     }
 
     ui.separator();
@@ -904,7 +692,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     }
     let flyby = planned.as_ref().and_then(|planned| flyby(panel, view, base.track, planned.time));
     if let Some(planned) = &planned
-        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning, propulsion)
+        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby, returning)
     {
         match view.node {
             Some(_) => actions.push(Action::DeltaV(edited)),
@@ -992,7 +780,7 @@ mod tests {
                     delta_v: DVec3::X,
                     frame: BurnFrame::Orbital,
                     exhaust_velocity_m_s: None,
-                    finite: false,
+                    flown: em_mission::Flown::Instant,
                     goal: Some(goal.clone()),
                     name: None,
                 },
@@ -1128,6 +916,26 @@ mod tests {
     /// An impulse at the first apoapsis raised the periapsis. Planned again for a selected
     /// impulse, "at apoapsis" is still that passage with the clock two revolutions on, and
     /// the orbit read is the one before the impulse.
+    /// A ticked impulse that was selected does not make the next Draft a burn, Spiral is a
+    /// burn from its time without the box, and a craft with no engine gets neither.
+    #[test]
+    fn finite_burn_is_a_setting_of_one_impulse() {
+        let (_, missions, craft) = ship();
+        let mut event = new_impulse(&missions, craft, Instant::from_seconds_since_j2000(10.0), DVec3::X, BurnFrame::Orbital);
+        let EventKind::Impulse { flown, .. } = &mut event.kind else { panic!() };
+        *flown = Flown::Centered;
+        let mut panel = ManeuverPanel::default();
+        panel.load(&event);
+        assert_eq!(panel.flown(true), Flown::Centered);
+        assert_eq!(panel.flown(false), Flown::Instant);
+        panel.reset_draft();
+        assert_eq!(panel.flown(true), Flown::Instant);
+        panel.operation = Operation::Spiral;
+        assert_eq!(panel.flown(true), Flown::FromTime);
+        panel.operation = Operation::Circularize;
+        assert_eq!(panel.flown(true), Flown::Instant);
+    }
+
     #[test]
     fn a_selected_impulse_is_planned_against_the_track_without_it() {
         let (mut system, mut missions, craft) = ship();
@@ -1142,7 +950,7 @@ mod tests {
         recompile(&mut system, &mut missions);
 
         let track = &missions.tracks()[&craft];
-        let before = track_before(track, first.time);
+        let before = track_before(track, em_mission::EventId::new(), first.time);
         let again = plan(&panel, &system, &Base::for_node(&before, first.time), None).unwrap();
         assert!((again.time - first.time).to_seconds().abs() < 1e-3, "{:?} {:?}", again.time, first.time);
         assert!((again.delta_v - first.delta_v).length() < 1e-6, "{:?} {:?}", again.delta_v, first.delta_v);

@@ -50,7 +50,7 @@ fn prograde(id: u128, craft: CraftId, time: Instant, delta_v: f64) -> Event {
         delta_v: DVec3::X * delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
     name: None,
     })
@@ -250,9 +250,7 @@ fn a_month_long_burn_is_flown() {
             duration: TimeDelta::from_days(30.0),
         }),
     ]);
-    let started = std::time::Instant::now();
     let compiled = compile(&system, &log, &Options::default());
-    eprintln!("a month's burn compiled in {:?}", started.elapsed());
     assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
     let track = &compiled.tracks[&SHIP];
     assert_eq!(kinds(track), [KeyframeKind::Deploy, KeyframeKind::BurnStart, KeyframeKind::BurnEnd]);
@@ -273,7 +271,7 @@ fn an_inertial_impulse_with_an_exhaust_velocity_spends_mass() {
             delta_v: DVec3::new(0.0, 0.0, 300.0),
             frame: BurnFrame::Inertial,
             exhaust_velocity_m_s: Some(3_000.0),
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: None,
         name: None,
         }),
@@ -593,7 +591,7 @@ fn the_closest_approach_of_a_transfer_is_its_arrival() {
         delta_v: approach.relative_velocity,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
     name: None,
     }));
@@ -875,7 +873,7 @@ fn a_periapsis_set_below_the_surface_ends_the_craft_at_impact() {
         delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
     name: None,
     }));
@@ -953,7 +951,7 @@ fn a_later_impulse_follows_a_change_to_an_earlier_one() {
         delta_v: first.delta_v,
         frame: first.frame,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: Some(goal),
         name: None,
     }));
@@ -973,7 +971,7 @@ fn a_later_impulse_follows_a_change_to_an_earlier_one() {
     let circular = (earth_mu(&system) / position.length()).sqrt();
     assert!((velocity.length() - circular).abs() < 1e-3 && position.dot(velocity).abs() / position.length() < 1e-3);
     // The track without the second impulse still has the raised ellipse's apoapsis there.
-    let before = track_before(track, rewritten[0].time);
+    let before = track_before(track, rewritten[0].id, rewritten[0].time);
     assert_eq!(before.legs.len(), track.legs.len() - 1);
 }
 
@@ -999,7 +997,7 @@ fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
         delta_v: first.departure_delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: Some(Goal::Transfer { target: "Luna".into(), flight_seconds: Some(flight), pass: None }),
         name: None,
     }));
@@ -1012,7 +1010,7 @@ fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
     let EventKind::Impulse { delta_v, .. } = rewritten[0].kind else { panic!() };
     assert!((delta_v - first.departure_delta_v).length() > 1.0);
     let flown = compile(&system, &log, &options);
-    let before = track_before(&flown.tracks[&SHIP], depart);
+    let before = track_before(&flown.tracks[&SHIP], rewritten[0].id, depart);
     let again = plan::transfer(&system, &before, depart, &target, arrive).unwrap();
     assert!((delta_v - again.departure_delta_v).length() < 1e-9);
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
@@ -1041,7 +1039,7 @@ fn an_escape_leaves_faster_or_slower_than_its_primary() {
             delta_v: planned.delta_v,
             frame: planned.frame,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(goal),
             name: None,
         }));
@@ -1094,7 +1092,7 @@ fn an_escape_from_an_eccentric_orbit_is_not_rewritten_when_planned_again() {
             delta_v: planned.delta_v,
             frame: planned.frame,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(goal.clone()),
             name: None,
         }));
@@ -1130,7 +1128,7 @@ fn a_return_from_luna_reaches_the_altitude_asked_for_about_earth() {
             delta_v: found.delta_v,
             frame: BurnFrame::Orbital,
             exhaust_velocity_m_s: None,
-            finite: false,
+            flown: em_mission::Flown::Instant,
             goal: Some(goal),
             name: None,
         }));
@@ -1206,7 +1204,7 @@ fn impulse(id: u128, time: Instant, delta_v: f64, finite: bool, goal: Option<em_
         delta_v: DVec3::X * delta_v,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
-        finite,
+        flown: if finite { em_mission::Flown::Centered } else { em_mission::Flown::Instant },
         goal,
         name: None,
     })
@@ -1287,7 +1285,7 @@ fn a_finite_impulse_is_planned_again_as_it_is() {
         delta_v: planned.delta_v,
         frame: planned.frame,
         exhaust_velocity_m_s: None,
-        finite: true,
+        flown: em_mission::Flown::Centered,
         goal: Some(goal),
         name: None,
     }));
@@ -1316,7 +1314,7 @@ fn a_separated_stage_comes_out_of_the_dry_mass() {
         delta_v: DVec3::X * 3000.0,
         frame: BurnFrame::Orbital,
         exhaust_velocity_m_s: None,
-        finite: false,
+        flown: em_mission::Flown::Instant,
         goal: None,
         name: None,
     });
@@ -1363,7 +1361,7 @@ fn a_spiral_flown_as_a_finite_burn_reaches_the_circle_asked_for() {
         delta_v: planned.delta_v,
         frame: planned.frame,
         exhaust_velocity_m_s: None,
-        finite: true,
+        flown: em_mission::Flown::FromTime,
         goal: Some(goal),
         name: None,
     }));
@@ -1383,4 +1381,171 @@ fn a_spiral_flown_as_a_finite_burn_reaches_the_circle_asked_for() {
     // Midway through, the craft is on the burn and between the two circles.
     let (position, _) = burn.local_state_at(burn.start + (burn.end.unwrap() - burn.start) * 0.5).unwrap();
     assert!(position.length() > LEO_RADIUS + 100.0e3 && position.length() < wanted - 100.0e3);
+}
+
+#[test]
+fn a_burn_of_too_many_steps_is_refused() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+        event(2, SHIP, seconds(100.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 0.1,
+            exhaust_velocity_m_s: 30_000.0,
+            duration: TimeDelta::from_seconds(1.0e8),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues[0].reason, Reason::BurnTooLong);
+    assert_eq!(kinds(&compiled.tracks[&SHIP]), [KeyframeKind::Deploy]);
+}
+
+/// A burn that reaches the edge of Earth's sphere ends there, and the craft coasts on about
+/// the Sun.
+#[test]
+fn a_burn_ends_where_it_leaves_its_primarys_sphere() {
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+        event(2, SHIP, seconds(100.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 2_000.0,
+            exhaust_velocity_m_s: 1.0e6,
+            duration: TimeDelta::from_days(2.0),
+        }),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    let burn = &track.legs[1];
+    let burned = (burn.end.unwrap() - burn.start).to_seconds();
+    assert!(burned > 1.0e4 && burned < 1.0e5, "{burned} s");
+    let earth = system.id(system.by_name("Earth").unwrap());
+    assert_ne!(track.legs.last().unwrap().primary, earth);
+    // The mass spent is for the time burned.
+    let spent = 1_000.0 - track.legs.last().unwrap().mass_kg;
+    assert!((spent - 2.0e-3 * burned).abs() < 1e-6, "{spent} kg");
+}
+
+/// A craft that docks is all payload to its host, so releasing it again leaves the host
+/// the propellant it had.
+#[test]
+fn docking_then_separating_leaves_the_hosts_propellant_as_it_was() {
+    let system = system();
+    let upper = em_mission::Propulsion { dry_mass_kg: 100.0, exhaust_velocity_m_s: 3000.0, thrust_n: 500.0 };
+    let release = |id: u128, child: CraftId, time: Instant| {
+        event(id, SHIP, time, EventKind::Separate {
+            child,
+            name: "Upper".into(),
+            mass_kg: 300.0,
+            propulsion: Some(upper),
+            delta_v: DVec3::X,
+            frame: BurnFrame::Orbital,
+        })
+    };
+    let again = CraftId::from_u128(12);
+    let log = log_of([
+        engined(1, SHIP, seconds(0.0)),
+        release(2, PROBE, seconds(1_000.0)),
+        event(3, PROBE, seconds(1_060.0), EventKind::Dock { target: SHIP }),
+        release(4, again, seconds(1_100.0)),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let ship = &compiled.tracks[&SHIP];
+    let dry = |time: f64| ship.leg_at(seconds(time)).unwrap().propulsion.unwrap().dry_mass_kg;
+    assert_eq!((dry(500.0), dry(1_030.0), dry(1_080.0), dry(2_000.0)), (400.0, 100.0, 400.0, 100.0));
+    assert_eq!(ship.mass_at(seconds(2_000.0)), Some(700.0));
+    assert_eq!(compiled.tracks[&again].legs[0].propulsion, Some(upper));
+}
+
+/// With no engine, a finite impulse is the instant one, exhaust velocity included.
+#[test]
+fn a_finite_impulse_on_a_craft_with_no_engine_is_the_instant_one() {
+    let system = system();
+    let fly = |flown| {
+        let log = log_of([
+            deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+            event(2, SHIP, seconds(600.0), EventKind::Impulse {
+                delta_v: DVec3::X * 1000.0,
+                frame: BurnFrame::Orbital,
+                exhaust_velocity_m_s: Some(3000.0),
+                flown,
+                goal: None,
+                name: None,
+            }),
+        ]);
+        let compiled = compile(&system, &log, &Options::default());
+        assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+        (kinds(&compiled.tracks[&SHIP]), compiled.tracks[&SHIP].legs.last().unwrap().mass_kg)
+    };
+    let instant = fly(em_mission::Flown::Instant);
+    assert!((instant.1 - 1000.0 * (-1.0_f64 / 3.0).exp()).abs() < 1e-9);
+    assert_eq!(fly(em_mission::Flown::Centered), instant);
+}
+
+/// An event inside a finite impulse's burn does not apply, and the track without the
+/// impulse is the coast its burn started on.
+#[test]
+fn an_event_inside_a_finite_impulses_burn_is_refused() {
+    use em_mission::replan::track_before;
+
+    let system = system();
+    let log = log_of([
+        engined(1, SHIP, seconds(0.0)),
+        impulse(2, seconds(3000.0), 1000.0, true, None),
+        impulse(3, seconds(3100.0), 10.0, false, None),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert_eq!(compiled.issues.len(), 1, "{:?}", compiled.issues);
+    assert_eq!((compiled.issues[0].event, compiled.issues[0].reason.clone()), (EventId::from_u128(2 + 1), Reason::NotCoasting));
+    let before = track_before(&compiled.tracks[&SHIP], EventId::from_u128(2), seconds(3000.0));
+    assert_eq!(before.legs.len(), 1);
+    assert_eq!(kinds(&before), [KeyframeKind::Deploy]);
+    assert!(before.legs[0].end.is_none());
+}
+
+/// A finite impulse soon after deploy starts its burn at the deploy, and is planned
+/// against the coast of no length before it.
+#[test]
+fn a_centered_burn_starts_no_earlier_than_its_coast() {
+    use em_mission::replan::track_before;
+
+    let system = system();
+    let log = log_of([engined(1, SHIP, seconds(0.0)), impulse(2, seconds(100.0), 1000.0, true, None)]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let track = &compiled.tracks[&SHIP];
+    assert_eq!(track.legs[1].start, seconds(0.0));
+    let before = track_before(track, EventId::from_u128(2), seconds(100.0));
+    assert_eq!(before.legs.len(), 1);
+    assert!(before.local_state_at(seconds(100.0)).is_some());
+}
+
+/// Another burn that ends at an impulse's time stays in the track the impulse is planned
+/// against, with the coast it ends on.
+#[test]
+fn the_track_before_an_impulse_keeps_a_burn_that_ends_at_its_time() {
+    use em_mission::Motion;
+    use em_mission::replan::track_before;
+
+    let system = system();
+    let log = log_of([
+        deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS),
+        event(2, SHIP, seconds(100.0), EventKind::Burn {
+            direction: DVec3::X,
+            frame: BurnFrame::Orbital,
+            thrust_n: 1_000.0,
+            exhaust_velocity_m_s: 3_000.0,
+            duration: TimeDelta::from_seconds(600.0),
+        }),
+        prograde(3, SHIP, seconds(700.0), 10.0),
+    ]);
+    let compiled = compile(&system, &log, &Options::default());
+    assert!(compiled.issues.is_empty(), "{:?}", compiled.issues);
+    let before = track_before(&compiled.tracks[&SHIP], EventId::from_u128(3), seconds(700.0));
+    assert_eq!(before.legs.len(), 3);
+    assert!(matches!(before.legs[2].motion, Motion::Coast { .. }) && before.legs[2].end.is_none());
 }

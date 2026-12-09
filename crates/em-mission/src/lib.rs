@@ -42,7 +42,7 @@ mod track;
 pub use em_sim::burn::BurnTable;
 pub use compile::{Compiled, Issue, Options, Reason, compile, compile_family};
 pub use event::{
-    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, OrbitElements, Pass, PassSide, Plane, PlanePlace, Propulsion,
+    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Flown, OrbitElements, Pass, PassSide, Plane, PlanePlace, Propulsion,
 };
 pub use id::{AuthorId, CraftId, EventId};
 pub use log::MissionLog;

@@ -10,8 +10,8 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::{
-    BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Goal, Motion, PassSide, Path, PlanePlace, Track,
-    install, plan,
+    BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Flown, Goal, Motion, PassSide, Path,
+    PlanePlace, Track, install, plan, replan,
 };
 use em_sim::system::System;
 use em_sim::{burn, influence};
@@ -113,8 +113,8 @@ pub struct ManeuverPanel {
     name: Option<String>,
     /// The Draft as the window last showed it: its craft, impulse and settings. `None`
     /// while an impulse is selected or the window is not shown.
-    draft_node: Option<(CraftId, planner::Planned, Option<Goal>, bool)>,
-    /// The impulse is flown as a burn at the craft's thrust.
+    draft_node: Option<(CraftId, planner::Planned, Option<Goal>, Flown)>,
+    /// "Finite burn" is ticked.
     finite: bool,
     /// The selected impulse the settings were read from. `None` for the Draft.
     loaded: Option<EventId>,
@@ -209,7 +209,7 @@ pub(super) fn new_impulse(missions: &Missions, craft: CraftId, time: Instant, de
         author: missions.author(),
         craft,
         time,
-        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None, finite: false, goal: None, name: None },
+        kind: EventKind::Impulse { delta_v, frame, exhaust_velocity_m_s: None, flown: em_mission::Flown::Instant, goal: None, name: None },
     }
 }
 
@@ -279,6 +279,9 @@ pub fn maneuver_gizmo(
         (None, None) => return,
     };
     let Some(track) = missions.tracks().get(&craft) else { return };
+    // A selected impulse flown as a burn is drawn on the coast its plan was made against.
+    let before = node.as_ref().map(|node| replan::track_before(track, node.id, node.time));
+    let track = before.as_ref().unwrap_or(track);
     let Some((position, velocity)) = track.local_state_before(node_time) else { return };
     let Some(basis) = burn::orbital_basis(position, velocity) else { return };
     let delta_v = match (&node, &panel.draft_node) {
@@ -539,8 +542,7 @@ enum Action {
     SelectDraft,
     DeltaV(DVec3),
     Name(Option<String>),
-    /// The selected impulse is flown as a burn, or in an instant.
-    Finite(bool),
+    Flown(Flown),
     /// The selected impulse, worked out again from changed settings.
     Rewrite(planner::Planned, Option<Goal>),
     /// The Draft joins the log, with its settings and its name.
@@ -642,9 +644,9 @@ pub fn maneuver_window(
                     rewrite(event, planned, goal);
                 }
             }
-            Action::Finite(wanted) => {
-                if let Some(Event { kind: EventKind::Impulse { finite, .. }, .. }) = missions.edit_draft() {
-                    *finite = wanted;
+            Action::Flown(wanted) => {
+                if let Some(Event { kind: EventKind::Impulse { flown, .. }, .. }) = missions.edit_draft() {
+                    *flown = wanted;
                 }
             }
             Action::Name(wanted) => {
@@ -655,8 +657,9 @@ pub fn maneuver_window(
             Action::Save(planned, goal, wanted) => {
                 let mut event = new_impulse(&missions, craft, planned.time, planned.delta_v, planned.frame);
                 rewrite(&mut event, planned, goal);
-                if let EventKind::Impulse { name, finite, .. } = &mut event.kind {
-                    (*name, *finite) = (wanted, panel.finite);
+                if let EventKind::Impulse { name, flown, .. } = &mut event.kind {
+                    *name = wanted;
+                    *flown = panel.draft_node.as_ref().map_or(Flown::Instant, |draft| draft.3);
                 }
                 missions.draft_new(event);
                 missions.commit_draft();

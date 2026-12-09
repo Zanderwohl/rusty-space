@@ -344,33 +344,44 @@ adding one of each per frame.
   by the rocket equation, and one that would take the craft below its dry mass does not
   apply. A craft with no engine flies impulses for free, as before.
 - **Finite burns.** An impulse is instantaneous unless "Finite burn" is ticked in the
-  Maneuver window, which a craft with an engine offers (`finite` on `EventKind::Impulse`). A
-  finite impulse is flown as a burn at the craft's thrust for the time the rocket equation
-  gives, so the acceleration rises as propellant goes. The burn is centered on the impulse's
-  time where the coast it is on started early enough, and starts with that coast otherwise.
-  Its direction is the impulse's in the impulse's frame throughout, so a prograde burn turns
-  with the orbit. Every planner works the impulse out as instantaneous, and replanning
-  reads the track without the impulse's own burn (`replan::track_before`), so a ticked
-  impulse keeps its numbers and the track shows what a burn of that length does. A 1 km/s
-  prograde burn of 425 s in low Earth orbit reaches an apoapsis a little under the
-  instantaneous one. The window shows "Propellant", used and held, and "Burn time" for any
-  impulse of a craft with an engine.
+  Maneuver window, which a craft with an engine offers. `flown` on `EventKind::Impulse` is
+  `Instant`, `Centered` or `FromTime`. A `Centered` impulse is flown as a burn at the
+  craft's thrust for the time the rocket equation gives, so the acceleration rises as
+  propellant goes. Half the burn is before the impulse's time where the coast it is on
+  started early enough, and it starts with that coast otherwise. Its direction is the
+  impulse's in the impulse's frame throughout, so a prograde burn turns with the orbit.
+  Every planner works the impulse out as instantaneous, and replanning reads the track
+  without the impulse's own burn (`replan::track_before`, which finds that burn by the
+  event's id), so a ticked impulse keeps its numbers and the track shows what a burn of
+  that length does. An event of the same craft inside the burn's span does not apply
+  (`NotCoasting`). A 1 km/s prograde burn of 425 s in low Earth orbit reaches an apoapsis a
+  little under the instantaneous one. The window shows "Propellant", used and held, and
+  "Burn time" for an impulse of a craft with an engine, read from the leg the impulse is
+  on (`Leg::propulsion`), so a separated stage with its own engine has them too.
 - **Spiral.** "Spiral" takes a time and an altitude and gives the prograde ΔV a slow climb
   to a circle there costs: the difference of the two circular speeds (`maneuver::spiral`,
-  `Goal::Spiral`). It is always a finite burn, and needs a craft with an engine. A finite
-  impulse that burns for more than half a revolution starts at its time in place of being
-  centered on it. The estimate holds when thrust is small beside gravity: 0.5 N on a tonne
-  from 400 km ends within 3 km of a circle 300 km higher after about 3.7 days. A stronger
-  engine leaves an ellipse. The template's "Xenon" craft climbs from 500 km to 2000 km in
-  about ten days.
+  `Goal::Spiral`). It needs a craft with an engine and is flown `FromTime`: a burn that
+  starts at the impulse's time. The estimate holds when thrust is small beside gravity:
+  0.5 N on a tonne from 400 km ends within 3 km of a circle 300 km higher after about 3.7
+  days. A stronger engine leaves an ellipse. The template's "Xenon" craft climbs from
+  500 km to 2000 km in about ten days.
 - **Long burns.** A burn longer than 20,000 seconds steps at 1/300 of a revolution of the
-  orbit it is on and keeps 64 samples a revolution (`em_sim::burn`). A month at 0.1 N in
-  low Earth orbit, 480 revolutions, compiles in about 30 ms. The limit is 4,000,000 steps,
-  about 12,000 revolutions.
+  orbit it is on, and no more than an eighth of the burn or 1% of the time its mass would
+  last. It keeps 64 samples a revolution (`em_sim::burn`). A burn that would take more
+  than 4,000,000 such steps, judged from its first step, is refused before it is
+  integrated: about 2 years in low Earth orbit. The last 16 long burns are kept, so
+  compiling a mission again while a node is dragged does not integrate them again, and a
+  cloned track shares its tables.
+- **Burns and spheres.** A burn is integrated about the primary it starts in. It ends at
+  the surface, and at the edge of that primary's sphere of influence taken at its widest,
+  where the craft coasts on about the next primary. Thrust asked for past that point is
+  not flown. A burn that passes through a moon's sphere does not feel the moon.
 - **Staging.** A separated craft comes out of its parent's dry mass, and the parent keeps
   its propellant: a stage carries the stages above it as dry mass. `Separate` takes the
   child's own `propulsion`. A child heavier than the parent's dry mass does not apply. A
-  craft that docks adds its dry mass to its host's, and its propellant to the host's.
+  craft that docks is all payload to its host: its whole mass, propellant included, joins
+  the host's dry mass, so separating it again leaves the host's propellant as it was. A
+  host with no engine still has none after a craft with one docks.
 - **Return.** "Return" leaves a moon for an orbit about its parent with an apsis at
   "Altitude" above the parent (`Goal::Return`, `em_mission::replan::return_from`). An
   altitude below the moon is the periapsis, and the craft leaves against the moon's motion.
@@ -545,7 +556,7 @@ The app has no way to add or delete a body yet. When it does, those need their o
 | Launch from the surface | `Deploy` places a craft in orbit for now. |
 | Incremental compile | A draft edit redoes its family from the family's first event. It only needs the events from the edit's time on. |
 | Dependent-event repair | A broken event is reported. Nothing yet proposes a fix. |
-| Low-thrust planning | Spiral gives only a circle-to-circle ΔV. No plane change, no eccentricity control, no coast arcs in shadow, and no transfer or capture planned with thrust on. A spiral that leaves its primary's sphere ends the burn there. |
+| Low-thrust planning | Spiral gives only a circle-to-circle ΔV. No plane change, no eccentricity control, no coast arcs in shadow, and no transfer or capture planned with thrust on. |
 | Collisions between craft | See below. |
 
 ## Collisions between craft (design only)

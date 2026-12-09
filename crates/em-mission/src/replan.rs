@@ -6,13 +6,14 @@ use std::collections::BTreeSet;
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
+use em_sim::flight::{KeyframeKind, Motion};
 use em_sim::{influence, propagate};
 use em_sim::system::System;
 use glam::DVec3;
 
 use crate::compile::{Options, compile_family};
 use crate::event::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Plane, PlanePlace};
-use crate::id::CraftId;
+use crate::id::{CraftId, EventId};
 use crate::log::MissionLog;
 use crate::plan::{self, Approach};
 use crate::planetary;
@@ -67,19 +68,25 @@ impl<'a> Base<'a> {
     }
 }
 
-/// `track` as it would be without the impulse at `time`: the legs before it, with the last
-/// left to coast on.
-pub fn track_before(track: &Track, time: Instant) -> Track {
+/// `track` as it would be without the impulse `event` at `time`: the legs before it, with
+/// the last left to coast on.
+pub fn track_before(track: &Track, event: EventId, time: Instant) -> Track {
     let mut before = track.clone();
-    // An impulse flown as a burn starts before its own time. That burn is the impulse's.
-    let burning = |leg: &em_sim::flight::Leg| {
-        matches!(leg.motion, em_sim::flight::Motion::Burn(_)) && leg.end.is_some_and(|end| end >= time)
-    };
-    before.path.legs.retain(|leg| leg.start < time && !burning(leg));
+    let id = Some(event.as_u128());
+    // An impulse flown as a centered burn starts before its own time.
+    let own_burn = track.keyframes.iter().find(|k| k.event == id && k.kind == KeyframeKind::BurnStart);
+    let burn_leg = own_burn.and_then(|burn| {
+        track.legs.iter().position(|leg| matches!(leg.motion, Motion::Burn(_)) && leg.start == burn.time)
+    });
+    match burn_leg {
+        Some(index) => before.path.legs.truncate(index),
+        // A burn or a crossing that ends at `time` leaves a coast of no length there.
+        None => before.path.legs.retain(|leg| leg.start < time || leg.end == Some(time)),
+    }
     if let Some(last) = before.path.legs.last_mut() {
         last.end = None;
     }
-    before.path.keyframes.retain(|keyframe| keyframe.time < time);
+    before.path.keyframes.retain(|keyframe| keyframe.time < time && keyframe.event != id);
     before.path.end = None;
     before
 }
@@ -385,7 +392,7 @@ pub fn replan(system: &System, log: &mut MissionLog, options: &Options, craft: C
         }
         let Some(compiled) = &track else { break };
         let EventKind::Impulse { delta_v, frame, goal: Some(goal), .. } = &mut event.kind else { continue };
-        let before = track_before(compiled, event.time);
+        let before = track_before(compiled, event.id, event.time);
         let base = Base::for_node(&before, event.time);
         let Some(planned) = impulse(system, &base, goal, approach_for(system, &base, goal)) else { continue };
         let same = (planned.time - event.time).to_seconds().abs() < SAME_SECONDS
