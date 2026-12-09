@@ -14,6 +14,7 @@ use em_sim::system::System;
 use em_sim::{influence, propagate};
 use glam::{DMat3, DVec3};
 
+use crate::event::{Pass, PassSide};
 use crate::plan::Candidate;
 use crate::track::Track;
 
@@ -115,11 +116,33 @@ const CLOSED_M_S: f64 = 1e-8;
 /// A transfer whose gap is still above this after every pass is not returned.
 const USABLE_M_S: f64 = 1e-2;
 
+/// A flyby of the target, from [`fly`]. Velocities are about the target's parent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flyby {
+    /// The closest distance to the target's center, meters.
+    pub periapsis_m: f64,
+    /// The craft's speed there relative to the target, meters a second.
+    pub periapsis_speed: f64,
+    /// When the craft enters the target's sphere and when it leaves.
+    pub enter: Instant,
+    pub exit: Instant,
+    /// The craft's velocity at `enter` and at `exit`.
+    pub arrival_velocity: DVec3,
+    pub exit_velocity: DVec3,
+    /// The target's velocity at `exit`.
+    pub target_velocity: DVec3,
+}
+
 /// The burn within one revolution of `from` that sends `track` to `target` at `arrive`.
 ///
 /// The hyperbola about the primary is followed to the edge of the primary's sphere, and the
 /// conic about the parent runs from there, so the compiled track meets the target as far as
-/// the two agree on where that edge is. A body target is aimed at its center.
+/// the two agree on where that edge is.
+///
+/// Without `pass` the conic about the parent reaches the target's center at `arrive`. With
+/// it, the craft is at its closest to the target then, and the conic about the parent ends
+/// where the flyby's hyperbola enters the target's sphere. A target with no mass has no
+/// such hyperbola, and is aimed at its center.
 ///
 /// The candidate's `depart` is the time of the burn.
 pub fn transfer(
@@ -128,9 +151,156 @@ pub fn transfer(
     target: BodyIndex,
     from: Instant,
     arrive: Instant,
+    pass: Option<Pass>,
 ) -> Option<Candidate> {
+    Some(fly(system, track, target, from, arrive, pass)?.0)
+}
+
+/// The place the craft enters the target's sphere moves with the velocity it arrives at,
+/// which moves with that place. Each round shrinks the change by about the ratio of the
+/// sphere to the distance flown.
+const ENTRY_ROUNDS: usize = 8;
+/// A change of that place below this, in meters, ends the rounds.
+const ENTRY_SETTLED_M: f64 = 1.0;
+
+/// [`transfer`], and with `pass` the flyby it ends in.
+pub fn fly(
+    system: &System,
+    track: &Track,
+    target: BodyIndex,
+    from: Instant,
+    arrive: Instant,
+    pass: Option<Pass>,
+) -> Option<(Candidate, Option<Flyby>)> {
     let about = About::at(system, track, from)?;
-    let (there, target_velocity) = about.state(system, target, arrive)?;
+    let (center, target_velocity) = about.state(system, target, arrive)?;
+    let centered = aimed(system, track, &about, from, center, arrive, target_velocity)?;
+    let mu = system.gravitational_constant() * system.mass(target);
+    let Some(pass) = pass.filter(|_| mu > 0.0) else { return Some((centered.0, None)) };
+    let periapsis = system.radius(target) + pass.altitude_m;
+    let edge = |time: Instant, toward: DVec3| Some(influence::soi_at(system, target, time)?.radius_toward(toward));
+
+    let (mut found, mut approach) = centered;
+    let mut enter = arrive;
+    let mut entry = DVec3::ZERO;
+    let mut radius = influence::soi_at(system, target, arrive)?.bounding_radius();
+    let mut settled = false;
+    for _ in 0..ENTRY_ROUNDS {
+        let ends = Hyperbola::through(mu, periapsis, approach, target_velocity, pass.side, radius)?.ends(radius)?;
+        enter = arrive - TimeDelta::from_seconds(ends.seconds);
+        radius = edge(enter, ends.entry.0)?;
+        if (ends.entry.0 - entry).length() < ENTRY_SETTLED_M {
+            settled = true;
+            break;
+        }
+        entry = ends.entry.0;
+        let (target_position, target_velocity) = about.state(system, target, enter)?;
+        (found, approach) = aimed(system, track, &about, from, target_position + entry, enter, target_velocity)?;
+    }
+    if !settled {
+        return None;
+    }
+    let hyperbola = Hyperbola::through(mu, periapsis, approach, target_velocity, pass.side, radius)?;
+    let arrival_velocity = about.state(system, target, enter)?.1 + hyperbola.ends(radius)?.entry.1;
+    // The sphere may be another size where the craft leaves it.
+    let mut leaving = hyperbola.ends(radius)?;
+    for _ in 0..2 {
+        let at = arrive + TimeDelta::from_seconds(leaving.seconds);
+        leaving = hyperbola.ends(edge(at, leaving.exit.0)?)?;
+    }
+    let exit = arrive + TimeDelta::from_seconds(leaving.seconds);
+    let target_velocity = about.state(system, target, exit)?.1;
+    let flyby = Flyby {
+        periapsis_m: periapsis,
+        periapsis_speed: hyperbola.periapsis_speed,
+        enter,
+        exit,
+        arrival_velocity,
+        exit_velocity: target_velocity + leaving.exit.1,
+        target_velocity,
+    };
+    Some((Candidate { arrive, ..found }, Some(flyby)))
+}
+
+/// A flyby's path about its target, by where it is closest.
+struct Hyperbola {
+    mu: f64,
+    periapsis: f64,
+    periapsis_speed: f64,
+    /// From the target to the closest point, and the craft's direction there.
+    outward: DVec3,
+    along: DVec3,
+}
+
+/// Where a [`Hyperbola`] crosses a radius: position and velocity relative to the target on
+/// the way in and on the way out, each `seconds` from the closest point.
+struct Ends {
+    seconds: f64,
+    entry: (DVec3, DVec3),
+    exit: (DVec3, DVec3),
+}
+
+impl Hyperbola {
+    /// The hyperbola that is `periapsis` from the center at its closest, and at `radius` on
+    /// the way in has velocity `approach` relative to the target. It passes ahead of the
+    /// target along `target_velocity` for [`PassSide::Before`], behind for `After`.
+    fn through(
+        mu: f64,
+        periapsis: f64,
+        approach: DVec3,
+        target_velocity: DVec3,
+        side: PassSide,
+        radius: f64,
+    ) -> Option<Self> {
+        let heading = approach.try_normalize()?;
+        // An arrival straight along the target's motion has no before or after.
+        let ahead = target_velocity.reject_from_normalized(heading).try_normalize()?;
+        let beside = match side {
+            PassSide::Before => ahead,
+            PassSide::After => -ahead,
+        };
+        let excess = approach.length_squared() - 2.0 * mu / radius;
+        if !(excess > 0.0 && periapsis > 0.0 && periapsis < radius) {
+            return None;
+        }
+        let periapsis_speed = (excess + 2.0 * mu / periapsis).sqrt();
+        // In the hyperbola's own axes, how far the velocity at `radius` is turned from the
+        // direction at the closest point. Turning `heading` back by it gives those axes.
+        let flat = Self { mu, periapsis, periapsis_speed, outward: DVec3::X, along: DVec3::Y };
+        let (_, velocity) = flat.ends(radius)?.entry;
+        let turned = velocity.x.atan2(velocity.y);
+        Some(Self {
+            outward: heading * turned.sin() + beside * turned.cos(),
+            along: heading * turned.cos() - beside * turned.sin(),
+            ..flat
+        })
+    }
+
+    fn ends(&self, radius: f64) -> Option<Ends> {
+        let (seconds, position, velocity) = maneuver::exit_state(
+            self.mu,
+            self.outward * self.periapsis,
+            self.along * self.periapsis_speed,
+            radius,
+        )?;
+        // The way in is the way out mirrored in the line through the closest point, with
+        // the velocity reversed.
+        let mirror = |vector: DVec3| 2.0 * vector.dot(self.outward) * self.outward - vector;
+        Some(Ends { seconds, entry: (mirror(position), -mirror(velocity)), exit: (position, velocity) })
+    }
+}
+
+/// [`transfer`] to the point `there` about the parent at `arrive`, and the velocity the
+/// craft arrives with relative to `target_velocity`.
+fn aimed(
+    system: &System,
+    track: &Track,
+    about: &About,
+    from: Instant,
+    there: DVec3,
+    arrive: Instant,
+    target_velocity: DVec3,
+) -> Option<(Candidate, DVec3)> {
     let (here, primary_velocity) = about.state(system, about.primary, from)?;
     let (leave, _) = conic(about.parent_mu, here, there, (arrive - from).to_seconds(), primary_velocity)?;
     // The first pass treats the sphere as a point, where the velocity at its edge is the
@@ -182,13 +352,15 @@ pub fn transfer(
     }
     let (burn, meet, gap) = found?;
     let before = track.local_state_at(burn.time)?.1;
-    (gap < USABLE_M_S).then_some(Candidate {
+    let approach = meet - target_velocity;
+    let candidate = Candidate {
         depart: burn.time,
         arrive,
         delta_v: burn.velocity - before,
         approach: 0.0,
-        relative_speed: (meet - target_velocity).length(),
-    })
+        relative_speed: approach.length(),
+    };
+    (gap < USABLE_M_S).then_some((candidate, approach))
 }
 
 /// The cells of a grid of costs that are cheaper than every cell next to them, cheapest

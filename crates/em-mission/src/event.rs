@@ -144,16 +144,38 @@ pub enum Goal {
     Escape { way: EscapeWay, excess_m_s: f64 },
     /// The targets are body names. With `flight_seconds` the impulse is the [`plan::transfer`]
     /// that meets the target that long after it burns. Without, it is a candidate that was
-    /// chosen once and is kept.
+    /// chosen once and is kept. `pass` is for a target [`planetary`] reaches; without it the
+    /// transfer is aimed at the target's center.
     ///
     /// [`plan::transfer`]: crate::plan::transfer
+    /// [`planetary`]: crate::planetary
     Transfer {
         target: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flight_seconds: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<Pass>,
     },
     MatchVelocity { target: String },
     MatchPlane { target: String },
+}
+
+/// Where a transfer flies by its target: on which side, and how far above the surface at
+/// the closest point.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Pass {
+    pub side: PassSide,
+    pub altitude_m: f64,
+}
+
+/// The side of the target a flyby passes, along the target's motion about its parent.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PassSide {
+    /// Ahead of the target, crossing its path before it. The target pulls the craft back,
+    /// so the craft leaves slower about the parent.
+    Before,
+    /// Behind the target, which pulls the craft along: it leaves faster about the parent.
+    After,
 }
 
 /// Which way an escape leaves, compared with the primary's own motion about its parent.

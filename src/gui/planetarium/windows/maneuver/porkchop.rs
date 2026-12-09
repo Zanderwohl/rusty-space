@@ -8,7 +8,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{CraftId, Track, install, plan, planetary};
+use em_mission::{CraftId, Pass, Track, install, plan, planetary};
 use em_plot::{ColorMap, Grid};
 use em_sim::crossing::BodyPath;
 use em_sim::system::System;
@@ -246,10 +246,17 @@ fn nearest(axes: &Axes, candidates: &[plan::Candidate], point: egui::Pos2) -> Op
 }
 
 /// The transfer that departs at `depart` and meets the target `flight` seconds on.
-fn exact(system: &System, track: &Track, target: &str, depart: Instant, flight: f64) -> Option<plan::Candidate> {
+fn exact(
+    system: &System,
+    track: &Track,
+    target: &str,
+    depart: Instant,
+    flight: f64,
+    pass: Option<Pass>,
+) -> Option<plan::Candidate> {
     let body = system.by_name(target)?;
     if planetary::reaches(system, track, body, depart) {
-        return planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight));
+        return planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight), pass);
     }
     let target = BodyPath::new(system, body);
     let transfer = plan::transfer(system, track, depart, &target, depart + TimeDelta::from_seconds(flight))?;
@@ -305,7 +312,7 @@ impl ManeuverPanel {
                 Porkchop { field, texture: None, dragging: false, made_at: real, candidates_taken: false }
             });
         }
-        let limits = self.limits();
+        let (limits, pass) = (self.limits(), self.pass());
         let Some(porkchop) = &mut self.porkchop else { return };
         porkchop.field.collect();
         let field = &porkchop.field;
@@ -316,7 +323,7 @@ impl ManeuverPanel {
                 .into_iter()
                 .filter_map(|(column, row)| {
                     let (depart, flight) = field.cell(column, row);
-                    planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight))
+                    planetary::transfer(system, track, body, depart, depart + TimeDelta::from_seconds(flight), pass)
                 })
                 .filter(|found| limits.arrive_within.is_none_or(|limit| found.arrive <= from + limit))
                 .collect();
@@ -346,6 +353,7 @@ pub(super) fn porkchop(
     let chosen = panel.chosen;
     let ahead: Vec<plan::Candidate> =
         panel.candidates.iter().copied().filter(|candidate| candidate.depart >= now).collect();
+    let pass = panel.pass();
     let porkchop = panel.porkchop.as_mut()?;
     let field = &porkchop.field;
 
@@ -399,7 +407,7 @@ pub(super) fn porkchop(
     let mut picked = None;
     if let (true, Some(pointer), Some(target)) = (porkchop.dragging && response.dragged(), pointer, &panel.target) {
         let (depart, flight) = axes.value(pointer);
-        picked = exact(system, track, target, depart.max(now), flight);
+        picked = exact(system, track, target, depart.max(now), flight, pass);
     }
     // Also when the window was closed with the mark held.
     if !response.dragged() {
@@ -553,13 +561,36 @@ mod tests {
         }
         // Dragged anywhere on the plot, the transfer is solved the same way.
         let (depart, flight) = field.cell(COLUMNS / 3, ROWS / 2);
-        let dragged = exact(&system, track, "Mars", depart, flight).expect("a transfer exists there");
+        let dragged = exact(&system, track, "Mars", depart, flight, None).expect("a transfer exists there");
         assert!(dragged.depart >= depart && dragged.arrive == depart + TimeDelta::from_seconds(flight));
         panel.chosen = Some(dragged);
         let Some(em_mission::Goal::Transfer { flight_seconds: Some(kept), .. }) = panel.goal() else {
             panic!("the transfer keeps its flight time")
         };
         assert!((kept - (dragged.arrive - dragged.depart).to_seconds()).abs() < 1e-6);
+
+        // Passing beside Mars is part of the goal, and comes back when the impulse is loaded.
+        (panel.pass_side, panel.pass_altitude_km) = (Some(em_mission::PassSide::After), 350.0);
+        let beside = exact(&system, track, "Mars", depart, flight, panel.pass()).expect("a transfer exists there");
+        assert!(beside.arrive == dragged.arrive && (beside.delta_v - dragged.delta_v).length() > 1e-3);
+        let goal = panel.goal();
+        let Some(em_mission::Goal::Transfer { pass: Some(pass), .. }) = &goal else { panic!("the goal has the pass") };
+        assert!(pass.side == em_mission::PassSide::After && pass.altitude_m == 350.0e3);
+        let mut loaded = ManeuverPanel::default();
+        loaded.load(&em_mission::Event {
+            id: em_mission::EventId::new(),
+            author: em_mission::AuthorId::from_u128(1),
+            craft: ship,
+            time: beside.depart,
+            kind: EventKind::Impulse {
+                delta_v: beside.delta_v,
+                frame: em_mission::BurnFrame::Inertial,
+                exhaust_velocity_m_s: None,
+                goal: goal.clone(),
+                name: None,
+            },
+        });
+        assert!(loaded.goal() == goal);
     }
 
     #[test]
@@ -597,7 +628,7 @@ mod tests {
         let (system, missions, ship) = parked();
         let track = &missions.tracks()[&ship];
         let depart = Instant::from_seconds_since_j2000(1_500.0);
-        let found = exact(&system, track, "Luna", depart, 3.0 * 86_400.0).expect("a transfer exists");
+        let found = exact(&system, track, "Luna", depart, 3.0 * 86_400.0, None).expect("a transfer exists");
         assert_eq!((found.depart, found.approach), (depart, 0.0));
         assert!(found.delta_v != DVec3::ZERO);
         let panel = ManeuverPanel {
@@ -608,7 +639,7 @@ mod tests {
         };
         assert_eq!(
             panel.goal(),
-            Some(em_mission::Goal::Transfer { target: "Luna".into(), flight_seconds: Some(3.0 * 86_400.0) })
+            Some(em_mission::Goal::Transfer { target: "Luna".into(), flight_seconds: Some(3.0 * 86_400.0), pass: None })
         );
     }
 }

@@ -9,7 +9,10 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Goal, Motion, Path, PlanePlace, Track, install, plan};
+use em_mission::{
+    BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Goal, Motion, PassSide, Path, PlanePlace, Track,
+    install, plan,
+};
 use em_sim::system::System;
 use em_sim::{burn, influence};
 
@@ -84,6 +87,11 @@ pub struct ManeuverPanel {
     candidate_sort: candidates::Sort,
     /// The transfer candidate the Draft uses.
     chosen: Option<plan::Candidate>,
+    /// The flight time of the selected impulse's transfer, which has no candidate.
+    flight_seconds: Option<f64>,
+    /// The side of a planetary target a transfer passes. `None` aims at its center.
+    pass_side: Option<PassSide>,
+    pass_altitude_km: f64,
     /// The next body selected becomes the target, and the craft stays selected.
     picking: bool,
     /// When an "At time" operation burns. Unset, the Draft burns at the clock.
@@ -125,6 +133,9 @@ impl Default for ManeuverPanel {
             candidates_for: None,
             candidate_sort: candidates::Sort::default(),
             chosen: None,
+            flight_seconds: None,
+            pass_side: None,
+            pass_altitude_km: 200.0,
             picking: false,
             at_time: None,
             custom_delta_v: DVec3::ZERO,

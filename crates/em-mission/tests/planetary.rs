@@ -63,13 +63,13 @@ fn a_transfer_from_earth_orbit_reaches_mars() {
     let (depart, arrive, cost) = cheapest(&system, track, mars);
     // Leaving low Earth orbit for Mars takes about 3.6 km/s, and arriving about 2.5 km/s.
     assert!((5_000.0..8_500.0).contains(&cost), "{cost} m/s");
-    let found = planetary::transfer(&system, track, mars, depart, arrive).expect("the transfer solves");
+    let found = planetary::transfer(&system, track, mars, depart, arrive, None).expect("the transfer solves");
     let period = track.legs[0].period().unwrap();
     assert!(found.depart >= depart && found.depart < depart + period);
     assert!((3_000.0..5_000.0).contains(&found.delta_v.length()), "{} m/s", found.delta_v.length());
 
     // The same burn from a search that starts half a revolution earlier.
-    let again = planetary::transfer(&system, track, mars, found.depart - period * 0.5, arrive).unwrap();
+    let again = planetary::transfer(&system, track, mars, found.depart - period * 0.5, arrive, None).unwrap();
     assert!((again.depart - found.depart).to_seconds().abs() < 1e-5, "{:?} {:?}", again.depart, found.depart);
     assert!((again.delta_v - found.delta_v).length() < 1e-6, "{}", (again.delta_v - found.delta_v).length());
 
@@ -119,12 +119,12 @@ fn a_planetary_transfer_is_planned_again_from_its_settings() {
     let mars = system.by_name("Mars").unwrap();
     let parked = compile(&system, &log, &options);
     let (depart, arrive, _) = cheapest(&system, &parked.tracks[&SHIP], mars);
-    let found = planetary::transfer(&system, &parked.tracks[&SHIP], mars, depart, arrive).unwrap();
+    let found = planetary::transfer(&system, &parked.tracks[&SHIP], mars, depart, arrive, None).unwrap();
     log.insert(event(3, found.depart, EventKind::Impulse {
         delta_v: found.delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        goal: Some(Goal::Transfer { target: "Mars".into(), flight_seconds: Some((arrive - found.depart).to_seconds()) }),
+        goal: Some(Goal::Transfer { target: "Mars".into(), flight_seconds: Some((arrive - found.depart).to_seconds()), pass: None }),
         name: None,
     }));
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
@@ -152,4 +152,58 @@ fn the_cheapest_cells_of_a_grid_are_its_separate_floors() {
     assert_eq!(planetary::minima(&costs, 4, 4), vec![(3, 2), (1, 1)]);
     assert_eq!(planetary::minima(&costs, 4, 1), vec![(3, 2)]);
     assert!(planetary::minima(&[], 4, 4).is_empty());
+}
+
+/// A transfer aimed beside Mars flies by within a kilometer of the altitude asked for and
+/// leaves within a meter a second of the velocity planned: slower about the Sun than it
+/// arrived when it passed ahead of Mars, faster when it passed behind.
+#[test]
+fn a_pass_beside_mars_has_the_periapsis_and_exit_velocity_planned() {
+    use em_mission::{Motion, Pass, PassSide};
+
+    let system = system();
+    let options = Options::default();
+    let mars = system.by_name("Mars").unwrap();
+    let sol = system.by_name("Sol").unwrap();
+    let parked_log = parked();
+    let parked = compile(&system, &parked_log, &options);
+    let (depart, arrive, _) = cheapest(&system, &parked.tracks[&SHIP], mars);
+    let mut exits = Vec::new();
+    for side in [PassSide::Before, PassSide::After] {
+        let pass = Pass { side, altitude_m: 500.0e3 };
+        let (found, flyby) = planetary::fly(&system, &parked.tracks[&SHIP], mars, depart, arrive, Some(pass)).unwrap();
+        let flyby = flyby.unwrap();
+        let mut log = parked_log.clone();
+        log.insert(event(2, found.depart, EventKind::Impulse {
+            delta_v: found.delta_v,
+            frame: BurnFrame::Inertial,
+            exhaust_velocity_m_s: None,
+            goal: Some(em_mission::Goal::Transfer {
+                target: "Mars".into(),
+                flight_seconds: Some((arrive - found.depart).to_seconds()),
+                pass: Some(pass),
+            }),
+            name: None,
+        }));
+        assert!(em_mission::replan::replan(&system, &mut log, &options, SHIP).is_empty(), "planned again as it is");
+        let flown = compile(&system, &log, &options);
+        let track = &flown.tracks[&SHIP];
+        let at = track.legs.iter().position(|leg| system.index_of(leg.primary) == Some(mars)).expect("reaches Mars");
+        let Motion::Coast { arc, .. } = &track.legs[at].motion else { panic!("the Mars leg is a coast") };
+        let after = track.legs.get(at + 1).expect("the craft leaves Mars again");
+        let wanted = system.radius(mars) + 500.0e3;
+        assert!((flyby.periapsis_m - wanted).abs() < 1e-6);
+        assert!((arc.periapsis() - wanted).abs() < 1.0e3, "{} km", (arc.periapsis() - wanted) / 1e3);
+        assert!((track.legs[at].start - flyby.enter).to_seconds().abs() < 60.0);
+        assert!((after.start - flyby.exit).to_seconds().abs() < 60.0);
+
+        assert_eq!(system.index_of(after.primary), Some(sol));
+        let (_, velocity) = track.state_at(&system, after.start).unwrap();
+        let (_, sun) = propagate::state_at(&system, sol, after.start).unwrap();
+        let flown_exit = velocity - sun;
+        assert!((flown_exit - flyby.exit_velocity).length() < 1.0);
+        exits.push((flyby.arrival_velocity.length(), flyby.exit_velocity.length()));
+    }
+    let (before, after) = (exits[0], exits[1]);
+    assert!(before.1 < before.0 && after.1 > after.0, "{before:?} {after:?}");
 }

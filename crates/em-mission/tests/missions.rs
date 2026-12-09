@@ -975,7 +975,7 @@ fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
         delta_v: first.departure_delta_v,
         frame: BurnFrame::Inertial,
         exhaust_velocity_m_s: None,
-        goal: Some(Goal::Transfer { target: "Luna".into(), flight_seconds: Some(flight) }),
+        goal: Some(Goal::Transfer { target: "Luna".into(), flight_seconds: Some(flight), pass: None }),
         name: None,
     }));
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());

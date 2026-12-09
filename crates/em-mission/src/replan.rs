@@ -143,13 +143,13 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
             let found = escape(system, base, *way, *excess_m_s)?;
             Some(orbital(found.burn.time, found.burn.delta_v))
         }
-        Goal::Transfer { target, flight_seconds } => {
+        Goal::Transfer { target, flight_seconds, pass } => {
             let body = system.by_name(target)?;
             let depart = base.at_time;
             let arrive = depart + TimeDelta::from_seconds((*flight_seconds)?);
             if planetary::reaches(system, track, body, depart) {
                 // The burn is looked for within a revolution, as an apsis is.
-                let found = planetary::transfer(system, track, body, base.from, arrive)?;
+                let found = planetary::transfer(system, track, body, base.from, arrive, *pass)?;
                 return Some(Planned { time: found.depart, delta_v: found.delta_v, frame: BurnFrame::Inertial });
             }
             let target = BodyPath::new(system, body);

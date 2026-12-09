@@ -303,9 +303,28 @@ adding one of each per frame.
   the burn plus the speed relative to the target on arrival, with the primary's sphere taken
   as a point. When the plot is complete, up to six of its cells that are cheaper than every
   neighbor become the candidates, each solved in full. A cell on the plot's edge is not one.
-  "Approach within" does not apply, and there is no burn at the target: the craft arrives on
-  a flyby through the center. A craft on an orbit with no period has no such transfer. An
-  impulse planned this way keeps its arrival time when an earlier change moves the burn.
+  "Approach within" does not apply, and there is no burn at the target. A craft on an orbit
+  with no period has no such transfer. An impulse planned this way keeps its arrival time
+  when an earlier change moves the burn.
+- **Where a transfer passes the planet.** For a target with mass reached this way, "Arrive"
+  is "Before", "Center" or "After", with an altitude for "Before" and "After"
+  (`em_mission::Pass`, kept in `Goal::Transfer`). "Center" aims the conic about the parent at
+  the target's center. "Before" passes ahead of the target along its motion about the
+  parent. The target pulls the craft back, so the craft leaves slower about the parent than
+  it arrived. "After" passes behind and leaves faster. The two go around the target in
+  opposite directions, so a capture burn at periapsis leaves orbits of opposite sense. With
+  a side, the arrival time is the time of closest approach, at the altitude given. The
+  solver builds the hyperbola about the target that has that periapsis and the velocity the
+  craft arrives with, and ends the conic about the parent where that hyperbola enters the
+  target's sphere (`em_mission::planetary::fly`). In the Earth to Mars test the compiled
+  track's periapsis is within 1 km of the altitude asked for and its velocity on leaving
+  Mars' sphere within 1 m/s of the plan. The window shows the speed at periapsis relative
+  to the target as "Periapsis speed", the craft's speed about the parent when it enters the
+  target's sphere as "Velocity before" and when it leaves as "Velocity after", and the
+  target's own as "Target". Changing the side or the altitude solves the chosen transfer
+  again with the same arrival time, for the Draft and for a selected impulse that kept its
+  flight time. The plot's costs do not change with the side. An arrival straight along the
+  target's motion has no before or after, and has no solution with a side.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to

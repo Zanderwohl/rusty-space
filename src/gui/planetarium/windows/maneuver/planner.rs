@@ -10,7 +10,9 @@ use bevy::math::DVec3;
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::replan::{self, pole, surface_radius, track_before};
-use em_mission::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, PlanePlace, Track, plan};
+use em_mission::{
+    BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Pass, PassSide, PlanePlace, Track, plan, planetary,
+};
 use em_sim::burn;
 use em_sim::flight::maneuver;
 use em_sim::system::System;
@@ -113,6 +115,14 @@ fn place_label(place: BurnPlace) -> &'static str {
     }
 }
 
+fn pass_label(side: Option<PassSide>) -> &'static str {
+    match side {
+        Some(PassSide::Before) => "Before",
+        None => "Center",
+        Some(PassSide::After) => "After",
+    }
+}
+
 fn escape_way_label(way: EscapeWay) -> &'static str {
     match way {
         EscapeWay::Slowest => "Min velocity",
@@ -147,14 +157,19 @@ impl ManeuverPanel {
             Operation::Transfer => Goal::Transfer {
                 target: target()?,
                 // Only a transfer that meets the target can be worked out again.
-                flight_seconds: self
-                    .chosen
-                    .filter(|chosen| chosen.approach == 0.0)
-                    .map(|chosen| (chosen.arrive - chosen.depart).to_seconds()),
+                flight_seconds: match self.chosen {
+                    Some(chosen) => (chosen.approach == 0.0).then(|| (chosen.arrive - chosen.depart).to_seconds()),
+                    None => self.flight_seconds,
+                },
+                pass: self.pass(),
             },
             Operation::MatchVelocity => Goal::MatchVelocity { target: target()? },
             Operation::MatchPlane => Goal::MatchPlane { target: target()? },
         })
+    }
+
+    pub(super) fn pass(&self) -> Option<Pass> {
+        self.pass_side.map(|side| Pass { side, altitude_m: self.pass_altitude_km * 1_000.0 })
     }
 
     /// Show the settings the impulse `event` was made from.
@@ -162,7 +177,7 @@ impl ManeuverPanel {
         let EventKind::Impulse { goal, name, .. } = &event.kind else { return };
         self.at_time = Some(event.time);
         self.name = name.clone();
-        (self.chosen, self.picking, self.no_solution) = (None, false, false);
+        (self.chosen, self.flight_seconds, self.picking, self.no_solution) = (None, None, false, false);
         self.operation = match goal {
             None => Operation::Custom,
             Some(Goal::Circularize { at }) => {
@@ -189,8 +204,13 @@ impl ManeuverPanel {
                 (self.escape_way, self.escape_excess_m_s) = (*way, *excess_m_s);
                 Operation::Escape
             }
-            Some(Goal::Transfer { target, .. }) => {
+            Some(Goal::Transfer { target, flight_seconds, pass }) => {
                 self.target = Some(target.clone());
+                self.flight_seconds = *flight_seconds;
+                self.pass_side = pass.map(|pass| pass.side);
+                if let Some(pass) = pass {
+                    self.pass_altitude_km = pass.altitude_m / 1_000.0;
+                }
                 Operation::Transfer
             }
             Some(Goal::MatchVelocity { target }) => {
@@ -322,6 +342,7 @@ fn values(
     view: &View,
     planned: &Planned,
     escape: Option<replan::EscapePlan>,
+    flyby: Option<planetary::Flyby>,
 ) -> Option<DVec3> {
     let (system, track) = (view.system, base.track);
     let basis = track
@@ -408,7 +429,15 @@ fn values(
                     row(ui, "Primary", speed_text(found.primary_velocity.length()));
                 }
             }
-            Operation::Circularize | Operation::Transfer => {}
+            Operation::Transfer => {
+                if let Some(flyby) = flyby {
+                    row(ui, "Periapsis speed", speed_text(flyby.periapsis_speed));
+                    row(ui, "Velocity before", speed_text(flyby.arrival_velocity.length()));
+                    row(ui, "Velocity after", speed_text(flyby.exit_velocity.length()));
+                    row(ui, "Target", speed_text(flyby.target_velocity.length()));
+                }
+            }
+            Operation::Circularize => {}
         }
     });
     edited
@@ -529,7 +558,40 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
             let before = panel.target.clone();
             target_picker(ui, panel, system, &transfer_targets_from(system, track, base.from, true));
             if panel.target != before {
-                panel.chosen = None;
+                (panel.chosen, panel.flight_seconds) = (None, None);
+            }
+            let beyond = panel
+                .target
+                .as_ref()
+                .and_then(|target| system.by_name(target))
+                .filter(|body| planetary::reaches(system, track, *body, base.from) && system.mass(*body) > 0.0);
+            if let Some(body) = beyond {
+                let pass = panel.pass();
+                ui.horizontal(|ui| {
+                    ui.label("Arrive");
+                    egui::ComboBox::from_id_salt("maneuver_pass").selected_text(pass_label(panel.pass_side)).show_ui(
+                        ui,
+                        |ui| {
+                            for side in [Some(PassSide::Before), None, Some(PassSide::After)] {
+                                ui.selectable_value(&mut panel.pass_side, side, pass_label(side));
+                            }
+                        },
+                    );
+                    if panel.pass_side.is_some() {
+                        let altitude = egui::DragValue::new(&mut panel.pass_altitude_km).speed(10.0).suffix(" km");
+                        ui.add(altitude.range(0.0..=f64::MAX));
+                    }
+                });
+                if view.node.is_none() && panel.pass() != pass {
+                    panel.retake_plot_candidates();
+                    // The transfer chosen keeps its arrival and passes the new way.
+                    panel.chosen = panel.chosen.and_then(|chosen| {
+                        let from = revolution_around(track, chosen.depart).max(view.now);
+                        planetary::transfer(system, track, body, from, chosen.arrive, panel.pass())
+                    });
+                }
+            } else {
+                panel.pass_side = None;
             }
             // Candidates are searched from the clock on the track as it is, which is the
             // Draft's base. A selected impulse keeps the one it was made from.
@@ -545,6 +607,20 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
             }
         }
     }
+}
+
+/// Half a revolution before `burn`, so a search of one revolution from there finds the
+/// burn nearest it.
+fn revolution_around(track: &Track, burn: Instant) -> Instant {
+    track.leg_at(burn).and_then(|leg| Some((burn - leg.period()? * 0.5).max(leg.start))).unwrap_or(burn)
+}
+
+/// The flyby a transfer burning at `burn` ends in, when it passes beside a planetary target.
+fn flyby(panel: &ManeuverPanel, system: &System, track: &Track, burn: Instant) -> Option<planetary::Flyby> {
+    let Goal::Transfer { target, flight_seconds: Some(flight), pass: Some(pass) } = panel.goal()? else { return None };
+    let body = system.by_name(&target)?;
+    let arrive = burn + TimeDelta::from_seconds(flight);
+    planetary::fly(system, track, body, revolution_around(track, burn), arrive, Some(pass))?.1
 }
 
 pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View, actions: &mut Vec<Action>) {
@@ -608,7 +684,7 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
         if !panel.operation.has_target() {
             panel.picking = false;
         }
-        panel.chosen = None;
+        (panel.chosen, panel.flight_seconds) = (None, None);
     }
     settings(ui, panel, &base, view);
     let changed = before != (panel.operation, panel.goal(), panel.at_time);
@@ -621,7 +697,8 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     let planned = match (view.node, node_values) {
         (Some(_), Some(current)) => {
             // A transfer's impulse came from a candidate, which only the Draft can choose.
-            if changed && panel.operation != Operation::Transfer {
+            // One that kept its flight time can still be solved again, to pass another way.
+            if changed && (panel.operation != Operation::Transfer || panel.flight_seconds.is_some()) {
                 let rewritten = match panel.operation {
                     Operation::Custom => Some(Planned { time: base.at_time(panel), ..current }),
                     _ => {
@@ -633,6 +710,10 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
                 };
                 panel.no_solution = rewritten.is_none();
                 if let Some(rewritten) = rewritten {
+                    // A transfer whose burn moves still arrives when it did.
+                    if let Some(flight) = &mut panel.flight_seconds {
+                        *flight -= (rewritten.time - current.time).to_seconds();
+                    }
                     actions.push(Action::Rewrite(rewritten, panel.goal()));
                 }
             }
@@ -657,8 +738,9 @@ pub(super) fn planner(ui: &mut egui::Ui, panel: &mut ManeuverPanel, view: &View,
     if no_solution {
         ui.colored_label(REFUSED_COLOR, "No solution");
     }
+    let flyby = planned.as_ref().and_then(|planned| flyby(panel, view.system, base.track, planned.time));
     if let Some(planned) = &planned
-        && let Some(edited) = values(ui, panel, &base, view, planned, escape)
+        && let Some(edited) = values(ui, panel, &base, view, planned, escape, flyby)
     {
         match view.node {
             Some(_) => actions.push(Action::DeltaV(edited)),
