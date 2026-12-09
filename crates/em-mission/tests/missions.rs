@@ -1770,3 +1770,42 @@ fn a_plane_goal_sets_the_inclination_to_a_plane() {
         assert!(least > 1.0 && least < 40.0, "{least}");
     }
 }
+
+/// Circularizing at an altitude burns where the craft passes it, on the passage nearest
+/// the time asked for, and has no answer for an altitude the orbit does not reach.
+#[test]
+fn circularizing_at_an_altitude_burns_where_the_craft_passes_it() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{BurnPlace, Goal};
+    use em_sim::flight::maneuver;
+
+    let system = system();
+    let options = Options::default();
+    // Raised to an orbit from about 400 km to about 2100 km.
+    let log = log_of([deploy(1, SHIP, seconds(0.0), 1_000.0, LEO_RADIUS), prograde(2, SHIP, seconds(100.0), 400.0)]);
+    let track = &compile(&system, &log, &options).tracks[&SHIP];
+    let surface = replan::surface_radius(&system, track, seconds(200.0)).unwrap();
+    let period = track.legs.last().unwrap().period().unwrap().to_seconds();
+    let at = |altitude_m: f64, at_time: f64| {
+        let base = Base { track, from: seconds(200.0), at_time: seconds(at_time) };
+        let goal = Goal::Circularize { at: BurnPlace::Altitude { altitude_m } };
+        replan::impulse(&system, &base, &goal, None)
+    };
+
+    let up = at(1.0e6, 200.0).unwrap();
+    let (position, velocity) = track.local_state_at(up.time).unwrap();
+    assert!((position.length() - surface - 1.0e6).abs() < 1.0);
+    assert!(position.dot(velocity) > 0.0);
+    let after = maneuver::shape_after(track, up.time, up.delta_v, up.frame).unwrap();
+    assert!((after.periapsis_m - surface - 1.0e6).abs() < 1.0);
+    assert!((after.apoapsis_m.unwrap() - surface - 1.0e6).abs() < 1.0);
+
+    // Asked for late in the revolution, it is the passage on the way down.
+    let down = at(1.0e6, 200.0 + 0.9 * period).unwrap();
+    let (position, velocity) = track.local_state_at(down.time).unwrap();
+    assert!((position.length() - surface - 1.0e6).abs() < 1.0);
+    assert!(position.dot(velocity) < 0.0 && down.time > up.time);
+
+    assert!(at(5.0e6, 200.0).is_none());
+    assert!(at(1.0e5, 200.0).is_none());
+}

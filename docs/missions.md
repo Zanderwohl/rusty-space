@@ -456,12 +456,15 @@ adding one of each per frame.
   after a burn on the way down an eccentric orbit. An arrival that hits the body has no
   periapsis to burn at.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
-  the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
+  the next apoapsis, or "At time"; Circularize also at an altitude. For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to
   the clock. For a selected impulse it is the impulse's time, and "Now" moves it to the
   clock. A time before the craft's start is moved to the start. Circularizing leaves a
   circle at the altitude the craft has at the burn, which the window shows beside the
-  place. An apsis change away from an apsis burns along the direction of motion
+  place. Circularize can also burn "At altitude": where the craft next passes that
+  altitude above the primary, going up or down, whichever passage is nearer the impulse's
+  time (`next_radius_crossing`). An altitude the orbit never passes has no solution, and
+  one it only touches at an apsis counts as not passed: use the apsis. An apsis change away from an apsis burns along the direction of motion
   (`set_apsis`), which keeps the flight path angle `gamma`. So an apoapsis has to be at or
   above the craft, and a periapsis below `r cos(gamma)`; anything else has no solution.
 - **Plane changes.** "Change plane" turns the orbit's plane about the craft's position, at

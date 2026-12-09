@@ -250,13 +250,37 @@ pub fn next_plane_crossing(
     path.legs
         .iter()
         .filter(|leg| leg.end.is_none_or(|end| end > from))
-        .find_map(|leg| crossing_on(leg, from.max(leg.start), normal, ascending))
+        .find_map(|leg| crossing_on(leg, from.max(leg.start), |position| position.dot(normal), ascending))
+}
+
+/// When `path` next is `radius_m` from its primary, at or after `from`, and whether it is
+/// going outward. `outward` asks for one direction only. Searched as
+/// [`next_plane_crossing`] is. An orbit that only touches the radius, at an apsis, does not
+/// cross it.
+pub fn next_radius_crossing(
+    path: &Path,
+    from: Instant,
+    radius_m: f64,
+    outward: Option<bool>,
+) -> Option<(Instant, bool)> {
+    path.leg_at(from)?;
+    path.legs
+        .iter()
+        .filter(|leg| leg.end.is_none_or(|end| end > from))
+        .find_map(|leg| crossing_on(leg, from.max(leg.start), |position| position.length() - radius_m, outward))
 }
 
 pub const OPEN_CROSSING_SPAN_SECONDS: f64 = 30.0 * 86_400.0;
 const CROSSING_SAMPLES: usize = 256;
 
-fn crossing_on(leg: &Leg, from: Instant, normal: DVec3, ascending: Option<bool>) -> Option<(Instant, bool)> {
+/// The first time after `from` on this leg that `height_of` the position changes sign, and
+/// whether it rises.
+fn crossing_on(
+    leg: &Leg,
+    from: Instant,
+    height_of: impl Fn(DVec3) -> f64,
+    ascending: Option<bool>,
+) -> Option<(Instant, bool)> {
     let Motion::Coast { arc, mu } = &leg.motion else { return None };
     let to_end = leg.end.map(|end| (end - from).to_seconds());
     let period = (!arc.is_open()).then(|| arc.period(*mu).to_seconds());
@@ -267,7 +291,7 @@ fn crossing_on(leg: &Leg, from: Instant, normal: DVec3, ascending: Option<bool>)
     };
     let height = |seconds: f64| {
         let time = from + TimeDelta::from_seconds(seconds);
-        leg.local_state_at(time).map(|(position, _)| position.dot(normal))
+        leg.local_state_at(time).map(|(position, _)| height_of(position))
     };
     let offsets = sample_offsets(period.map(|period| (period, arc.eccentricity(), arc.time_at_periapsis_passage(*mu))), from, span);
     let mut before = height(offsets[0])?;
@@ -276,7 +300,7 @@ fn crossing_on(leg: &Leg, from: Instant, normal: DVec3, ascending: Option<bool>)
         let rising = before <= 0.0 && after > 0.0;
         let falling = before >= 0.0 && after < 0.0;
         if (rising || falling) && ascending.is_none_or(|wanted| wanted == rising) {
-            // On the plane already.
+            // On the crossing already.
             if before == 0.0 {
                 return Some((from + TimeDelta::from_seconds(pair[0]), rising));
             }

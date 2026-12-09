@@ -230,12 +230,14 @@ pub enum EscapeWay {
     Fastest,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum BurnPlace {
     Periapsis,
     Apoapsis,
     /// At a time that was given.
     Time,
+    /// Where the craft passes this far above the primary's surface, going up or down.
+    Altitude { altitude_m: f64 },
 }
 
 /// The nodes are the crossings of the primary's equator.

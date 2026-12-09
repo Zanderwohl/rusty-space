@@ -48,8 +48,17 @@ impl<'a> Base<'a> {
         Self { track: before, from, at_time: time }
     }
 
-    pub fn place_time(&self, at: BurnPlace) -> Option<Instant> {
+    pub fn place_time(&self, system: &System, at: BurnPlace) -> Option<Instant> {
         match at {
+            BurnPlace::Altitude { altitude_m } => {
+                let radius = surface_radius(system, self.track, self.from)? + altitude_m;
+                let crossing = |outward| {
+                    maneuver::next_radius_crossing(self.track, self.from, radius, Some(outward)).map(|(time, _)| time)
+                };
+                // The nearer to `at_time`, so planning an impulse again keeps its passage.
+                let away = |time: &Instant| (*time - self.at_time).to_seconds().abs();
+                [crossing(true), crossing(false)].into_iter().flatten().min_by(|a, b| away(a).total_cmp(&away(b)))
+            }
             BurnPlace::Periapsis => maneuver::next_apsis(self.track, self.from, Apsis::Periapsis),
             BurnPlace::Apoapsis => maneuver::next_apsis(self.track, self.from, Apsis::Apoapsis),
             BurnPlace::Time => Some(self.at_time),
@@ -275,7 +284,7 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
     let track = base.track;
     let orbital = |time: Instant, delta_v: DVec3| Planned { time, delta_v, frame: BurnFrame::Orbital };
     let set_apsis = |apsis: Apsis, at: BurnPlace, altitude_m: f64| {
-        let time = base.place_time(at)?;
+        let time = base.place_time(system, at)?;
         let radius = surface_radius(system, track, time)? + altitude_m;
         Some(orbital(time, maneuver::set_apsis(track, time, apsis, radius)?))
     };
@@ -318,7 +327,7 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
             Some(Planned { time: depart, delta_v: transfer.departure_delta_v, frame: BurnFrame::Inertial })
         }
         Goal::Circularize { at } => {
-            let time = base.place_time(*at)?;
+            let time = base.place_time(system, *at)?;
             Some(orbital(time, maneuver::circularize(track, time)?))
         }
         Goal::Apoapsis { at, altitude_m } => set_apsis(Apsis::Apoapsis, *at, *altitude_m),

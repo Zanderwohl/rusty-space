@@ -130,6 +130,7 @@ fn place_label(place: BurnPlace) -> &'static str {
         BurnPlace::Periapsis => "At periapsis",
         BurnPlace::Apoapsis => "At apoapsis",
         BurnPlace::Time => "At time",
+        BurnPlace::Altitude { .. } => "At altitude",
     }
 }
 
@@ -342,8 +343,8 @@ impl<'a> Base<'a> {
         replan::Base { track: self.track, from: self.from, at_time: self.at_time(panel) }
     }
 
-    fn place_time(&self, panel: &ManeuverPanel) -> Option<Instant> {
-        self.goal_base(panel).place_time(panel.place)
+    fn place_time(&self, panel: &ManeuverPanel, system: &System) -> Option<Instant> {
+        self.goal_base(panel).place_time(system, panel.place)
     }
 
     fn plane_change_time(&self, panel: &ManeuverPanel, system: &System) -> Option<Instant> {

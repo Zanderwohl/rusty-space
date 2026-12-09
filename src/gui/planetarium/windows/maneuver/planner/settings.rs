@@ -60,13 +60,33 @@ pub(super) fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base
         Operation::Custom => time_fields(ui, panel, base, view),
         Operation::Circularize => {
             ui.horizontal(|ui| {
-                place(ui, panel);
-                // The altitude there, which is the circle's.
-                let radius = base
-                    .place_time(panel)
-                    .and_then(|time| Some((time, track.local_state_at(time)?.0.length())));
-                if let Some((time, radius)) = radius {
-                    ui.label(altitude_text(system, track, time, radius));
+                // The altitude at the place chosen so far, which is the circle's.
+                let there = base.place_time(panel, system).and_then(|time| {
+                    Some(track.local_state_at(time)?.0.length() - surface_radius(system, track, time)?)
+                });
+                egui::ComboBox::from_id_salt("maneuver_place").selected_text(place_label(panel.place)).show_ui(ui, |ui| {
+                    for place in [BurnPlace::Periapsis, BurnPlace::Apoapsis, BurnPlace::Time] {
+                        ui.selectable_value(&mut panel.place, place, place_label(place));
+                    }
+                    let at_altitude = matches!(panel.place, BurnPlace::Altitude { .. });
+                    // Starts at the altitude of the place it replaces, which the craft passes.
+                    let place = BurnPlace::Altitude { altitude_m: there.unwrap_or(0.0) };
+                    if ui.selectable_label(at_altitude, place_label(place)).clicked() && !at_altitude {
+                        panel.place = place;
+                    }
+                });
+                match &mut panel.place {
+                    BurnPlace::Altitude { altitude_m } => {
+                        let mut km = *altitude_m / 1_000.0;
+                        if ui.add(egui::DragValue::new(&mut km).speed(10.0).suffix(" km")).changed() && km.is_finite() {
+                            *altitude_m = km * 1_000.0;
+                        }
+                    }
+                    _ => {
+                        if let Some(there) = there {
+                            ui.label(distance_text(there));
+                        }
+                    }
                 }
             });
             if panel.place == BurnPlace::Time {
