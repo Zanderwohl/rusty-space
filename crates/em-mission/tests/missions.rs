@@ -992,3 +992,43 @@ fn a_transfer_with_a_flight_time_follows_a_change_to_an_earlier_impulse() {
     assert!((delta_v - again.departure_delta_v).length() < 1e-9);
     assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
 }
+
+/// An escape leaves Earth's sphere going about the Sun faster than Earth one way and
+/// slower the other, by nearly the speed it has left at the edge.
+#[test]
+fn an_escape_leaves_faster_or_slower_than_its_primary() {
+    use em_mission::replan::{self, Base};
+    use em_mission::{EscapeWay, Goal};
+    use em_sim::propagate;
+
+    let system = system();
+    let options = Options::default();
+    let earth = system.by_name("Earth").unwrap();
+    let excess: f64 = 2_000.0;
+    let mut gained = Vec::new();
+    for way in [EscapeWay::Fastest, EscapeWay::Slowest] {
+        let mut log = log_of([deploy(1, SHIP, seconds(0.0), 1000.0, LEO_RADIUS)]);
+        let goal = Goal::Escape { way, excess_m_s: excess };
+        let parked = compile(&system, &log, &options);
+        let base = Base { track: &parked.tracks[&SHIP], from: seconds(0.0), at_time: seconds(0.0) };
+        let planned = replan::impulse(&system, &base, &goal, None).expect("a parked craft can escape");
+        log.insert(event(2, SHIP, planned.time, EventKind::Impulse {
+            delta_v: planned.delta_v,
+            frame: planned.frame,
+            exhaust_velocity_m_s: None,
+            goal: Some(goal),
+            name: None,
+        }));
+        assert!(replan::replan(&system, &mut log, &options, SHIP).is_empty());
+
+        let flown = compile(&system, &log, &options);
+        let track = &flown.tracks[&SHIP];
+        let out = track.legs.iter().find(|leg| leg.primary != track.legs[0].primary).expect("the craft leaves Earth");
+        let (_, velocity) = out.local_state_at(out.start).unwrap();
+        let (_, earth_velocity) = propagate::local_state_at(&system, earth, out.start).unwrap();
+        gained.push(velocity.length() - earth_velocity.length());
+    }
+    // At the sphere's edge the craft still has more than its speed at infinity.
+    assert!(gained[0] > 0.98 * excess, "{gained:?}");
+    assert!(gained[1] < -0.98 * excess, "{gained:?}");
+}

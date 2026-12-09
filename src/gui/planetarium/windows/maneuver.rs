@@ -9,7 +9,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use em_foundations::time::{Instant, TimeDelta};
-use em_mission::{BurnFrame, BurnPlace, CraftId, Event, EventId, EventKind, Goal, Motion, Path, PlanePlace, Track, install, plan};
+use em_mission::{BurnFrame, BurnPlace, CraftId, EscapeWay, Event, EventId, EventKind, Goal, Motion, Path, PlanePlace, Track, install, plan};
 use em_sim::system::System;
 use em_sim::{burn, influence};
 
@@ -70,6 +70,10 @@ pub struct ManeuverPanel {
     /// Altitude of the far side of the orbit after a plane change, and whether it is set.
     /// Unset, the orbit keeps its shape.
     opposite_altitude_km: (bool, f64),
+    /// Whether an escape leaves slower or faster about the primary's parent than the
+    /// primary, and its speed at infinity.
+    escape_way: EscapeWay,
+    escape_excess_m_s: f64,
     target: Option<String>,
     /// Limits on the transfer candidates, each with whether it is on.
     arrive_within: (bool, f64),
@@ -112,6 +116,8 @@ impl Default for ManeuverPanel {
             plane_place: PlanePlace::AscendingNode,
             plane_angle_deg: 0.0,
             opposite_altitude_km: (false, 500.0),
+            escape_way: EscapeWay::Fastest,
+            escape_excess_m_s: 0.0,
             target: None,
             arrive_within: (false, 3.0),
             approach_within: (false, 100.0),

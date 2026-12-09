@@ -227,7 +227,7 @@ adding one of each per frame.
   edits to the one left. The planner code is `windows/maneuver/planner.rs`.
 - **Operations.** A dropdown sets how the impulse is chosen. "Custom", the first and the
   default, sets it by hand. The others work it out with `em_sim::flight::maneuver`:
-  circularize, set the apoapsis or periapsis altitude, change the plane, transfer to
+  circularize, set the apoapsis or periapsis altitude, change the plane, escape the primary, transfer to
   another body about the same primary, match velocity with one, or match its plane. Under
   every operation the window shows the impulse's prograde, normal and radial components,
   its total, its time and how long until then, and what the operation changes: both apsides
@@ -276,6 +276,16 @@ adding one of each per frame.
   and picking goes on. There is no list of targets, because a system may hold hundreds of
   craft. A body picked on the timeline or in a list is the selection for one frame before
   the craft is selected again.
+- **Escape.** "Escape" burns along the craft's motion to leave the primary with "Excess
+  velocity" left at infinity; 0 is the least burn that leaves. "Max velocity" picks the
+  time in the next revolution whose escape is moving along the primary's own motion about
+  its parent when it reaches the edge of the primary's sphere, so the craft is faster about
+  the parent than the primary is and its far side rises. "Min velocity" leaves the other
+  way and lowers it. The primary's velocity and sphere are read at the burn, and the days
+  of the climb out turn the primary's motion by a degree or so a day for Earth. An orbit
+  out of the plane the primary moves in comes as near that direction as its plane allows.
+  About a body with no parent, and on an orbit that is leaving already, there is no
+  solution. The math is `em_sim::flight::maneuver::escape`.
 - **Where a node burns.** Circularize and the two apsis changes burn at the next periapsis,
   the next apoapsis, or "At time". For the Draft, "At time" is the clock's time until a
   time is set, as a Julian day or as seconds after the craft's start; "Now" goes back to

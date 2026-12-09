@@ -262,6 +262,84 @@ fn sample_offsets(closed: Option<(f64, f64, Instant)>, from: Instant, span: f64)
     offsets
 }
 
+const ESCAPE_SAMPLES: usize = 256;
+
+/// The burn along the direction of motion, within one revolution of `from`, that leaves the
+/// primary with `excess_speed_m_s` at infinity and is moving most nearly along `toward` when
+/// it is `exit_radius_m` out, or at infinity with no radius. Both are asked for at each
+/// burn time tried, `toward` for a unit direction. Returns the time and the impulse.
+///
+/// `None` on an orbit with no period, which is leaving already.
+pub fn escape(
+    path: &Path,
+    from: Instant,
+    excess_speed_m_s: f64,
+    exit_radius_m: impl Fn(Instant) -> Option<f64>,
+    toward: impl Fn(Instant) -> Option<DVec3>,
+) -> Option<(Instant, DVec3)> {
+    let period = path.leg_at(from)?.period()?.to_seconds();
+    if !(excess_speed_m_s >= 0.0 && excess_speed_m_s.is_finite()) {
+        return None;
+    }
+    struct Leaving {
+        /// The cosine of the angle between the craft's motion at the exit and `toward`.
+        along: f64,
+        /// Positive when the motion at the exit has yet to turn to `toward`, in the plane.
+        short: f64,
+        time: Instant,
+        delta_v: DVec3,
+    }
+    let leaving = |seconds: f64| {
+        let time = from + TimeDelta::from_seconds(seconds);
+        let (position, velocity, mu) = coast_state(path, time)?;
+        let radius = position.length();
+        let wanted = velocity.try_normalize()? * (excess_speed_m_s.powi(2) + 2.0 * mu / radius).sqrt();
+        let eccentricity_vector =
+            ((wanted.length_squared() - mu / radius) * position - position.dot(wanted) * wanted) / mu;
+        let eccentricity = eccentricity_vector.length();
+        let toward_periapsis = eccentricity_vector.try_normalize()?;
+        let normal = position.cross(wanted).try_normalize()?;
+        let across = normal.cross(toward_periapsis);
+        let parameter = position.cross(wanted).length_squared() / mu;
+        // r = p / (1 + e cos(nu)) solved for the anomaly at the exit, on the way out.
+        let exit = exit_radius_m(time).unwrap_or(f64::INFINITY);
+        let cos = ((parameter / exit - 1.0) / eccentricity).clamp(-1.0, 1.0);
+        let sin = (1.0 - cos * cos).sqrt();
+        let heading = (across * (eccentricity + cos) - toward_periapsis * sin)
+            .try_normalize()
+            // A parabola at infinity, where the speed is zero and the way out is this.
+            .unwrap_or(-toward_periapsis);
+        let toward = toward(time)?;
+        Some(Leaving {
+            along: heading.dot(toward),
+            short: heading.cross(toward).dot(normal),
+            time,
+            delta_v: orbital(position, velocity, wanted)?,
+        })
+    };
+    let along = |seconds: f64| leaving(seconds).map_or(f64::NEG_INFINITY, |found| found.along);
+    let step = period / ESCAPE_SAMPLES as f64;
+    let best = (0..ESCAPE_SAMPLES).map(|i| i as f64 * step).max_by(|a, b| along(*a).total_cmp(&along(*b)))?;
+    // `along` is flat at its greatest, which leaves the time loose by the square root of
+    // the rounding. `short` crosses zero there, and a later burn turns the exit further.
+    let (mut low, mut high) = (best - step, best + step);
+    let short = |seconds: f64| leaving(seconds).map(|found| found.short);
+    if !(short(low)? > 0.0 && short(high)? < 0.0) {
+        let found = leaving(best)?;
+        return Some((found.time, found.delta_v));
+    }
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if short(middle)? > 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let found = leaving(0.5 * (low + high))?;
+    Some((found.time, found.delta_v))
+}
+
 /// Position and velocity relative to the primary at `at`, and the primary's mu.
 ///
 /// After everything already at `at` has applied, because an impulse added there applies
@@ -324,6 +402,49 @@ mod tests {
             panic!("the last leg is a burn")
         };
         (arc.periapsis(), arc.apoapsis().unwrap())
+    }
+
+    /// The craft's velocity once it is `radius` out, by stepping the two-body equations.
+    fn velocity_at_radius(mut position: DVec3, mut velocity: DVec3, radius: f64) -> DVec3 {
+        let acceleration = |position: DVec3| -position * MU / position.length().powi(3);
+        while position.length() < radius {
+            // Leapfrog, with a step that is short near the primary.
+            let step = 1e-3 * position.length() / velocity.length();
+            velocity += acceleration(position) * (0.5 * step);
+            position += velocity * step;
+            velocity += acceleration(position) * (0.5 * step);
+        }
+        velocity
+    }
+
+    #[test]
+    fn an_escape_leaves_along_the_direction_asked() {
+        let system = system();
+        let flight = ellipse(&system);
+        let toward = DVec3::new(0.6, -0.8, 0.0);
+        for (excess, exit) in [(0.0, Some(9.0e8)), (3_000.0, Some(9.0e8)), (3_000.0, None)] {
+            let (time, delta_v) = escape(flight.path(), Instant::J2000, excess, |_| exit, |_| Some(toward)).unwrap();
+            assert!(delta_v.x > 0.0 && delta_v.y.abs() < 1e-6 && delta_v.z.abs() < 1e-6, "{delta_v:?}");
+            let (position, velocity) = flight.path().local_state_at(time).unwrap();
+            let after = velocity + burn::orbital_basis(position, velocity).unwrap() * delta_v;
+            let energy = 0.5 * after.length_squared() - MU / position.length();
+            assert!((energy - 0.5 * excess * excess).abs() < 1e-3 * MU / position.length());
+            // With no exit radius the direction is the one at infinity, which 400 times
+            // the starting radius is close to.
+            let out = velocity_at_radius(position, after, exit.unwrap_or(400.0 * 21.0e6));
+            let off = out.angle_between(toward).to_degrees();
+            assert!(off < if exit.is_some() { 0.2 } else { 3.0 }, "{excess} {exit:?}: {off} degrees");
+        }
+    }
+
+    #[test]
+    fn an_orbit_that_is_leaving_has_no_escape_burn() {
+        let system = system();
+        let earth = system.by_name("Earth").unwrap();
+        let speed = 1.5 * (2.0 * MU / 7.0e6_f64).sqrt();
+        let flight =
+            Flight::deploy(&system, earth, DVec3::X * 7.0e6, DVec3::Y * speed, 1000.0, Instant::J2000, None).unwrap();
+        assert!(escape(flight.path(), Instant::J2000, 0.0, |_| None, |_| Some(DVec3::X)).is_none());
     }
 
     #[test]

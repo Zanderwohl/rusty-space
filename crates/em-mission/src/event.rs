@@ -139,6 +139,9 @@ pub enum Goal {
     /// Turn the plane about the craft's position. With `opposite_altitude_m` the burn point
     /// also becomes an apsis with the far side at that altitude.
     Plane { at: PlanePlace, angle_deg: f64, opposite_altitude_m: Option<f64> },
+    /// Leave the primary with `excess_m_s` at infinity, burning where the craft's motion at
+    /// the edge of the primary's sphere is most nearly along `way`.
+    Escape { way: EscapeWay, excess_m_s: f64 },
     /// The targets are body names. With `flight_seconds` the impulse is the [`plan::transfer`]
     /// that meets the target that long after it burns. Without, it is a candidate that was
     /// chosen once and is kept.
@@ -151,6 +154,15 @@ pub enum Goal {
     },
     MatchVelocity { target: String },
     MatchPlane { target: String },
+}
+
+/// Which way an escape leaves, against the primary's own motion about its parent.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscapeWay {
+    /// Against the primary's motion, so the craft is slower about the parent than it is.
+    Slowest,
+    /// Along the primary's motion, so the craft is faster.
+    Fastest,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

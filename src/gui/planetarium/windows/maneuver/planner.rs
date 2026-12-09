@@ -10,7 +10,7 @@ use bevy::math::DVec3;
 use bevy_egui::egui;
 use em_foundations::time::{Instant, TimeDelta};
 use em_mission::replan::{self, pole, surface_radius, track_before};
-use em_mission::{BurnFrame, BurnPlace, Event, EventKind, Goal, PlanePlace, Track, plan};
+use em_mission::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, PlanePlace, Track, plan};
 use em_sim::burn;
 use em_sim::flight::maneuver;
 use em_sim::system::System;
@@ -32,18 +32,20 @@ pub(super) enum Operation {
     ChangeApoapsis,
     ChangePeriapsis,
     ChangePlane,
+    Escape,
     Transfer,
     MatchVelocity,
     MatchPlane,
 }
 
 impl Operation {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Custom,
         Self::Circularize,
         Self::ChangeApoapsis,
         Self::ChangePeriapsis,
         Self::ChangePlane,
+        Self::Escape,
         Self::Transfer,
         Self::MatchVelocity,
         Self::MatchPlane,
@@ -62,6 +64,7 @@ impl Operation {
             Self::Transfer => "Transfer to",
             Self::MatchVelocity => "Match velocity with",
             Self::ChangePlane => "Change plane",
+            Self::Escape => "Escape",
             Self::MatchPlane => "Match plane with",
         }
     }
@@ -75,6 +78,7 @@ impl Operation {
             Self::ChangeApoapsis => "Change Apoapsis".into(),
             Self::ChangePeriapsis => "Change Periapsis".into(),
             Self::ChangePlane => "Change Plane".into(),
+            Self::Escape => "Escape".into(),
             Self::Transfer => "Transfer".into(),
             Self::MatchVelocity => "Match Velocity".into(),
             Self::MatchPlane => "Match Plane".into(),
@@ -92,6 +96,7 @@ pub(super) fn shown_name(event: &Event, number: usize) -> String {
             Some(Goal::Apoapsis { .. }) => Operation::ChangeApoapsis,
             Some(Goal::Periapsis { .. }) => Operation::ChangePeriapsis,
             Some(Goal::Plane { .. }) => Operation::ChangePlane,
+            Some(Goal::Escape { .. }) => Operation::Escape,
             Some(Goal::Transfer { .. }) => Operation::Transfer,
             Some(Goal::MatchVelocity { .. }) => Operation::MatchVelocity,
             Some(Goal::MatchPlane { .. }) => Operation::MatchPlane,
@@ -105,6 +110,13 @@ fn place_label(place: BurnPlace) -> &'static str {
         BurnPlace::Periapsis => "At periapsis",
         BurnPlace::Apoapsis => "At apoapsis",
         BurnPlace::Time => "At time",
+    }
+}
+
+fn escape_way_label(way: EscapeWay) -> &'static str {
+    match way {
+        EscapeWay::Slowest => "Min velocity",
+        EscapeWay::Fastest => "Max velocity",
     }
 }
 
@@ -131,6 +143,7 @@ impl ManeuverPanel {
                 angle_deg: self.plane_angle_deg,
                 opposite_altitude_m: self.opposite_altitude_km.0.then_some(self.opposite_altitude_km.1 * 1_000.0),
             },
+            Operation::Escape => Goal::Escape { way: self.escape_way, excess_m_s: self.escape_excess_m_s },
             Operation::Transfer => Goal::Transfer {
                 target: target()?,
                 // Only a transfer that meets the target can be worked out again.
@@ -171,6 +184,10 @@ impl ManeuverPanel {
                     self.opposite_altitude_km.1 = altitude_m / 1_000.0;
                 }
                 Operation::ChangePlane
+            }
+            Some(Goal::Escape { way, excess_m_s }) => {
+                (self.escape_way, self.escape_excess_m_s) = (*way, *excess_m_s);
+                Operation::Escape
             }
             Some(Goal::Transfer { target, .. }) => {
                 self.target = Some(target.clone());
@@ -375,7 +392,7 @@ fn values(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &View
                     row(ui, "Miss", distance_text(approach.distance));
                 }
             }
-            Operation::Circularize | Operation::Transfer => {}
+            Operation::Circularize | Operation::Escape | Operation::Transfer => {}
         }
     });
     edited
@@ -468,6 +485,24 @@ fn settings(ui: &mut egui::Ui, panel: &mut ManeuverPanel, base: &Base, view: &Vi
                 ui.add_enabled(
                     panel.opposite_altitude_km.0,
                     egui::DragValue::new(&mut panel.opposite_altitude_km.1).speed(10.0).suffix(" km"),
+                );
+            });
+        }
+        Operation::Escape => {
+            egui::ComboBox::from_id_salt("maneuver_escape_way")
+                .selected_text(escape_way_label(panel.escape_way))
+                .show_ui(ui, |ui| {
+                    for way in [EscapeWay::Slowest, EscapeWay::Fastest] {
+                        ui.selectable_value(&mut panel.escape_way, way, escape_way_label(way));
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.label("Excess velocity");
+                ui.add(
+                    egui::DragValue::new(&mut panel.escape_excess_m_s)
+                        .speed(10.0)
+                        .range(0.0..=f64::MAX)
+                        .suffix(" m/s"),
                 );
             });
         }
@@ -738,6 +773,12 @@ mod tests {
                 plane_place: PlanePlace::DescendingNode,
                 plane_angle_deg: -7.5,
                 opposite_altitude_km: (true, 900.0),
+                ..Default::default()
+            },
+            ManeuverPanel {
+                operation: Operation::Escape,
+                escape_way: EscapeWay::Slowest,
+                escape_excess_m_s: 2_500.0,
                 ..Default::default()
             },
             ManeuverPanel { operation: Operation::MatchPlane, target: Some("Luna".into()), ..Default::default() },

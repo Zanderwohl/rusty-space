@@ -6,12 +6,12 @@ use std::collections::BTreeSet;
 use em_foundations::time::{Instant, TimeDelta};
 use em_sim::crossing::BodyPath;
 use em_sim::flight::maneuver::{self, Apsis};
-use em_sim::propagate;
+use em_sim::{influence, propagate};
 use em_sim::system::System;
 use glam::DVec3;
 
 use crate::compile::{Options, compile_family};
-use crate::event::{BurnFrame, BurnPlace, Event, EventKind, Goal, Plane, PlanePlace};
+use crate::event::{BurnFrame, BurnPlace, EscapeWay, Event, EventKind, Goal, Plane, PlanePlace};
 use crate::id::CraftId;
 use crate::log::MissionLog;
 use crate::plan::{self, Approach};
@@ -112,6 +112,21 @@ pub fn impulse(system: &System, base: &Base, goal: &Goal, approach: Option<Appro
         Some(orbital(time, maneuver::set_apsis(track, time, apsis, radius)?))
     };
     match goal {
+        Goal::Escape { way, excess_m_s } => {
+            let sign = match way {
+                EscapeWay::Fastest => 1.0,
+                EscapeWay::Slowest => -1.0,
+            };
+            let primary = |time: Instant| system.index_of(track.leg_at(time)?.primary);
+            // The primary's motion while the craft climbs out is read at the burn.
+            let toward = |time: Instant| {
+                (propagate::local_state_at(system, primary(time)?, time)?.1 * sign).try_normalize()
+            };
+            let exit =
+                |time: Instant| Some(influence::soi_at(system, primary(time)?, time)?.bounding_radius());
+            let (time, delta_v) = maneuver::escape(track, base.from, *excess_m_s, exit, toward)?;
+            Some(orbital(time, delta_v))
+        }
         Goal::Transfer { target, flight_seconds } => {
             let target = BodyPath::new(system, system.by_name(target)?);
             let depart = base.at_time;
