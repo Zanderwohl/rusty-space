@@ -83,3 +83,9 @@
 		format console
 	}
 }
+
+# Grackle's auth service (another project's container on the `lightcone` network). A name in
+# another domain, so it gets its own certificate through the global `acme_dns` credentials.
+accounts.dev.grackle.pikaia.space {
+	reverse_proxy grackle-auth:8080
+}
